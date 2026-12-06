@@ -1,0 +1,241 @@
+"""
+MEET_RUDI platform cockpit — meetrudi-internal-prod-cockpit (Function URL).
+
+One Lambda in eu-central-1 serves the cockpit's page, its files and its API from the same origin,
+so the page needs no CORS, no third-party request and no GitHub Pages push (cockpit.md §1:
+internal plane, EU-hosted):
+
+  GET  /                      the page (web/cockpit/index.html)
+  GET  /static/...            its script, styles, brand fonts and images
+  GET  /api/health            liveness, no sign-in
+  POST /api/auth/...          start, verify, reset-start, reset-finish, sign-out
+  GET  /api/me | /api/index   the signed-in person; names and ids for search
+  GET  /api/page/<name>       everything one page shows (one Lambda run per page view)
+  POST /api/action            one action, checked, reasoned and audited
+  GET  /api/export?kind=      CSV (audit, tenants, margin), itself audited
+
+The session token travels only in a `__Host-` cookie (HttpOnly, Secure, SameSite=Strict). Every
+POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is refused: a page elsewhere
+cannot act with somebody's session.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import mimetypes
+import os
+import traceback
+from typing import Any
+from urllib.parse import parse_qsl
+
+import boto3
+
+from app import BadRequest, Cockpit, Forbidden
+from auth import Accounts, AuthError, SesMailer, admins_from_env
+from s3docs import Conflict, Docs
+
+REGION = os.environ.get("AWS_REGION", "eu-central-1")
+DATA_BUCKET = os.environ.get("DATA_BUCKET", "")
+RELEASE = os.environ.get("RELEASE", "")
+STATIC_DIR = os.environ.get("COCKPIT_STATIC", os.path.join(os.path.dirname(__file__), "..",
+                                                           "static"))
+COOKIE = "__Host-rudi_cockpit"
+MAX_BODY = 64 * 1024
+
+CSP = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+       "img-src 'self' data:; font-src 'self'; connect-src 'self'; form-action 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'")
+SECURITY = {
+    "Content-Security-Policy": CSP,
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "X-Frame-Options": "DENY",
+    "Strict-Transport-Security": "max-age=31536000",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+_clients: dict[str, Any] = {}
+
+
+def client(name: str, region: str = "") -> Any:
+    key = "%s@%s" % (name, region or REGION)
+    if key not in _clients:
+        _clients[key] = boto3.client(name, region_name=region or REGION)
+    return _clients[key]
+
+
+def _resp(status: int, body: Any, headers: dict[str, str] | None = None,
+          cookies: list[str] | None = None) -> dict[str, Any]:
+    out = {
+        "statusCode": status,
+        "headers": {"Content-Type": "application/json; charset=utf-8",
+                    "Cache-Control": "no-store", **SECURITY, **(headers or {})},
+        "body": json.dumps(body, ensure_ascii=False, default=str),
+    }
+    if cookies:
+        out["cookies"] = cookies
+    return out
+
+
+def _error(status: int, message: str) -> dict[str, Any]:
+    return _resp(status, {"error": message})
+
+
+def _session_cookie(token: str) -> str:
+    return "%s=%s; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=43200" % (COOKIE, token)
+
+
+def _clear_cookie() -> str:
+    return "%s=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0" % COOKIE
+
+
+def _token(event: dict[str, Any]) -> str:
+    for c in event.get("cookies") or []:
+        name, _, value = c.partition("=")
+        if name.strip() == COOKIE:
+            return value.strip()
+    return ""
+
+
+def _static(path: str) -> dict[str, Any]:
+    rel = path[len("/static/"):] if path.startswith("/static/") else "index.html"
+    root = os.path.realpath(STATIC_DIR)
+    full = os.path.realpath(os.path.join(root, rel))
+    if not full.startswith(root + os.sep) or not os.path.isfile(full):
+        return _error(404, "Not found.")
+    ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
+    if full.endswith(".woff2"):
+        ctype = "font/woff2"
+    with open(full, "rb") as fh:
+        data = fh.read()
+    text = ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml")
+    if ctype.startswith("text/") or ctype == "application/javascript":
+        ctype += "; charset=utf-8"
+    cache = "no-cache" if rel == "index.html" else "public, max-age=300"
+    return {
+        "statusCode": 200,
+        "headers": {"Content-Type": ctype, "Cache-Control": cache, **SECURITY},
+        "body": data.decode("utf-8") if text else base64.b64encode(data).decode("ascii"),
+        "isBase64Encoded": not text,
+    }
+
+
+def _body(event: dict[str, Any]) -> dict[str, Any]:
+    raw = event.get("body") or ""
+    if event.get("isBase64Encoded"):
+        raw = base64.b64decode(raw).decode("utf-8")
+    if len(raw) > MAX_BODY:
+        raise BadRequest("Too much data.", 413)
+    try:
+        data = json.loads(raw or "{}")
+    except ValueError as e:
+        raise BadRequest("Send JSON.") from e
+    if not isinstance(data, dict):
+        raise BadRequest("Send a JSON object.")
+    return data
+
+
+def _same_site(event: dict[str, Any]) -> bool:
+    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+    if headers.get("x-cockpit") != "1":
+        return False
+    if "application/json" not in headers.get("content-type", ""):
+        return False
+    origin = headers.get("origin", "")
+    host = headers.get("host", "")
+    return not origin or origin == "https://" + host
+
+
+def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
+    docs = Docs(client("s3"), DATA_BUCKET)
+    host = (event.get("headers") or {}).get("host", "")
+    mailer = SesMailer(client("ses"), os.environ.get("MAIL_FROM", ""),
+                       os.environ.get("MAIL_FROM_NAME", ""),
+                       base_url=("https://%s/" % host) if host else "")
+    accounts = Accounts(docs, mailer, admins_from_env())
+    return accounts, Cockpit(docs, accounts, client, release=RELEASE)
+
+
+def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    http = (event.get("requestContext") or {}).get("http") or {}
+    method = http.get("method", "GET")
+    path = event.get("rawPath") or "/"
+    try:
+        if method == "GET" and (path == "/" or path.startswith("/static/")):
+            return _static(path)
+        if path == "/api/health":
+            return _resp(200, {"ok": True, "release": RELEASE})
+        if not path.startswith("/api/"):
+            return _error(404, "Not found.")
+        if method == "POST" and not _same_site(event):
+            return _error(403, "Refused: this request did not come from the cockpit page.")
+        accounts, cockpit = build(event)
+        if path.startswith("/api/auth/"):
+            return _auth(event, path, accounts, cockpit)
+        me = accounts.session(_token(event))
+        if me is None:
+            return _resp(401, {"error": "Please sign in.", "signed_out": True},
+                         cookies=[_clear_cookie()])
+        query = dict(parse_qsl(event.get("rawQueryString") or ""))
+        if method == "GET" and path == "/api/me":
+            return _resp(200, cockpit.me(me))
+        if method == "GET" and path == "/api/index":
+            return _resp(200, cockpit.index(me))
+        if method == "GET" and path.startswith("/api/page/"):
+            return _resp(200, cockpit.page(me, path[len("/api/page/"):], query))
+        if method == "POST" and path == "/api/action":
+            return _resp(200, cockpit.act(me, _body(event)))
+        if method == "GET" and path == "/api/export":
+            text, name = cockpit.export(me, query.get("kind", ""))
+            return {"statusCode": 200, "body": text,
+                    "headers": {"Content-Type": "text/csv; charset=utf-8",
+                                "Content-Disposition": 'attachment; filename="%s"' % name,
+                                "Cache-Control": "no-store", **SECURITY}}
+        return _error(404, "Not found.")
+    except AuthError as e:
+        return _error(e.status, e.message)
+    except BadRequest as e:
+        return _error(e.status, e.message)
+    except Forbidden:
+        return _error(403, "Your role does not allow this.")
+    except Conflict:
+        return _error(409, "Someone else changed this at the same moment. Reload and try again.")
+    except Exception as e:  # noqa: BLE001 - never leak internals to the page
+        print("cockpit.error path=%s type=%s" % (path, type(e).__name__))
+        traceback.print_exc()
+        return _error(500, "Something went wrong. It is logged; try again.")
+
+
+def _auth(event: dict[str, Any], path: str, accounts: Accounts, cockpit: Cockpit) -> dict:
+    action = path[len("/api/auth/"):]
+    body = _body(event) if event.get("body") else {}
+    if action == "start":
+        challenge = accounts.start(str(body.get("email", "")), str(body.get("password", "")))
+        return _resp(200, {"challenge": challenge})
+    if action == "verify":
+        token, acc = accounts.verify(str(body.get("challenge", "")), str(body.get("code", "")))
+        cockpit.audit.add(acc, "auth.sign_in", target=acc["id"])
+        return _resp(200, {"ok": True}, cookies=[_session_cookie(token)])
+    if action == "reset-start":
+        challenge = accounts.start_set_password(str(body.get("email", "")))
+        return _resp(200, {"challenge": challenge})
+    if action == "reset-finish":
+        token, acc = accounts.set_password(str(body.get("challenge", "")),
+                                           str(body.get("code", "")),
+                                           str(body.get("password", "")))
+        cockpit.audit.add(acc, "auth.password_set", target=acc["id"])
+        return _resp(200, {"ok": True}, cookies=[_session_cookie(token)])
+    if action == "sign-out":
+        token = _token(event)
+        me = accounts.session(token)
+        if me:
+            accounts.end(token)
+            cockpit.audit.add(me, "auth.sign_out", target=me["id"])
+        return _resp(200, {"ok": True}, cookies=[_clear_cookie()])
+    return _error(404, "Not found.")
+
+
+mimetypes.add_type("font/woff2", ".woff2")
+mimetypes.add_type("application/javascript", ".js")
+mimetypes.add_type("text/css", ".css")

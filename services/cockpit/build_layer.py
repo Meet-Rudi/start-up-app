@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""
+Build the meetrudi-internal-prod-cockpit-deps Lambda layer (mounted at /opt):
+
+    python/rudi_platform, rudi_tenants, rudi_skills   the platform core and CM's clone
+    cockpit_data/skills/*.json                        released skill manifests (catalogue)
+    cockpit_data/questionnaire.json                   the request form's labels (prospect-intake)
+    cockpit_data/user_todo.json                       console-only to-dos from USER-TODO.md
+    cockpit_data/migrations.json, components.json     db/migrations, deploy.py's stacks
+    cockpit_data/material.json                        partner material in skill-inputs/
+    cockpit_data/build.json                           release and build time
+    static/                                           web/cockpit + web/brand (CSS, fonts, logo)
+
+Run by deploy.py before `sam build`; safe to run by hand:
+
+    python services/cockpit/build_layer.py
+
+The build fails here, not on the first request, if the handler cannot import with this layer.
+"""
+
+from __future__ import annotations
+
+import ast
+import datetime
+import glob
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
+LAYER = os.path.join(HERE, "layer")
+PY = os.path.join(LAYER, "python")
+DATA = os.path.join(LAYER, "cockpit_data")
+STATIC = os.path.join(LAYER, "static")
+SKIP = shutil.ignore_patterns("tests", "__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache",
+                              ".ruff_cache")
+
+_PROBE = """
+import os, sys, types
+sys.path[:0] = [{py!r}, {src!r}]
+stub = types.ModuleType("boto3"); stub.client = lambda *a, **k: None
+sys.modules["boto3"] = stub
+os.environ["DATA_BUCKET"] = "probe"
+os.environ["COCKPIT_DATA"] = {data!r}
+os.environ["COCKPIT_STATIC"] = {static!r}
+import handler, catalogue
+skills = catalogue.manifests()
+clone = catalogue.cm_clone()
+assert skills and clone["skills"], "catalogue is empty"
+assert os.path.isfile(os.path.join({static!r}, "index.html"))
+print(len(skills), "skills,", len(clone["skills"]), "in CM's clone")
+"""
+
+
+def _write(name: str, data: object) -> None:
+    with open(os.path.join(DATA, name), "w", encoding="utf-8") as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1)
+
+
+def user_todos() -> list[dict[str, str]]:
+    """The open items of USER-TODO.md: number, title and what each blocks."""
+    text = open(os.path.join(ROOT, "USER-TODO.md"), encoding="utf-8").read()
+    open_part = text.split("\n## Open", 1)[-1].split("\n## ", 1)[0]
+    out = []
+    for block in re.split(r"\n### ", open_part)[1:]:
+        head, _, rest = block.partition("\n")
+        m = re.match(r"(\d+)\.\s*(.+)", head.strip())
+        if not m:
+            continue
+        blocks = re.search(r"\*\*Blocks:\*\*\s*(.+?)(?:\n- \*\*|\n\n)", rest + "\n\n", re.S)
+        out.append({"n": m.group(1), "title": m.group(2).strip(),
+                    "blocks": " ".join((blocks.group(1) if blocks else "").split())[:400]})
+    return out
+
+
+def migrations() -> list[dict[str, str]]:
+    out = []
+    for path in sorted(glob.glob(os.path.join(ROOT, "db", "migrations", "*.sql"))):
+        name = os.path.basename(path)
+        first = ""
+        with open(path, encoding="utf-8") as fh:
+            for line in fh:
+                if line.startswith("--"):
+                    first = line.strip("- \n")
+                    break
+        out.append({"file": name, "number": name[:4], "title": first[:160]})
+    return out
+
+
+def components() -> list[dict[str, str]]:
+    tree = ast.parse(open(os.path.join(ROOT, "deploy.py"), encoding="utf-8").read())
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and any(
+                isinstance(t, ast.Name) and t.id == "COMPONENTS" for t in node.targets):
+            out = []
+            for k, v in zip(node.value.keys, node.value.values):
+                name = ast.literal_eval(k)
+                stack = ""
+                for kk, vv in zip(v.keys, v.values):
+                    if isinstance(kk, ast.Constant) and kk.value == "stack":
+                        stack = ast.literal_eval(vv)
+                out.append({"component": name, "stack": stack,
+                            "command": "python deploy.py %s" % name})
+            return out
+    return []
+
+
+def material() -> list[dict[str, object]]:
+    out = []
+    for folder in sorted(glob.glob(os.path.join(ROOT, "skill-inputs", "uc-*"))):
+        name = os.path.basename(folder)
+        files = []
+        for f in sorted(os.listdir(folder)):
+            kind = {".html": "page", ".yaml": "questions or brief source", ".md": "brief"}.get(
+                os.path.splitext(f)[1], "file")
+            files.append({"name": f, "kind": kind})
+        out.append({"use_case": name, "tenant_slug": name.split("-", 2)[-1], "files": files})
+    return out
+
+
+def release() -> str:
+    def git(*args: str) -> str:
+        r = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+        return (r.stdout or "").strip()
+
+    head = git("rev-parse", "--short", "HEAD")
+    dirty = git("status", "--porcelain", "--untracked-files=no")
+    return head + ("-dirty" if dirty else "")
+
+
+def main() -> None:
+    if os.path.isdir(LAYER):
+        shutil.rmtree(LAYER)
+    os.makedirs(PY)
+    os.makedirs(os.path.join(DATA, "skills"))
+    for pkg in ("rudi_platform", "rudi_tenants", "rudi_skills"):
+        shutil.copytree(os.path.join(ROOT, "packages", pkg), os.path.join(PY, pkg), ignore=SKIP)
+    for path in glob.glob(os.path.join(ROOT, "packages", "rudi_skills", "*", "skill.json")):
+        slug = os.path.basename(os.path.dirname(path))
+        shutil.copy(path, os.path.join(DATA, "skills", slug + ".json"))
+    shutil.copy(os.path.join(ROOT, "services", "prospect-intake", "src", "questionnaire.json"),
+                os.path.join(DATA, "questionnaire.json"))
+    _write("user_todo.json", user_todos())
+    _write("migrations.json", migrations())
+    _write("components.json", components())
+    _write("material.json", material())
+    _write("build.json", {"release": release(),
+                          "built_at": datetime.datetime.now(datetime.timezone.utc)
+                          .isoformat(timespec="seconds")})
+
+    shutil.copytree(os.path.join(ROOT, "web", "cockpit"), STATIC, ignore=SKIP)
+    brand = os.path.join(STATIC, "brand")
+    os.makedirs(brand)
+    shutil.copy(os.path.join(ROOT, "web", "brand", "rudi-brand.css"), brand)
+    shutil.copytree(os.path.join(ROOT, "web", "brand", "fonts"), os.path.join(brand, "fonts"))
+    shutil.copytree(os.path.join(ROOT, "web", "brand", "assets"), os.path.join(brand, "assets"))
+    # The page asks for its script and styles with ?v=<release>, so a deploy is seen at once.
+    index = os.path.join(STATIC, "index.html")
+    html = open(index, encoding="utf-8").read().replace("__RELEASE__", release() or "dev")
+    open(index, "w", encoding="utf-8", newline="\n").write(html)
+
+    probe = _PROBE.format(py=PY, src=os.path.join(HERE, "src"), data=DATA, static=STATIC)
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", probe], capture_output=True,
+                            text=True, check=False)
+    if result.returncode != 0:
+        sys.exit("!! the cockpit does not load with this layer:\n" + result.stderr.strip())
+    print("Layer built: %s (%s)" % (LAYER, result.stdout.strip()))
+
+
+if __name__ == "__main__":
+    main()
