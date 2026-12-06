@@ -105,6 +105,16 @@ Rules:
 | `evt_` | `EVENT` | One event on the event bus |
 | `mig_` | `MIGRATION` | One data-migration run |
 
+**Platform cockpit**
+
+| Prefix | Category (`Cat.`) | Names |
+|---|---|---|
+| `ctr_` | `CONTRACT` | A tenant's commercial terms: plan, price version, term, discount |
+| `pln_` | `PRICE_PLAN` | One version of a plan's prices; a change is a new version |
+| `cst_` | `COST_LINE` | One recorded cost for a month and category, shared or for one tenant |
+| `stm_` | `STAGE_MOVE` | A lifecycle move of a tenant, applied or waiting for a second person |
+| `sgn_` | `SIGN_IN` | A pending platform sign-in with its one-time code |
+
 Ids that are not ours keep their own shape: Twilio SIDs, AWS ARNs, Training Arena batch ids
 (`TA-yyyymmdd-XXXX`). Skill **slugs** (`goal-setting`) are human names; `skl_` ids are the stored
 keys. A pinned version is written `goal-setting@1.4.2`.

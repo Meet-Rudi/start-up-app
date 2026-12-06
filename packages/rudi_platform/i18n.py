@@ -63,6 +63,11 @@ SPECS: dict[str, StringSpec] = {
             "frozen_ack", frozenset({"persona"}), "Sent once when a thread is frozen"
         ),
         StringSpec(
+            "paused",
+            frozenset(),
+            "Sent once per person while the team has paused replies (cockpit war room)",
+        ),
+        StringSpec(
             "leak_redirect",
             frozenset({"persona"}),
             "Replaces a reply the leak guard blocked",
@@ -80,6 +85,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "nudge": "👋 Just checking in — how's it going? A quick reply keeps us moving together 🙂",
         "generic_goal": "our agreed goal",
         "frozen_ack": "Sorry for the interruption — I've stopped messaging you. Someone from our team will check how this number reached us. You won't hear from me again.",
+        "paused": "I'm taking a short break right now. Your message is saved, and I'll get back to you as soon as I'm back. 🙏",
         "leak_redirect": "Let's keep the focus on you. How are things going with what you're working on?",
     },
     "de": {
@@ -91,6 +97,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "nudge": "👋 Ich schau nur kurz vorbei — wie läuft's? Eine kurze Antwort hält uns gemeinsam in Schwung 🙂",
         "generic_goal": "unserem vereinbarten Ziel",
         "frozen_ack": "Entschuldige die Störung — ich schreibe dir nicht mehr. Jemand aus unserem Team prüft, wie diese Nummer zu uns gelangt ist. Du hörst nichts mehr von mir.",
+        "paused": "Ich mache gerade eine kurze Pause. Deine Nachricht ist gespeichert, und ich melde mich, sobald ich zurück bin. 🙏",
         "leak_redirect": "Lass uns bei dir bleiben. Wie läuft es mit dem, woran du gerade arbeitest?",
     },
     "fr": {
@@ -102,6 +109,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "nudge": "👋 Je passe juste prendre des nouvelles — comment ça va ? Un petit mot et on continue ensemble 🙂",
         "generic_goal": "notre objectif",
         "frozen_ack": "Désolé pour le dérangement — je ne t'écrirai plus. Quelqu'un de notre équipe va vérifier comment ce numéro est arrivé chez nous. Tu n'auras plus de messages de ma part.",
+        "paused": "Je fais une courte pause en ce moment. Ton message est bien enregistré, et je te réponds dès mon retour. 🙏",
         "leak_redirect": "Restons concentrés sur toi. Comment ça avance de ton côté ?",
     },
     "nl": {
@@ -113,6 +121,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "nudge": "👋 Ik check even in — hoe gaat het? Een kort berichtje houdt ons samen op gang 🙂",
         "generic_goal": "ons afgesproken doel",
         "frozen_ack": "Sorry voor de storing — ik stuur je geen berichten meer. Een collega kijkt na hoe dit nummer bij ons terechtgekomen is. Je hoort niets meer van mij.",
+        "paused": "Ik neem even een korte pauze. Je bericht is bewaard, en ik kom bij je terug zodra ik er weer ben. 🙏",
         "leak_redirect": "Laten we de focus bij jou houden. Hoe gaat het met waar je mee bezig bent?",
     },
 }  # fmt: skip

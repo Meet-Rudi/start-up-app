@@ -93,6 +93,12 @@ class Cat(str, Enum):
     CHECKPOINT = "chk"
     EVENT = "evt"
     MIGRATION = "mig"
+    # Platform cockpit
+    CONTRACT = "ctr"
+    PRICE_PLAN = "pln"
+    COST_LINE = "cst"
+    STAGE_MOVE = "stm"
+    SIGN_IN = "sgn"
 
 
 DESCRIPTIONS: dict[Cat, str] = {
@@ -143,6 +149,11 @@ DESCRIPTIONS: dict[Cat, str] = {
     Cat.CHECKPOINT: "A saved state one Lambda run hands to the next",
     Cat.EVENT: "One event on the event bus",
     Cat.MIGRATION: "One data-migration run",
+    Cat.CONTRACT: "A tenant's commercial terms: plan, price version, term, discount",
+    Cat.PRICE_PLAN: "One version of a plan's prices; a change is a new version",
+    Cat.COST_LINE: "One recorded cost for a month and category, shared or for one tenant",
+    Cat.STAGE_MOVE: "A lifecycle move of a tenant, applied or waiting for a second person",
+    Cat.SIGN_IN: "A pending platform sign-in with its one-time code",
 }
 
 
