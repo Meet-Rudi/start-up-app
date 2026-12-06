@@ -4,6 +4,8 @@ In-memory doubles for the Training Arena tests — no boto3, no network, synthet
 FakeS3     the object API the arena uses, including multipart uploads, copies and signed URLs
 FakeEngine meetrudi-engine-turn: answers turns from a script of replies (or errors)
 FakeTransport  an OpenAI-compatible provider: answers from a queue, records what it was sent
+FakeTriggers   Lambda's event source mappings: list by queue ARN, turn on / off
+FakeQueues     SQS queue counts, and how many requests were made
 """
 
 from __future__ import annotations
@@ -171,6 +173,44 @@ class FakeTransport:
             import arena_llm
             raise arena_llm._RateLimited(item[1])
         return item, dict(self.headers)
+
+
+class FakeTriggers:
+    """Lambda's event source mappings. `mappings`: {uuid: (queue ARN, state)}. `fail` makes
+    'list' or 'update' raise, as without the IAM permission."""
+
+    def __init__(self, mappings, fail=None):
+        self.mappings = {u: {"UUID": u, "EventSourceArn": arn, "State": state} for u, (arn, state) in mappings.items()}
+        self.fail = fail
+        self.updates = []
+
+    def list_event_source_mappings(self, EventSourceArn, **_):
+        if self.fail == "list":
+            raise RuntimeError("AccessDeniedException")
+        return {"EventSourceMappings": [dict(m) for m in self.mappings.values() if m["EventSourceArn"] == EventSourceArn]}
+
+    def update_event_source_mapping(self, UUID, Enabled, **_):
+        if self.fail == "update":
+            raise RuntimeError("AccessDeniedException")
+        self.mappings[UUID]["State"] = "Enabled" if Enabled else "Disabled"
+        self.updates.append((UUID, Enabled))
+        return dict(self.mappings[UUID])
+
+    def state(self, uuid):
+        return self.mappings[uuid]["State"]
+
+
+class FakeQueues:
+    """SQS queue attributes. `counts`: {queue URL: {attribute: n}}; `requests` counts the calls."""
+
+    def __init__(self, counts=None):
+        self.counts = counts or {}
+        self.requests = 0
+
+    def get_queue_attributes(self, QueueUrl, AttributeNames, **_):
+        self.requests += 1
+        have = self.counts.get(QueueUrl, {})
+        return {"Attributes": {k: str(have.get(k, 0)) for k in AttributeNames}}
 
 
 def chat(obj, tin=1000, tout=60):

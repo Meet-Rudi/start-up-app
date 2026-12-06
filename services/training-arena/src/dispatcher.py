@@ -6,6 +6,10 @@ overlap) and by a one-minute schedule that only drops a tick on that queue. It i
 of a launched batch's manifest, the batch index, spend and the dashboard stats, so no two
 functions ever race to update the same number.
 
+An idle arena sleeps (arena_switch): each tick ends by setting the switch — on while a case is in
+flight or a batch is not paused, off otherwise — and the schedule turns the two queue triggers
+off while it is off, ticking again only at :00 and :30.
+
 Messages:
     launch     {batch}                        a batch is ready to run
     finished   {batch, seq, attempt, row}     a runner finished a case
@@ -27,12 +31,15 @@ import datetime
 
 import arena_costs
 import arena_llm
+import arena_switch
 from arena_common import iso, log, local_day, in_quiet_hours, case_id, TZ
 from arena_store import ArenaStore, BLOCK
 
 ARENA_BUCKET = os.environ.get("ARENA_BUCKET", "")
 CASES_QUEUE_URL = os.environ.get("CASES_QUEUE_URL", "")
 DISPATCH_QUEUE_URL = os.environ.get("DISPATCH_QUEUE_URL", "")
+CASES_QUEUE_ARN = os.environ.get("CASES_QUEUE_ARN", "")
+DISPATCH_QUEUE_ARN = os.environ.get("DISPATCH_QUEUE_ARN", "")
 ASSEMBLER_FUNCTION = os.environ.get("ASSEMBLER_FUNCTION", "meetrudi-arena-assembler")
 LEASE_TTL_S = 20 * 60
 LAT_BUCKETS = [250, 500, 750, 1000, 1500, 2000, 2500, 3000, 4000, 5000, 6000, 7500, 10000, 15000, 20000, 30000, 60000, 120000]
@@ -108,9 +115,19 @@ class Dispatcher:
         released = self._release()
         self._finalise()
         self._save()
+        self._settle_switch()
         log("dispatch.tick", messages=len(messages), released=released, inflight=len(self.leases),
             active=len(self.active["batches"]))
         return released
+
+    def _settle_switch(self):
+        """On while something can move: a case in flight, or a batch that is not paused."""
+        awake = bool(self.leases) or any((self.manifest(bid) or {}).get("status") != "paused"
+                                         for bid in self.active["batches"])
+        try:
+            arena_switch.settle(self.store, awake, self.now, self.clock())
+        except Exception as e:  # noqa: BLE001 - the switch never stops a tick
+            log("dispatch.switch_failed", error=type(e).__name__)
 
     # ------------------------------------------------------------------ cached state
     def manifest(self, bid):
@@ -459,7 +476,16 @@ def handler(event, context=None):
     import boto3
     sqs = boto3.client("sqs")
     records = (event or {}).get("Records")
-    if not records:                                   # the schedule: just drop a tick on the queue
+    if not records:                    # the schedule: triggers follow the switch; tick while it is on
+        triggers = arena_switch.Triggers(boto3.client("lambda"), sqs, [(DISPATCH_QUEUE_ARN, DISPATCH_QUEUE_URL),
+                                                                       (CASES_QUEUE_ARN, CASES_QUEUE_URL)])
+        try:
+            tick = arena_switch.minute(ArenaStore(boto3.client("s3"), ARENA_BUCKET), triggers, time.time())
+        except Exception as e:  # noqa: BLE001 - fail open: tick as if the switch were on
+            log("dispatch.switch_failed", step="minute", error=type(e).__name__)
+            tick = True
+        if not tick:
+            return {"ok": True, "tick": False}
         bucket_ts = int(time.time() // 30)
         sqs.send_message(QueueUrl=DISPATCH_QUEUE_URL, MessageBody=json.dumps({"type": "tick"}),
                          MessageGroupId="dispatch", MessageDeduplicationId="tick-%d" % bucket_ts)

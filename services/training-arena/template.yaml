@@ -210,6 +210,10 @@ Resources:
           ARENA_BUCKET: !Ref ArenaBucket
           DISPATCH_QUEUE_URL: !Ref DispatchQueue
           CASES_QUEUE_URL: !Ref CasesQueue
+          # The idle switch (arena_switch.py) finds the two queue triggers by these ARNs and turns
+          # them off while the arena has nothing to do.
+          DISPATCH_QUEUE_ARN: !GetAtt DispatchQueue.Arn
+          CASES_QUEUE_ARN: !GetAtt CasesQueue.Arn
           ASSEMBLER_FUNCTION: meetrudi-arena-assembler
       Events:
         Messages:
@@ -220,7 +224,7 @@ Resources:
         Tick:
           Type: Schedule
           Properties:
-            Schedule: rate(1 minute)      # only drops a tick on the FIFO queue
+            Schedule: rate(1 minute)      # switch on: drops a tick on the FIFO queue; off: only at :00/:30
 
   RunnerFunction:
     Type: AWS::Serverless::Function

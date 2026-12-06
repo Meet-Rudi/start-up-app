@@ -35,6 +35,7 @@ import datetime
 import arena_estimate
 import arena_improve
 import arena_llm
+import arena_switch
 from arena_auth import Auth, AuthError
 from arena_common import (iso, log, display, local_day, new_batch_id, slug, file_stem, split_case_id,
                           BATCH_ID_RE, parse_iso, now_utc, TZ, in_quiet_hours)
@@ -830,7 +831,7 @@ def _build():
         except Exception:  # noqa: BLE001
             return {}
 
-    return Api(store, auth, s3, send_dispatch, invoke, engine_info)
+    return Api(store, auth, s3, arena_switch.waking(store, send_dispatch, "api"), invoke, engine_info)
 
 
 def handler(event, context=None):

@@ -43,6 +43,23 @@
       ]
     },
     {
+      "Sid": "ArenaQueueTriggersOnOff",
+      "Effect": "Allow",
+      "Action": "lambda:UpdateEventSourceMapping",
+      "Resource": "arn:aws:lambda:eu-central-1:949753869755:event-source-mapping:*",
+      "Condition": {
+        "ArnLike": {
+          "lambda:FunctionArn": "arn:aws:lambda:eu-central-1:949753869755:function:meetrudi-arena-*"
+        }
+      }
+    },
+    {
+      "Sid": "ArenaQueueTriggersList",
+      "Effect": "Allow",
+      "Action": "lambda:ListEventSourceMappings",
+      "Resource": "*"
+    },
+    {
       "Sid": "ArenaSecretsOnly",
       "Effect": "Allow",
       "Action": "secretsmanager:GetSecretValue",

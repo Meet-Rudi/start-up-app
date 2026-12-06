@@ -3,7 +3,7 @@
 > Things Claude cannot do with the `rudi-deployer` profile (console-only IAM, secrets, quotas,
 > vendor accounts). None blocks work today. Each item says **what it blocks**, so it gets done
 > when it starts standing in the way. Claude adds new items here instead of stopping work, and
-> ticks them only after you confirm. Last updated: 2026-11-24.
+> ticks them only after you confirm. Last updated: 2026-11-30.
 
 ## Open
 
@@ -62,6 +62,18 @@
   [`meetrudi-lambda-runner.prospects-add.json`](infra/iam/meetrudi-lambda-runner.prospects-add.json)
   to the `meetrudi-lambda-runner` inline policy (delete only below
   `platform/prospects/partial/`).
+
+### 6. Let the arena turn its queue triggers off while idle
+
+- **Blocks:** most of the SQS saving. Without it the arena already stops its one-minute ticks when
+  idle (about 130,000 requests a month), but its two queue triggers keep polling empty queues
+  (about 520,000 a month). Nothing breaks either way.
+- **How:** [infra/iam/README.md](infra/iam/README.md) §8 step 4: add the two statements in
+  [`meetrudi-arena-runner.queue-switch-add.json`](infra/iam/meetrudi-arena-runner.queue-switch-add.json)
+  to the `meetrudi-arena-runner-inline` policy of the role `meetrudi-arena-runner` (list event
+  source mappings; turn on/off only those of `meetrudi-arena-*` functions).
+- Tell Claude when done: Claude checks the dispatcher's logs for `arena.triggers` and that both
+  arena triggers show `Disabled` while the arena is idle.
 
 ## Later (not needed before Phase 2)
 

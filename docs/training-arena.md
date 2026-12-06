@@ -436,6 +436,27 @@ single writer of progress, spend and the batch index — no two functions ever r
 same number. "Case finished" messages wake it immediately; a one-minute EventBridge tick is the
 safety net.
 
+**An idle arena sleeps** (`src/arena_switch.py`, added 2026-11-30). A Lambda trigger polls its
+queue several times a minute even when the queue is empty, and every tick is sent, received and
+deleted: idle, the arena made about 650,000 of the account's SQS requests a month. One switch,
+`runtime/switch.json`, now decides:
+
+- **On** as soon as a message goes to the dispatcher queue: ingest's launch, the API's pause /
+  resume / cancel / quiet / free-slow / engine resume, the assembler's results.
+- **Set at the end of every tick** by the dispatcher: on while a case is in flight or a batch is
+  not paused (a batch waiting on a budget or quiet hours counts as not paused); off when nothing
+  can move. A sender's "on" younger than a minute survives, so its message cannot miss the tick.
+- **Followed every minute** by the schedule: it turns the triggers of `meetrudi-arena-dispatch.fifo`
+  and `meetrudi-arena-cases` on or off to match, and drops a tick only while the switch is on.
+  After turning them off it looks once at both queues; anything waiting turns the switch back on.
+- **Woken at :00 and :30** whatever it says, so a message it missed waits about 30 minutes at
+  most. Each wake costs a few dozen requests.
+
+Turning a trigger back on takes up to a minute or two before polling resumes, so a launch onto a
+sleeping arena starts a little later. Turning triggers on and off needs the two statements in
+`infra/iam/meetrudi-arena-runner.queue-switch-add.json`; without them the triggers stay on and
+only the idle ticks stop.
+
 ### 7.3 The concurrency budget — the one thing still shared with live Rudi
 
 Separate cascades remove contention for model quota. Lambda concurrency is the one shared
@@ -572,6 +593,7 @@ settings/engine.json · settings/budgets.json
 config/cascades.json                       rudi / tester / judge entries, with prices
 prompts/arena_tester_prompt.md · arena_judge_prompt.md
 runtime/leases/… · runtime/dispatcher.json in-flight accounting and reservations (2 days)
+runtime/switch.json                        the idle switch: on / off, when, by whom (§7.2)
 stats/daily/<yyyy-mm-dd>.json              dashboard aggregates: outcomes, latency histogram, spend
 audit/<yyyy>/<mm>/<dd>/…                   who did what
 skills/rudi-skills.yaml                    the skills catalogue (seeded)

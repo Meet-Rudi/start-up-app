@@ -206,6 +206,14 @@ its code can never write the live data bucket or read live Rudi's keys.
    Separate keys only separate quota when they come from separate accounts: Groq limits per
    **organisation**, OVH per **project**. `meetrudi-engine-turn` reads the two `rudi-*` keys
    through the existing `meetrudi-lambda-runner` grant on `meetrudi*` — no change to that role.
+4. **Idle switch (added 2026-11-30)** — Console → IAM → Roles → `meetrudi-arena-runner` →
+   `meetrudi-arena-runner-inline` → Edit → add the two statements in
+   [`meetrudi-arena-runner.queue-switch-add.json`](meetrudi-arena-runner.queue-switch-add.json).
+   They let the dispatcher turn the triggers of the arena's two queues off while the arena is
+   idle and back on when work arrives (`services/training-arena/src/arena_switch.py`): list event
+   source mappings (needs `"*"`), and turn on/off only mappings whose function is
+   `meetrudi-arena-*`, so WhatsApp's trigger is out of reach. Without them nothing breaks: the
+   triggers stay on and only the idle ticks stop.
 
 ## 9. Adoption request intake — remove a draft once it is sent (optional)
 

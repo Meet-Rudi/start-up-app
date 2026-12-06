@@ -18,6 +18,7 @@ import json
 import time
 
 import arena_results
+import arena_switch
 from arena_common import log, est_tokens, file_stem
 from arena_store import ArenaStore
 
@@ -205,4 +206,4 @@ def handler(event, context=None):
         lam.invoke(FunctionName=SELF_FUNCTION, InvocationType="Event", Payload=json.dumps(payload).encode("utf-8"))
 
     remaining = context.get_remaining_time_in_millis if context else (lambda: 900_000)
-    return Assembler(store, s3, notify, reinvoke, remaining).run(event)
+    return Assembler(store, s3, arena_switch.waking(store, notify, "assembler"), reinvoke, remaining).run(event)

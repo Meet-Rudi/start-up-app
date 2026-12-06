@@ -16,6 +16,7 @@ import fakes
 from fakes import FakeS3, FakeEngine, FakeTransport, FakeSecretsClient
 import arena_llm
 import arena_auth
+import arena_switch
 import api as api_mod
 import assembler as asm_mod
 import dispatcher as disp_mod
@@ -62,8 +63,12 @@ class World:
         self.disp = disp_mod.Dispatcher(self.store, self.cases_q.append, lambda p: self.invoked.append(("assembler", p)), self.clock)
         self.secrets_client = FakeSecretsClient({"meetrudi/arena/bootstrap": {"username": "filip", "password": "Bootstrap-pass-1"}})
         self.auth = arena_auth.Auth(self.store, self.secrets_client, clock=self.clock)
-        self.api = api_mod.Api(self.store, self.auth, self.s3, self.dispatch_q.append,
+        self.api = api_mod.Api(self.store, self.auth, self.s3, self.waking("api"),
                                lambda fn, p: self.invoked.append((fn, p)), lambda: {"release": "abc1234", "personalities": ["seed-rudi-v2"]})
+
+    def waking(self, by):
+        """A sender of the dispatch queue, wired as in Lambda: send, then turn the switch on."""
+        return arena_switch.waking(self.store, self.dispatch_q.append, by, self.clock)
 
     # -- helpers
     def call(self, method, path, body=None, token=None, query=None):
@@ -82,7 +87,7 @@ class World:
 
     def ingest(self, event):
         ing = ingest_mod.Ingest(self.store, lambda key: fakes._Body(self.s3._b("arena")[key]), self.engine,
-                                self.dispatch_q.append, lambda p: self.invoked.append(("ingest", p)))
+                                self.waking("ingest"), lambda p: self.invoked.append(("ingest", p)))
         return ing.run(event)
 
     def drain_invocations(self):
@@ -91,7 +96,7 @@ class World:
             if fn in ("meetrudi-arena-ingest", "ingest"):
                 self.ingest(p)
             elif fn in ("assembler", "meetrudi-arena-assembler"):
-                asm_mod.Assembler(self.store, self.s3, self.dispatch_q.append, lambda p2: self.invoked.append(("assembler", p2))).run(p)
+                asm_mod.Assembler(self.store, self.s3, self.waking("assembler"), lambda p2: self.invoked.append(("assembler", p2))).run(p)
 
     def tick(self):
         msgs, self.dispatch_q[:] = list(self.dispatch_q), []

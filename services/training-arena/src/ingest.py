@@ -19,6 +19,7 @@ import json
 import hashlib
 
 import arena_format
+import arena_switch
 from arena_common import iso, log, case_id
 from arena_store import ArenaStore, BLOCK
 
@@ -190,4 +191,4 @@ def handler(event, context=None):
         lam.invoke(FunctionName=SELF_FUNCTION, InvocationType="Event", Payload=json.dumps(payload).encode("utf-8"))
 
     remaining = context.get_remaining_time_in_millis if context else (lambda: 900_000)
-    return Ingest(store, open_input, engine, notify, reinvoke, remaining).run(event)
+    return Ingest(store, open_input, engine, arena_switch.waking(store, notify, "ingest"), reinvoke, remaining).run(event)
