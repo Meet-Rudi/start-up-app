@@ -19,6 +19,7 @@ import json
 
 import boto3
 
+import controls
 import deid
 import store
 import i18n
@@ -196,6 +197,12 @@ def handler(event, context):
         print("WARN: vault sweep failed: %s" % e)
     if expired:
         print("PII swept %d expired alias vault(s)" % expired)
+
+    # Proactive messages paused for the whole tenant from the cockpit's war room. The sweep
+    # above still runs; who is due stays due and goes out once proactive messages resume.
+    if controls.is_paused(controls.load(_s3, DATA_BUCKET), "proactive"):
+        print("REENGAGE paused from the cockpit — nothing sent")
+        return {"ok": True, "due": 0, "sent": 0, "skipped": 0, "paused": True}
 
     due = STORE.list_due(now)
     sent = skipped = 0

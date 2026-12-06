@@ -75,6 +75,7 @@ import tester_mail
 import deid
 import webchat
 import chat_engine
+import controls
 from tester_store import Tester, TesterStore
 
 _s3 = boto3.client("s3")
@@ -733,7 +734,9 @@ def _next_call_goal(tester, now=None):
 
 def _call_request(tester):
     settings = STORE.settings()
-    if settings.get("calling_paused"):
+    # Paused here by the admin pane, or for the whole tenant from the cockpit's war room.
+    if settings.get("calling_paused") or controls.is_paused(controls.load(_s3, DATA_BUCKET),
+                                                             "calls"):
         return _resp(200, {"state": "paused"})
     if tester.calls_left() <= 0:
         return _resp(200, {"state": "calls_spent", "calls_used": tester.calls_used,

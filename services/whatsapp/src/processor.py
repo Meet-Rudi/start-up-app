@@ -26,6 +26,7 @@ import personality
 import objection
 import alerts
 import chat_engine
+import controls
 
 _s3 = boto3.client("s3")
 _ses = boto3.client("ses")
@@ -172,6 +173,19 @@ def _freeze_and_notify(uid, phone, meta, detection, locale):
         print("ERROR alert failed uid=%s: %s" % (uid, type(e).__name__))
 
 
+def _hold(uid, phone, meta, ctl, locale):
+    """Replies are paused for the whole tenant: one holding line per person per pause."""
+    if not controls.should_send_holding(ctl, meta.last_outbound_at):
+        print("PAUSED uid=%s — stored, no reply" % uid)
+        return
+    line = i18n.t("paused", locale)
+    provider.send_text(phone, line)
+    STORE.record_outbound(uid, store.Message(id=store.new_message_id(), direction="out",
+                                             type="text", text=line,
+                                             operator_id="system:paused"))
+    print("PAUSED uid=%s — holding line sent" % uid)
+
+
 def handler(event, context):
     for record in event.get("Records", []):
         phone = ""
@@ -207,6 +221,15 @@ def handler(event, context):
             detection = objection.detect(scrubbed, use_model=use_model)
             if detection.fired:
                 _freeze_and_notify(uid, phone, meta, detection, locale)
+                continue
+
+            # ---- tenant-wide pause from the cockpit's war room ----------------------------
+            # After the objection gate (safety is never paused), before the model. The message
+            # is stored; the person hears a fixed holding line once per pause, then nothing
+            # until replies resume. Unreadable controls mean "not paused" (controls.py).
+            ctl = controls.load(_s3, DATA_BUCKET)
+            if controls.is_paused(ctl, "replies"):
+                _hold(uid, phone, meta, ctl, locale)
                 continue
 
             if not AI_RESPONDER:

@@ -34,6 +34,9 @@ STRINGS = {
         "frozen_ack": ("Sorry for the interruption — I've stopped messaging you. "
                        "Someone from our team will check how this number reached us. "
                        "You won't hear from me again."),
+        # Sent once per person while the team has paused Rudi's replies (cockpit war room).
+        "paused": ("I'm taking a short break right now. Your message is saved, "
+                   "and I'll get back to you as soon as I'm back. 🙏"),
     },
     "de": {
         "intro": ("👋 Hallo, schön dich kennenzulernen! Ich bin Rudi. Ich helfe Menschen, ihre "
@@ -48,6 +51,8 @@ STRINGS = {
         "frozen_ack": ("Entschuldige die Störung — ich schreibe dir nicht mehr. "
                        "Jemand aus unserem Team prüft, wie diese Nummer zu uns gelangt ist. "
                        "Du hörst nichts mehr von mir."),
+        "paused": ("Ich mache gerade eine kurze Pause. Deine Nachricht ist gespeichert, "
+                   "und ich melde mich, sobald ich zurück bin. 🙏"),
     },
     "fr": {
         "intro": ("👋 Bonjour, ravi de te rencontrer ! Je suis Rudi. J'aide les gens à atteindre "
@@ -62,6 +67,8 @@ STRINGS = {
         "frozen_ack": ("Désolé pour le dérangement — je ne t'écrirai plus. "
                        "Quelqu'un de notre équipe va vérifier comment ce numéro est arrivé "
                        "chez nous. Tu n'auras plus de messages de ma part."),
+        "paused": ("Je fais une courte pause en ce moment. Ton message est bien enregistré, "
+                   "et je te réponds dès mon retour. 🙏"),
     },
     "nl": {
         "intro": ("👋 Hoi, leuk je te ontmoeten! Ik ben Rudi. Ik help mensen hun doelen te "
@@ -76,6 +83,8 @@ STRINGS = {
         "frozen_ack": ("Sorry voor de storing — ik stuur je geen berichten meer. "
                        "Een collega kijkt na hoe dit nummer bij ons terechtgekomen is. "
                        "Je hoort niets meer van mij."),
+        "paused": ("Ik neem even een korte pauze. Je bericht is bewaard, "
+                   "en ik kom bij je terug zodra ik er weer ben. 🙏"),
     },
 }
 
