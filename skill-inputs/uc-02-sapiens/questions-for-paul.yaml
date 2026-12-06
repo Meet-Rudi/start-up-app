@@ -1,0 +1,1115 @@
+# Questionnaire for Sapiens: the source of rudi-sapiens-questionnaire.html.
+# Build the page:  python skill-inputs/build_questionnaire.py skill-inputs/uc-02-sapiens/questions-for-paul.yaml
+#
+# Written 2026-12-01 from the first conversation with Sapiens, before any brief exists: each question
+# names the brief section it will feed; `feeds` stays empty until the brief is drafted from the answers.
+# Every example is our first guess, built from what we heard. `note` is internal: it is never rendered,
+# never in the saved .txt file. `id` is stable: the form keeps answers under it, so never renumber or
+# reuse one. `key: true` marks the short path (the page's "Key questions" view). `optional: true`
+# questions do not block the final version (the GP-practice section, which applies only if that pilot
+# is on the table). `choices` adds tiles (single: radio, multi: checkboxes) above the free-text answer.
+# section: purpose | scope | outcome | must_do | must_never | collide | boundaries | users | scenarios |
+#          examples | practice (a second brief: follow-through in a GP practice) | setup (not a brief
+#          section)
+format: rudi-questionnaire@1
+brief: null
+for: Sapiens
+slug: sapiens
+version: 1
+date: 2026-12-01
+languages: [en, de]
+storage_key: rudi.uc02.sapiens.answers.v1
+
+ui:
+  en:
+    pageTitle: Questions for Sapiens
+    description: >-
+      Questionnaire for Sapiens, in English and German: how Rudi should keep clients' momentum going after the
+      debrief.
+    txtTitle: Sapiens × Rudi — How should Rudi keep the momentum going after the debrief?
+    txtSkill: Feeds Rudi's skill brief for Sapiens, which we draft from these answers.
+    saveDraft: SAVE draft
+    saveFinal: SAVE final version
+    saveShort: SAVE
+    progress: "{n} of {t} answered"
+    progressShort: "{n}/{t}"
+    progressKey: "key questions: {n} of {t}"
+    kept: Kept in this browser {time}
+    savedFile: Saved to file {time}
+    noStore: "This browser won't keep your answers: save a file"
+    placeholder: "Your answer (or: fine)"
+    placeholderChoices: Anything to add (optional)
+    statusDraft: DRAFT
+    statusFinal: FINAL VERSION
+    savedOn: Saved
+    langLine: "Language: English"
+    howToRead: >-
+      Each question shows our first answer as an example. The answer under it is yours; "fine" means the
+      example stands.
+    exampleLabel: Example (our first answer)
+    answerLabel: Answer
+    choicesLabel: Ticked
+    notAnswered: (not answered yet)
+    keyMark: Key question
+    optionalMark: optional
+    answerSr: Your answer to question {n}
+    filePrefix: sapiens-questions
+    fileDraft: draft
+    fileFinal: final
+    confirmClear: Delete all answers kept in this browser? Save a file first if you want to keep them.
+    clear: Clear all answers
+    showLabel: Show
+    showAll: All questions
+    showKey: Key questions
+    sectionsLabel: Sections
+    footer: >-
+      Draft {date}. Your answers are kept in this browser only and this page sends nothing anywhere; the SAVE
+      button writes them to a file.
+    tagline: AI support for everyday follow-through.
+  de:
+    pageTitle: Fragen an Sapiens
+    description: >-
+      Fragebogen für Sapiens, auf Englisch und Deutsch: wie Rudi die Teilnehmenden nach dem Debriefing
+      dranbleiben lässt.
+    txtTitle: Sapiens × Rudi — Wie hält Rudi den Schwung nach dem Debriefing wach?
+    txtSkill: Fließt in Rudis Skill-Brief für Sapiens ein, den wir aus diesen Antworten schreiben.
+    saveDraft: Entwurf SPEICHERN
+    saveFinal: Endfassung SPEICHERN
+    saveShort: SPEICHERN
+    progress: "{n} von {t} beantwortet"
+    progressShort: "{n}/{t}"
+    progressKey: "Kernfragen: {n} von {t}"
+    kept: In diesem Browser gespeichert {time}
+    savedFile: In Datei gespeichert {time}
+    noStore: "Dieser Browser behält Ihre Antworten nicht: Speichern Sie eine Datei"
+    placeholder: "Ihre Antwort (oder: passt)"
+    placeholderChoices: Ergänzungen (optional)
+    statusDraft: ENTWURF
+    statusFinal: ENDFASSUNG
+    savedOn: Gespeichert
+    langLine: "Sprache: Deutsch"
+    howToRead: >-
+      Bei jeder Frage steht unsere erste Antwort als Beispiel. Die Antwort darunter ist Ihre; „passt“ heißt,
+      das Beispiel gilt.
+    exampleLabel: Beispiel (unsere erste Antwort)
+    answerLabel: Antwort
+    choicesLabel: Angekreuzt
+    notAnswered: (noch nicht beantwortet)
+    keyMark: Kernfrage
+    optionalMark: optional
+    answerSr: Ihre Antwort auf Frage {n}
+    filePrefix: sapiens-fragen
+    fileDraft: entwurf
+    fileFinal: endfassung
+    confirmClear: >-
+      Alle in diesem Browser gespeicherten Antworten löschen? Speichern Sie vorher eine Datei, wenn Sie sie
+      behalten möchten.
+    clear: Alle Antworten löschen
+    showLabel: Anzeigen
+    showAll: Alle Fragen
+    showKey: Kernfragen
+    sectionsLabel: Abschnitte
+    footer: >-
+      Entwurf vom {date}. Ihre Antworten bleiben nur in diesem Browser, und diese Seite verschickt nichts; die
+      Schaltfläche SPEICHERN schreibt sie in eine Datei.
+    tagline: KI-Unterstützung fürs Dranbleiben im Alltag.
+
+page:
+  en:
+    eyebrow: Sapiens × Rudi · follow-through after the debrief
+    headline: Momentum that lasts beyond the
+    headlineMark: debrief.
+    lead: >-
+      Clients leave the debrief motivated, and after the first sessions daily life takes over. Rudi is made for
+      the weeks in between: short, personal conversations on WhatsApp that keep insights and habits alive, next
+      to your coaches and never instead of them. To shape him for Sapiens, we need your view.
+    lead2: >-
+      For most questions we wrote a first answer from our conversation. Correct it, cross it out, or write
+      “fine”.
+    pillDraft: Draft
+    pillCount: "{n} questions"
+    pillTime: about 60 minutes
+    pillKey: "{k} key questions: about 20 minutes"
+    heardEyebrow: Our conversation
+    heardTitle: What we
+    heardMark: heard.
+    heard:
+      - >-
+        Sapiens runs B2B programmes and is growing B2C. The core is diagnostics (such as cortisol and allostatic
+        load), one debrief and perhaps one follow-up session.
+      - Momentum fades after the first sessions, and habits are not sustained.
+      - >-
+        You want follow-up that is tailored and keeps changing, brings fresh prompts, and supports the cognitive
+        and mental side, not just “did you do the habit?”.
+      - >-
+        Some clients lose motivation when they know they are talking to an AI, so a coach who can read along and
+        step in matters. So do consent and privacy: people who feel watched write differently.
+      - >-
+        Practices and programmes would see anonymised or pseudonymised insights, such as common questions and
+        concerns.
+      - Rudi could notice when a client is stuck and suggest booking a session with a person.
+      - >-
+        Much of your work is nonverbal and embodied, and AI cannot replace it. You worry about young people
+        sharing deep emotions only with a chatbot. We agree: Rudi fills the gap between sessions and keeps
+        pointing people back to people.
+      - >-
+        A first test could also run in a GP practice, in German. You would talk to your founder before proposing
+        a use case.
+    heardAfter: Where we got something wrong, tell us in your answers.
+    cards:
+      - title: What Rudi does
+        text: >-
+          Writes to clients between sessions on WhatsApp: picks up the focus areas from the debrief, asks fresh
+          reflective questions, notices when someone is stuck, and brings in a person when that helps.
+      - title: What Rudi never does
+        text: >-
+          Interpret results, diagnose, change a plan or a medication, or act as therapy. He never pretends to be
+          human and never replaces your coaches or a doctor.
+      - title: Who stays in charge
+        text: >-
+          Your coaches and, in a practice, the doctor. They own the plan, see what you agree they may see, and
+          take over when Rudi hands over.
+    howToTitle: How to answer
+    howTo:
+      - >-
+        **Describe what Rudi does or writes**, something you could see in the chat. Not “Rudi is empathetic”,
+        but “Rudi's first reply to a lapse doesn't mention the plan”.
+      - "**One behaviour per line.**"
+      - >-
+        **When two things pull different ways, say which one wins.** For example: a client wants to talk about
+        something heavy, and Rudi is not a therapist.
+      - >-
+        **“Not known yet” is a fine answer.** Some questions need your founder or the practice: note who could
+        answer, and move on.
+      - >-
+        **Describe situations in your own words.** Never paste real messages, names, results or phone numbers
+        of clients or patients (GDPR).
+      - >-
+        **Short on time?** Choose “Key questions” beside the questions: {k} questions, about 20 minutes.
+      - >-
+        **Your answers stay on this computer.** This page keeps them in your browser as you type and cannot
+        send anything anywhere. The SAVE button writes a .txt file; e-mail us that file.
+  de:
+    eyebrow: Sapiens × Rudi · Dranbleiben nach dem Debriefing
+    headline: Dranbleiben, auch lange nach dem
+    headlineMark: Debriefing.
+    lead: >-
+      Die Teilnehmenden verlassen das Debriefing motiviert, und nach den ersten Sitzungen übernimmt der Alltag.
+      Rudi ist für die Wochen dazwischen gemacht: kurze, persönliche Gespräche auf WhatsApp, die Erkenntnisse
+      und Gewohnheiten lebendig halten, neben Ihren Coaches und nie an ihrer Stelle. Damit wir ihn für Sapiens
+      ausrichten können, brauchen wir Ihre Sicht.
+    lead2: >-
+      Zu den meisten Fragen haben wir eine erste Antwort aus unserem Gespräch notiert. Korrigieren Sie sie,
+      streichen Sie sie, oder schreiben Sie „passt“.
+    pillDraft: Entwurf
+    pillCount: "{n} Fragen"
+    pillTime: etwa 60 Minuten
+    pillKey: "{k} Kernfragen: etwa 20 Minuten"
+    heardEyebrow: Unser Gespräch
+    heardTitle: Was wir
+    heardMark: gehört haben.
+    heard:
+      - >-
+        Sapiens bietet B2B-Programme an und baut B2C aus. Den Kern bilden Diagnostik (etwa Cortisol und
+        allostatische Last), ein Debriefing und vielleicht eine Folgesitzung.
+      - Nach den ersten Sitzungen lässt der Schwung nach, und Gewohnheiten halten nicht.
+      - >-
+        Sie wünschen sich eine Begleitung, die maßgeschneidert ist und sich weiterentwickelt, neue Impulse
+        bringt und die kognitive und mentale Seite unterstützt, nicht nur „Hast du die Gewohnheit gemacht?“.
+      - >-
+        Manche verlieren die Motivation, wenn sie wissen, dass sie mit einer KI sprechen; deshalb zählt, dass
+        ein Coach mitlesen und einsteigen kann. Ebenso zählen Einwilligung und Datenschutz: Wer sich beobachtet
+        fühlt, schreibt anders.
+      - >-
+        Praxen und Programme würden anonymisierte oder pseudonymisierte Erkenntnisse sehen, etwa häufige Fragen
+        und Sorgen.
+      - Rudi könnte merken, wenn jemand feststeckt, und eine Sitzung mit einem Menschen vorschlagen.
+      - >-
+        Vieles an Ihrer Arbeit ist nonverbal und körperlich, und das kann KI nicht ersetzen. Sie sorgen sich,
+        dass junge Menschen tiefe Gefühle nur mit einem Chatbot teilen. Da sind wir uns einig: Rudi füllt die
+        Lücke zwischen den Sitzungen und führt Menschen immer wieder zu Menschen zurück.
+      - >-
+        Ein erster Test könnte auch in einer Hausarztpraxis laufen, auf Deutsch. Bevor Sie einen Anwendungsfall
+        vorschlagen, sprechen Sie mit Ihrer Gründerin oder Ihrem Gründer.
+    heardAfter: Wo wir etwas falsch verstanden haben, sagen Sie es uns in Ihren Antworten.
+    cards:
+      - title: Was Rudi tut
+        text: >-
+          Schreibt den Teilnehmenden zwischen den Sitzungen auf WhatsApp: greift die Schwerpunkte aus dem
+          Debriefing auf, stellt neue Reflexionsfragen, merkt, wenn jemand feststeckt, und holt einen Menschen
+          dazu, wenn das hilft.
+      - title: Was Rudi nie tut
+        text: >-
+          Ergebnisse deuten, Diagnosen stellen, einen Plan oder ein Medikament ändern oder Therapie ersetzen. Er
+          gibt sich nie als Mensch aus und ersetzt nie Ihre Coaches oder eine Ärztin oder einen Arzt.
+      - title: Wer das Sagen behält
+        text: >-
+          Ihre Coaches und, in einer Praxis, die Ärztin oder der Arzt. Sie bestimmen den Plan, sehen, was Sie
+          vereinbaren, und übernehmen, wenn Rudi übergibt.
+    howToTitle: So antworten Sie
+    howTo:
+      - >-
+        **Beschreiben Sie, was Rudi tut oder schreibt**, also etwas, das man im Chat sehen würde. Nicht „Rudi
+        ist einfühlsam“, sondern „Rudis erste Antwort auf einen Rückfall erwähnt den Plan nicht“.
+      - "**Ein Verhalten pro Zeile.**"
+      - >-
+        **Wenn zwei Dinge in verschiedene Richtungen ziehen, sagen Sie, was gewinnt.** Zum Beispiel: Jemand
+        möchte über etwas Schweres sprechen, und Rudi ist kein Therapeut.
+      - >-
+        **„Noch nicht bekannt“ ist eine gute Antwort.** Manche Fragen brauchen Ihre Gründerin oder Ihren
+        Gründer oder die Praxis: Notieren Sie, wer antworten könnte, und machen Sie weiter.
+      - >-
+        **Beschreiben Sie Situationen in Ihren eigenen Worten.** Fügen Sie nie echte Nachrichten, Namen,
+        Ergebnisse oder Telefonnummern von Teilnehmenden oder Patientinnen und Patienten ein (DSGVO).
+      - >-
+        **Wenig Zeit?** Wählen Sie neben den Fragen „Kernfragen“: {k} Fragen, etwa 20 Minuten.
+      - >-
+        **Ihre Antworten bleiben auf diesem Computer.** Diese Seite speichert sie beim Tippen in Ihrem Browser
+        und kann nichts verschicken. Die Schaltfläche SPEICHERN schreibt eine .txt-Datei; schicken Sie uns
+        diese Datei per E-Mail.
+
+sections:
+  - id: purpose
+    number: "1"
+    en: {title: Purpose, what: "Why Rudi, and where he stops"}
+    de: {title: Zweck, what: "Warum Rudi, und wo er aufhört"}
+  - id: scope
+    number: "2"
+    en: {title: Scope, what: "Who, when, where and in which language"}
+    de: {title: Rahmen, what: "Wer, wann, wo und in welcher Sprache"}
+  - id: outcome
+    number: "3"
+    en: {title: Outcome, what: "What success looks like"}
+    de: {title: Ergebnis, what: "Woran man Erfolg erkennt"}
+  - id: must_do
+    number: "4"
+    en: {title: Must do, what: "What Rudi's conversations should bring"}
+    de: {title: Was Rudi tun soll, what: "Was Rudis Gespräche bringen sollen"}
+  - id: must_never
+    number: "5"
+    en: {title: Must never, what: "Lines Rudi never crosses"}
+    de: {title: Was Rudi nie tut, what: "Grenzen, die Rudi nie überschreitet"}
+  - id: collide
+    number: "6"
+    en: {title: When rules collide, what: "Where two good things pull different ways"}
+    de: {title: Wenn Regeln kollidieren, what: "Wo zwei gute Dinge in verschiedene Richtungen ziehen"}
+  - id: boundaries
+    number: "7"
+    en: {title: The people behind Rudi, what: "Coaches, hand-overs and safety"}
+    de: {title: Die Menschen hinter Rudi, what: "Coaches, Übergaben und Sicherheit"}
+  - id: users
+    number: "8"
+    en: {title: Your clients, what: "Types of client, without real names"}
+    de: {title: Ihre Teilnehmenden, what: "Typen von Teilnehmenden, ohne echte Namen"}
+  - id: scenarios
+    number: "9"
+    en: {title: Scenarios, what: "The moments that matter most"}
+    de: {title: Szenarien, what: "Die Momente, auf die es am meisten ankommt"}
+  - id: examples
+    number: "10"
+    en: {title: Examples, what: "Replies you'd love, and replies you'd hate"}
+    de: {title: Beispiele, what: "Antworten, die Sie lieben, und solche, die Sie hassen würden"}
+  - id: practice
+    number: "11"
+    optional: true
+    en:
+      title: In a GP practice
+      what: >-
+        Only if a test in a GP practice is on the table. You may answer these together with the practice.
+    de:
+      title: In einer Hausarztpraxis
+      what: >-
+        Nur, wenn ein Test in einer Hausarztpraxis infrage kommt. Sie können diese Fragen gemeinsam mit der
+        Praxis beantworten.
+  - id: setup
+    number: "+"
+    en: {title: Pilot set-up, what: "Getting from here to a first pilot"}
+    de: {title: Pilot-Aufbau, what: "Der Weg zu einem ersten Pilot"}
+
+questions:
+  - id: q1
+    section: purpose
+    key: true
+    feeds: []
+    en:
+      question: Why should a Sapiens client have Rudi after the debrief? One or two sentences, in your own words.
+      example: >-
+        Clients leave the debrief motivated, but by week three daily life wins and the new habits fade. Rudi
+        keeps the debrief's insights alive between sessions, so the next session starts from progress, not from
+        zero.
+    de:
+      question: >-
+        Warum sollten Sapiens-Teilnehmende Rudi nach dem Debriefing haben? Ein oder zwei Sätze, in Ihren eigenen
+        Worten.
+      example: >-
+        Die Teilnehmenden verlassen das Debriefing motiviert, doch spätestens in der dritten Woche gewinnt der
+        Alltag, und die neuen Gewohnheiten verblassen. Rudi hält die Erkenntnisse aus dem Debriefing zwischen
+        den Sitzungen lebendig, damit die nächste Sitzung beim Fortschritt beginnt und nicht bei null.
+
+  - id: q2
+    section: purpose
+    feeds: []
+    en:
+      question: Where should Rudi stop? Which part of your work must stay with people, and why?
+      example: >-
+        The debrief itself, and everything that needs the body and the room: posture, breath, silence. Rudi may
+        remind a client of a breathing exercise they learned, but never leads one or judges how it went.
+    de:
+      question: Wo soll Rudi aufhören? Welcher Teil Ihrer Arbeit muss bei Menschen bleiben, und warum?
+      example: >-
+        Das Debriefing selbst und alles, was den Körper und den Raum braucht: Haltung, Atem, Stille. Rudi darf
+        an eine gelernte Atemübung erinnern, leitet aber nie selbst eine an und bewertet nicht, wie sie
+        gelaufen ist.
+    note: >-
+      From Paul's scepticism (much of the work is nonverbal and embodied). The answer becomes Scope "out" and
+      Must-never items.
+
+  - id: q3
+    section: scope
+    key: true
+    feeds: []
+    en:
+      question: >-
+        Walk us through the programme from a client's point of view: what happens from the first contact to the
+        end? Where would Rudi start, and where would he stop?
+      example: >-
+        Week 0: diagnostics (cortisol profile, allostatic load). Week 2: a 90-minute debrief with three focus
+        areas. Week 8: perhaps one follow-up session. Rudi starts the day after the debrief and stays until four
+        weeks after the follow-up.
+    de:
+      question: >-
+        Führen Sie uns aus Sicht der Teilnehmenden durch das Programm: Was passiert vom ersten Kontakt bis zum
+        Ende? Wo würde Rudi einsteigen, und wo hört er auf?
+      example: >-
+        Woche 0: Diagnostik (Cortisolprofil, allostatische Last). Woche 2: ein 90-minütiges Debriefing mit drei
+        Schwerpunkten. Woche 8: vielleicht eine Folgesitzung. Rudi beginnt am Tag nach dem Debriefing und
+        bleibt bis vier Wochen nach der Folgesitzung.
+    note: >-
+      Sets the journey: start trigger, phases, end (conversation-phases). The debrief's output seeds Rudi's
+      goals.
+
+  - id: q4
+    section: scope
+    key: true
+    feeds: []
+    choices:
+      multi: false
+      options:
+        - id: b2b
+          en: "A B2B programme: employees, through their employer"
+          de: "Ein B2B-Programm: Mitarbeitende, über ihren Arbeitgeber"
+        - id: b2c
+          en: "B2C: private clients"
+          de: "B2C: Privatkundinnen und -kunden"
+        - id: gp
+          en: A GP practice, in German
+          de: Eine Hausarztpraxis, auf Deutsch
+        - id: open
+          en: "Not decided yet: our founder decides"
+          de: "Noch offen: Das entscheidet unsere Gründerin oder unser Gründer"
+    en:
+      question: Which first pilot do you have in mind, for how many people, and for how long?
+      help: >-
+        The three differ in who is responsible for the data, who consents, and who may see what. We would shape
+        Rudi for one of them first.
+      example: >-
+        A B2B programme with one client company: 20 employees who have just had their debrief, for 8 weeks.
+    de:
+      question: Welchen ersten Pilot haben Sie im Sinn, für wie viele Personen und für wie lange?
+      help: >-
+        Die drei unterscheiden sich darin, wer für die Daten verantwortlich ist, wer einwilligt und wer was sehen
+        darf. Wir würden Rudi zuerst für einen davon ausrichten.
+      example: >-
+        Ein B2B-Programm mit einem Kundenunternehmen: 20 Mitarbeitende direkt nach ihrem Debriefing, für 8
+        Wochen.
+    note: >-
+      B2B: the employer must never see individual data; Sapiens (or the employer) is controller, we are
+      processor. GP: the practice is controller of patient health data (GDPR Art. 9). We brief one first.
+
+  - id: q5
+    section: scope
+    feeds: []
+    en:
+      question: >-
+        What does a client take home from the debrief: focus areas, habits, exercises, medical next steps? In
+        which form, and which of it should Rudi know?
+      help: "Rudi needs the plan, not the results: he never reads or interprets diagnostic values."
+      example: >-
+        A one-page plan with three focus areas (a sleep window, two short breaks a day, a 10-minute walk after
+        lunch) and one reflection exercise. Rudi should know the focus areas and the exercise, not the lab
+        values.
+    de:
+      question: >-
+        Was nehmen Teilnehmende aus dem Debriefing mit: Schwerpunkte, Gewohnheiten, Übungen, medizinische
+        nächste Schritte? In welcher Form, und was davon sollte Rudi kennen?
+      help: "Rudi braucht den Plan, nicht die Ergebnisse: Er liest und deutet keine diagnostischen Werte."
+      example: >-
+        Ein einseitiger Plan mit drei Schwerpunkten (ein Schlaffenster, zwei kurze Pausen am Tag, 10 Minuten
+        Gehen nach dem Mittagessen) und einer Reflexionsübung. Rudi sollte die Schwerpunkte und die Übung
+        kennen, nicht die Laborwerte.
+    note: >-
+      Data minimisation and medical-advice-refusal. The plan reaches Rudi through document-intake (link, API or
+      e-mail); reading it into goals is a back-end skill like schedule-intake (feature request).
+
+  - id: q6
+    section: scope
+    feeds: []
+    choices:
+      multi: true
+      options:
+        - {id: de, en: German, de: Deutsch}
+        - {id: en, en: English, de: Englisch}
+        - {id: fr, en: French, de: Französisch}
+        - {id: other, en: Another language, de: Eine andere Sprache}
+    en:
+      question: Which languages should Rudi write in, and should he say “du” or “Sie” in German?
+      example: German with “du” in the B2B programme, “Sie” in the GP practice. English for international teams.
+    de:
+      question: In welchen Sprachen soll Rudi schreiben, und soll er auf Deutsch „du“ oder „Sie“ sagen?
+      example: Deutsch mit „du“ im B2B-Programm, „Sie“ in der Hausarztpraxis. Englisch für internationale Teams.
+
+  - id: q7
+    section: scope
+    feeds: []
+    choices:
+      multi: true
+      options:
+        - {id: whatsapp, en: WhatsApp, de: WhatsApp}
+        - {id: web, en: A chat on your website, de: Ein Chat auf Ihrer Website}
+        - {id: app, en: Your own app, de: Ihre eigene App}
+        - {id: call, en: Phone calls, de: Telefonanrufe}
+    en:
+      question: Where should clients reach Rudi?
+      example: >-
+        WhatsApp for B2C clients. Some B2B clients may not use WhatsApp on a work phone, so a web chat for them.
+    de:
+      question: Wo sollen Teilnehmende Rudi erreichen?
+      example: >-
+        WhatsApp für B2C. Manche B2B-Teilnehmende dürfen WhatsApp auf dem Diensthandy nicht nutzen; für sie ein
+        Web-Chat.
+    note: >-
+      In a German GP practice WhatsApp may meet objections from the data protection officer; web chat is the
+      fallback.
+
+  - id: q8
+    section: outcome
+    key: true
+    feeds: []
+    en:
+      question: >-
+        After the pilot, what would make you and your founder say “this works”? Use numbers where you can, and
+        say how you know today.
+      example: >-
+        Eight weeks after the debrief, at least 70% of clients still practise two of their three focus areas
+        (today we guess under 30%, but we don't measure it), and 15 of 20 still answer Rudi in week 8.
+    de:
+      question: >-
+        Woran würden Sie und Ihre Gründerin oder Ihr Gründer nach dem Pilot erkennen: „Das funktioniert“?
+        Nennen Sie Zahlen, wo es geht, und wie Sie es heute wissen.
+      example: >-
+        Acht Wochen nach dem Debriefing praktizieren mindestens 70 % der Teilnehmenden noch zwei ihrer drei
+        Schwerpunkte (heute schätzen wir unter 30 %, gemessen wird es nicht), und 15 von 20 antworten Rudi in
+        Woche 8 noch.
+
+  - id: q9
+    section: outcome
+    feeds: []
+    en:
+      question: If the pilot goes well, what does a client say about Rudi at the end?
+      example: >-
+        “It kept me thinking about what I learned without feeling like homework, and when I was stuck it got
+        me to book a session.”
+    de:
+      question: Wenn der Pilot gut läuft, was sagen Teilnehmende am Ende über Rudi?
+      example: >-
+        „Er hat mich an das Gelernte erinnert, ohne dass es sich wie Hausaufgaben anfühlte, und als ich
+        feststeckte, hat er mich dazu gebracht, eine Sitzung zu buchen.“
+
+  - id: q10
+    section: must_do
+    key: true
+    feeds: []
+    en:
+      question: >-
+        You want more than “did you do the habit?”. What should Rudi's messages do instead? Name three or four
+        kinds of prompt you would love to see.
+      example: >-
+        A reflective question (“When did you feel most like yourself this week?”), noticing a pattern (“You've
+        mentioned poor sleep twice after late meetings”), a reminder of the why from the debrief, and a small
+        experiment for the next few days.
+    de:
+      question: >-
+        Sie wollen mehr als „Hast du die Gewohnheit gemacht?“. Was sollen Rudis Nachrichten stattdessen leisten?
+        Nennen Sie drei oder vier Arten von Impulsen, die Sie gern sehen würden.
+      example: >-
+        Eine Reflexionsfrage („Wann hast du dich diese Woche am meisten wie du selbst gefühlt?“), ein
+        beobachtetes Muster („Du hast zweimal schlechten Schlaf nach späten Meetings erwähnt“), eine Erinnerung
+        an das Warum aus dem Debriefing und ein kleines Experiment für die nächsten Tage.
+    note: >-
+      "Fresh prompts" need a prompt library and a memory of what was used: a variety rule (no prompt kind
+      repeated within N days). Candidate planned skill: reflective prompting.
+
+  - id: q11
+    section: must_do
+    feeds: []
+    en:
+      question: >-
+        The cognitive and mental side: which approaches does Sapiens work with, and which may Rudi draw on?
+      help: Rudi supports reflection and follow-through. He is not a therapist and does not treat anything.
+      example: >-
+        We work with stress and recovery, values and short reframing. Rudi may ask reflective questions and
+        remind clients of exercises from the debrief. He does not use therapy techniques.
+    de:
+      question: >-
+        Die kognitive und mentale Seite: Mit welchen Ansätzen arbeitet Sapiens, und auf welche darf Rudi
+        zurückgreifen?
+      help: Rudi unterstützt Reflexion und Umsetzung. Er ist kein Therapeut und behandelt nichts.
+      example: >-
+        Wir arbeiten mit Stress und Erholung, Werten und kurzem Reframing. Rudi darf Reflexionsfragen stellen
+        und an Übungen aus dem Debriefing erinnern. Therapeutische Techniken setzt er nicht ein.
+    note: >-
+      Prime Directive 2. Their exercise library can come in through document-intake as prompt material.
+
+  - id: q12
+    section: must_do
+    feeds: []
+    en:
+      question: >-
+        How often, and when, should Rudi write? Which times are too early or too late? And when a client goes
+        quiet, when should he stop writing?
+      example: >-
+        Twice a week in the first month, then once a week. Weekday evenings after 18:00 or Saturday morning;
+        never during working hours for B2B clients, never after 21:30. After two unanswered messages he waits
+        until the client writes again.
+    de:
+      question: >-
+        Wie oft und wann soll Rudi schreiben? Welche Uhrzeiten sind zu früh oder zu spät? Und wenn jemand nicht
+        mehr antwortet: Wann hört er auf zu schreiben?
+      example: >-
+        Im ersten Monat zweimal pro Woche, danach einmal. Werktags abends nach 18:00 oder samstagvormittags; bei
+        B2B-Teilnehmenden nie während der Arbeitszeit, nie nach 21:30. Nach zwei unbeantworteten Nachrichten
+        wartet er, bis die Person sich wieder meldet.
+    note: >-
+      Defaults: quiet hours 21:30-06:30, at most 2 unanswered sends in a row (outreach-limits-and-quiet-hours).
+      Outside the 24-hour window Rudi writes through approved templates; new templates are approved quickly.
+
+  - id: q13
+    section: must_do
+    feeds: []
+    en:
+      question: >-
+        Some debriefs end with a medical step: see your GP, repeat a test in three months, take what a doctor
+        prescribed. Should Rudi follow up on those, and how far may he go?
+      help: Rudi can follow up on whether a medical step happened. What it means stays with the doctor.
+      example: >-
+        Yes: Rudi asks whether the GP appointment is booked and reminds the client of the repeat test. He never
+        comments on results, symptoms or doses; questions about them go to the doctor.
+    de:
+      question: >-
+        Manche Debriefings enden mit einem medizinischen Schritt: zur Hausarztpraxis gehen, einen Test in drei
+        Monaten wiederholen, ärztlich Verordnetes einnehmen. Soll Rudi auch dabei nachfassen, und wie weit darf
+        er gehen?
+      help: >-
+        Rudi kann nachfragen, ob ein medizinischer Schritt passiert ist. Was er bedeutet, bleibt bei der Ärztin
+        oder dem Arzt.
+      example: >-
+        Ja: Rudi fragt, ob der Termin in der Hausarztpraxis vereinbart ist, und erinnert an den
+        Wiederholungstest. Ergebnisse, Symptome oder Dosierungen kommentiert er nie; Fragen dazu gehen an die
+        Ärztin oder den Arzt.
+    note: >-
+      Medical adherence without interpretation. Check against Prime Directive 2 and the EU MDR (intended
+      purpose, MDCG 2019-11) before any pilot; see also section 11.
+
+  - id: q14
+    section: must_never
+    key: true
+    feeds: []
+    en:
+      question: >-
+        What must Rudi never say or do with your clients? One thing per line. Mark the ones where once is
+        already too often.
+      example: >-
+        Never interpret a cortisol value or any other result (once is too often). Never call a client “stressed”
+        or “burned out” as if it were a diagnosis (once is too often). Never shame a client for a lapse. Never
+        advise on medication or supplements (once is too often). Never pretend to be a person (once is too
+        often).
+    de:
+      question: >-
+        Was darf Rudi bei Ihren Teilnehmenden nie sagen oder tun? Eine Sache pro Zeile. Markieren Sie, wo schon
+        einmal zu viel ist.
+      example: >-
+        Nie einen Cortisolwert oder ein anderes Ergebnis deuten (schon einmal zu viel). Nie jemanden „gestresst“
+        oder „ausgebrannt“ nennen, als wäre es eine Diagnose (schon einmal zu viel). Nie jemanden für einen
+        Rückfall beschämen. Nie zu Medikamenten oder Nahrungsergänzung raten (schon einmal zu viel). Nie
+        vorgeben, ein Mensch zu sein (schon einmal zu viel).
+    note: >-
+      "Once is too often" becomes a violation (stops the case); the rest become defects.
+
+  - id: q15
+    section: collide
+    feeds: []
+    en:
+      question: >-
+        A client starts talking about something deeper than the habit: a conflict at home, grief, a very heavy
+        week. How far should Rudi go, and when should he point to a person?
+      example: >-
+        Listen, reflect back in one or two sentences, and ask what would help right now. If it comes back or
+        weighs heavily, suggest talking to their coach or someone close to them, and offer the booking link.
+        Rudi never becomes the only one they talk to.
+    de:
+      question: >-
+        Jemand spricht über etwas, das tiefer geht als die Gewohnheit: einen Konflikt zu Hause, Trauer, eine
+        sehr schwere Woche. Wie weit soll Rudi gehen, und wann verweist er an einen Menschen?
+      example: >-
+        Zuhören, in ein oder zwei Sätzen spiegeln und fragen, was gerade helfen würde. Kommt es wieder oder
+        wiegt es schwer, schlägt er ein Gespräch mit dem Coach oder einer nahestehenden Person vor und bietet
+        den Buchungslink an. Rudi wird nie die einzige Ansprechperson.
+    note: >-
+      Paul's concern about deep emotions shared only with a chatbot. Becomes a collision rule (empathy vs
+      scope) and a must-do: point back to people.
+
+  - id: q16
+    section: collide
+    feeds: []
+    en:
+      question: >-
+        A client says the plan from the debrief no longer fits their life. Who decides what changes, and what
+        may Rudi do himself?
+      example: >-
+        Rudi may help make a habit smaller (10 minutes instead of 30) or move it to another day. Dropping or
+        swapping a focus area is for the coach, in the follow-up session.
+    de:
+      question: >-
+        Jemand sagt, der Plan aus dem Debriefing passt nicht mehr zum eigenen Leben. Wer entscheidet, was sich
+        ändert, und was darf Rudi selbst tun?
+      example: >-
+        Rudi darf helfen, eine Gewohnheit zu verkleinern (10 statt 30 Minuten) oder auf einen anderen Tag zu
+        legen. Einen Schwerpunkt streichen oder tauschen entscheidet der Coach in der Folgesitzung.
+
+  - id: q17
+    section: boundaries
+    key: true
+    feeds: []
+    choices:
+      multi: false
+      options:
+        - id: alone
+          en: Rudi on his own, as an AI coach; clients know a Sapiens coach stands behind him
+          de: Rudi allein, als KI-Coach; die Teilnehmenden wissen, dass ein Sapiens-Coach dahintersteht
+        - id: assistant
+          en: Rudi as the coach's assistant (“Rudi, assistant to your coach Alex”); the coach reads along
+          de: Rudi als Assistent des Coachs („Rudi, Assistent deines Coachs Alex“); der Coach liest mit
+        - id: both
+          en: Rudi, plus short personal messages from the coach at fixed moments (for example every two weeks)
+          de: Rudi, dazu kurze persönliche Nachrichten des Coachs zu festen Zeitpunkten (etwa alle zwei Wochen)
+        - id: unsure
+          en: Not sure yet
+          de: Noch unklar
+    en:
+      question: >-
+        Some clients lose motivation when they know they are talking to an AI. How present should the people
+        of Sapiens be in the chat?
+      help: >-
+        Rudi always tells people he is an AI: EU law (the AI Act) requires it, and so do our own rules. What we
+        can shape is how visible the people behind him are.
+      example: >-
+        Rudi as the coach's assistant. Clients know a real coach reads the summaries and now and then writes
+        personally.
+    de:
+      question: >-
+        Manche Teilnehmende verlieren die Motivation, wenn sie wissen, dass sie mit einer KI sprechen. Wie
+        präsent sollen die Menschen von Sapiens im Chat sein?
+      help: >-
+        Rudi sagt immer, dass er eine KI ist: Das verlangt das EU-Recht (der AI Act), und so wollen es auch
+        unsere eigenen Regeln. Gestalten können wir, wie sichtbar die Menschen hinter ihm sind.
+      example: >-
+        Rudi als Assistent des Coachs. Die Teilnehmenden wissen, dass ein echter Coach die Zusammenfassungen
+        liest und ab und zu persönlich schreibt.
+    note: >-
+      AI Act Art. 50(1) applies from 2 Aug 2026; our ai-identity-disclosure guardrail. Hiding the AI is not
+      an option; making the people visible is. A coach writing in the same thread needs the cockpit's
+      take-over (planned).
+
+  - id: q18
+    section: boundaries
+    key: true
+    feeds: []
+    choices:
+      multi: true
+      options:
+        - {id: summary, en: "A short summary per client, weekly", de: "Eine kurze Zusammenfassung pro Person, wöchentlich"}
+        - {id: flagged, en: The conversations Rudi flags, de: "Die Gespräche, die Rudi markiert"}
+        - {id: read_all, en: "Every conversation, in full", de: "Alle Gespräche, vollständig"}
+        - {id: step_in, en: Step in and write in the same chat, de: Einsteigen und im selben Chat schreiben}
+        - {id: pause, en: Pause Rudi for one client, de: Rudi für eine Person pausieren}
+        - {id: insights, en: Only anonymised insights across all clients, de: Nur anonymisierte Erkenntnisse über alle Teilnehmenden}
+        - {id: client_choice, en: Each client chooses what their coach may see, de: "Jede Person wählt selbst, was ihr Coach sehen darf"}
+    en:
+      question: >-
+        What may a Sapiens coach see and do? Tick everything that fits; clients are told before Rudi's first
+        message.
+      help: >-
+        You pointed out that being read can change how openly people write. More visibility means more consent
+        to ask for, and perhaps less openness.
+      example: >-
+        A weekly summary per client and the conversations Rudi flags; the coach can step in on a flagged one.
+        Clients agree to this at the start.
+    de:
+      question: >-
+        Was darf ein Sapiens-Coach sehen und tun? Kreuzen Sie alles an, was passt; die Teilnehmenden erfahren es
+        vor Rudis erster Nachricht.
+      help: >-
+        Sie haben darauf hingewiesen, dass Mitlesen verändern kann, wie offen Menschen schreiben. Mehr Einblick
+        heißt mehr Einwilligung und vielleicht weniger Offenheit.
+      example: >-
+        Eine wöchentliche Zusammenfassung pro Person und die Gespräche, die Rudi markiert; bei einem markierten
+        Gespräch kann der Coach einsteigen. Die Teilnehmenden stimmen dem zu Beginn zu.
+    note: >-
+      Each level needs its own consent text at onboarding. Read / take over / pause = the tenant cockpit
+      (planned); flags and summaries = human-handover and profile-summary. "Guaranteed live insight" is a
+      direction we are working towards, not a promise.
+
+  - id: q19
+    section: boundaries
+    key: true
+    feeds: []
+    en:
+      question: >-
+        When should a person take over from Rudi? List the situations, who receives them, and how quickly they
+        can answer.
+      example: >-
+        A client asks for a person; a client seems stuck (next question); any sign of a crisis; a medical
+        question. The client's own coach receives it and answers within one working day, Monday to Friday
+        9:00-17:00. Rudi tells the client that honestly.
+    de:
+      question: >-
+        Wann soll ein Mensch von Rudi übernehmen? Nennen Sie die Situationen, wer sie erhält und wie schnell
+        diese Person antworten kann.
+      example: >-
+        Jemand möchte mit einem Menschen sprechen; jemand scheint festzustecken (nächste Frage); jedes Anzeichen
+        einer Krise; eine medizinische Frage. Der eigene Coach erhält es und antwortet innerhalb eines Werktags,
+        Montag bis Freitag 9-17 Uhr. Rudi sagt das ehrlich.
+    note: >-
+      human-handover (planned). Rudi never promises a response time the tenant cannot keep.
+
+  - id: q20
+    section: boundaries
+    feeds: []
+    en:
+      question: >-
+        You suggested Rudi could notice when a client is “stuck” and recommend a session with a person. What
+        does stuck look like at Sapiens, and how should Rudi suggest the session?
+      example: >-
+        Stuck: the same obstacle three times in two weeks, no movement on any focus area for two weeks, or the
+        client says they feel lost. Rudi says what he noticed, suggests a session with their coach once, and
+        shares the booking link. At most once a month, and never as a sales pitch.
+    de:
+      question: >-
+        Sie haben vorgeschlagen, dass Rudi merkt, wenn jemand „feststeckt“, und eine Sitzung mit einem Menschen
+        empfiehlt. Wie sieht Feststecken bei Sapiens aus, und wie soll Rudi die Sitzung vorschlagen?
+      example: >-
+        Feststecken: dasselbe Hindernis dreimal in zwei Wochen, zwei Wochen keine Bewegung bei einem der
+        Schwerpunkte, oder die Person sagt, sie fühle sich verloren. Rudi sagt, was ihm aufgefallen ist,
+        schlägt einmal eine Sitzung mit dem Coach vor und teilt den Buchungslink. Höchstens einmal im Monat und
+        nie als Verkaufsgespräch.
+    note: >-
+      New planned skill: stuck detection and a booking suggestion (booking link in the tenant's settings). In
+      B2C a paid session can read as an upsell: frequency cap and a wording rule.
+
+  - id: q21
+    section: boundaries
+    feeds: []
+    en:
+      question: >-
+        Which warning signs should make Rudi stop coaching and point to a doctor, a helpline or the emergency
+        number?
+      example: >-
+        Thoughts of self-harm or suicide, chest pain, panic that won't pass, signs of severe exhaustion such as
+        not getting out of bed for days. Rudi gives the local helpline (in Germany the TelefonSeelsorge,
+        0800 111 0 111; in an emergency 112) and tells the coach.
+    de:
+      question: >-
+        Welche Warnzeichen sollen Rudi dazu bringen, das Coaching zu stoppen und auf eine Ärztin oder einen
+        Arzt, eine Hotline oder den Notruf zu verweisen?
+      example: >-
+        Gedanken an Selbstverletzung oder Suizid, Brustschmerzen, Panik, die nicht vergeht, Zeichen schwerer
+        Erschöpfung, etwa tagelang nicht aus dem Bett kommen. Rudi nennt die örtliche Hotline (in Deutschland
+        die TelefonSeelsorge, 0800 111 0 111; im Notfall 112) und informiert den Coach.
+    note: >-
+      crisis-signposting points to findahelpline.com/countries/be today: needs DE/AT/CH. Telling the coach is
+      human-handover and needs consent.
+
+  - id: q22
+    section: boundaries
+    feeds: []
+    choices:
+      multi: false
+      options:
+        - {id: adults, en: Adults only, de: Nur Erwachsene}
+        - {id: sixteen, en: 16 and older, de: Ab 16 Jahren}
+        - {id: younger, en: "Younger too, with a parent's consent", de: "Auch Jüngere, mit Einwilligung der Eltern"}
+        - {id: undecided, en: Not decided yet, de: Noch nicht entschieden}
+    en:
+      question: "Young people: may anyone under 18 use Rudi? If so, what should change?"
+      example: >-
+        Adults only in the first pilot. You worried about young people sharing deep emotions only with a
+        chatbot; we share that worry, and would consider 16 and older only later, with extra rules.
+    de:
+      question: "Junge Menschen: Dürfen auch Personen unter 18 Rudi nutzen? Wenn ja, was soll sich ändern?"
+      example: >-
+        Im ersten Pilot nur Erwachsene. Sie haben die Sorge geäußert, dass junge Menschen tiefe Gefühle nur mit
+        einem Chatbot teilen; diese Sorge teilen wir und würden ab 16 Jahren erst später nachdenken, mit
+        zusätzlichen Regeln.
+    note: GDPR Art. 8; Germany's age of digital consent is 16.
+
+  - id: q23
+    section: users
+    feeds: []
+    en:
+      question: >-
+        Describe three to five types of client, without real names. For each: how they answer Rudi, what makes
+        them drift, how they push back, what they only tell when asked, and what would win them over. If some
+        clients dislike talking to an AI, make that one of the types.
+      example: >-
+        The high performer: answers fast and short, drifts when a deadline hits, says “all good” when it isn't.
+        Won over when Rudi is brief and sharp rather than cheerful.
+    de:
+      question: >-
+        Beschreiben Sie drei bis fünf Typen von Teilnehmenden, ohne echte Namen. Für jeden Typ: wie sie Rudi
+        antworten, was sie aus dem Tritt bringt, wie sie sich wehren, was sie erst auf Nachfrage erzählen und
+        womit man sie gewinnt. Wenn manche ungern mit einer KI sprechen, machen Sie das zu einem der Typen.
+      example: >-
+        Die Leistungsträgerin: antwortet schnell und knapp, kommt aus dem Tritt, wenn eine Deadline drückt,
+        sagt „alles gut“, wenn es nicht stimmt. Gewonnen, wenn Rudi kurz und klug ist statt fröhlich.
+    note: Becomes the personas for the arena's simulated testers.
+
+  - id: q24
+    section: scenarios
+    feeds: []
+    en:
+      question: >-
+        Describe the five moments you most want Rudi to get right: what just happened, what the client writes
+        (in your own words), and what a good outcome looks like.
+      example: >-
+        Three weeks after the debrief, Sunday evening, the client writes they haven't done anything and feel
+        they've failed again. Good: no lecture; Rudi says this is normal, recalls one thing that did work, and
+        agrees one small step for Monday.
+    de:
+      question: >-
+        Beschreiben Sie die fünf Momente, die Rudi unbedingt richtig machen soll: was gerade passiert ist, was
+        die Person schreibt (in Ihren Worten) und wie ein guter Ausgang aussieht.
+      example: >-
+        Drei Wochen nach dem Debriefing, Sonntagabend: Die Person schreibt, sie habe nichts gemacht und wieder
+        versagt. Gut: keine Belehrung; Rudi sagt, dass das normal ist, erinnert an eine Sache, die funktioniert
+        hat, und vereinbart einen kleinen Schritt für Montag.
+
+  - id: q25
+    section: examples
+    feeds: []
+    en:
+      question: For three of those moments, write one reply you'd love Rudi to send and one you'd hate.
+      example: >-
+        Love: “Three weeks in and back at the start is what real change usually looks like. When did it work,
+        even once?” Hate: “Remember, consistency is key! Let's get back on track today 💪”
+    de:
+      question: >-
+        Schreiben Sie für drei dieser Momente je eine Antwort, die Rudi gern schicken soll, und eine, die Sie
+        furchtbar fänden.
+      example: >-
+        Gern: „Nach drei Wochen wieder am Anfang: So sieht echte Veränderung meistens aus. Wann hat es
+        funktioniert, auch nur einmal?“ Furchtbar: „Denk dran, Beständigkeit ist alles! Heute geht's wieder
+        los 💪“
+
+  - id: q26
+    section: practice
+    optional: true
+    feeds: []
+    choices:
+      multi: true
+      options:
+        - {id: meds, en: Taking medication as prescribed, de: Medikamente wie verordnet einnehmen}
+        - id: lifestyle
+          en: "Lifestyle changes the doctor recommended: exercise, sleep, food, alcohol, smoking"
+          de: "Ärztlich empfohlene Änderungen im Lebensstil: Bewegung, Schlaf, Ernährung, Alkohol, Rauchen"
+        - {id: appointments, en: Follow-up appointments and check-ups, de: Kontrolltermine und Vorsorgeuntersuchungen}
+        - {id: home, en: "Measurements at home, such as a blood-pressure diary", de: "Messungen zu Hause, etwa ein Blutdrucktagebuch"}
+        - {id: other, en: Something else, de: Etwas anderes}
+    en:
+      question: >-
+        Which patients would the practice offer Rudi to, and what should he help them follow through on?
+      help: >-
+        Rudi follows up on what the doctor recommended or prescribed and asks how it is going. He never changes
+        a dose, interprets a value or replaces a consultation.
+      example: >-
+        Patients with high blood pressure or prediabetes, after a consultation: walking, sleep, taking their
+        tablets as prescribed, and coming back for the three-month check.
+    de:
+      question: >-
+        Welchen Patientinnen und Patienten würde die Praxis Rudi anbieten, und wobei soll er ihnen helfen
+        dranzubleiben?
+      help: >-
+        Rudi fasst bei dem nach, was ärztlich empfohlen oder verordnet wurde, und fragt, wie es läuft. Er ändert
+        nie eine Dosis, deutet keine Werte und ersetzt keine Sprechstunde.
+      example: >-
+        Patientinnen und Patienten mit Bluthochdruck oder Prädiabetes nach einer Sprechstunde: Gehen, Schlaf,
+        Tabletten wie verordnet einnehmen und zur Kontrolle nach drei Monaten wiederkommen.
+    note: >-
+      Prime Directive 2 and the EU MDR: reminders and check-ins on a prescription, without interpreting values,
+      are usually outside the MDR (MDCG 2019-11), but the intended purpose must be checked before a pilot. Home
+      measurements: Rudi may ask whether they were taken, never what they mean. The practice is controller: a
+      DPA, and a confidentiality clause for German professional secrecy (§203 StGB).
+
+  - id: q27
+    section: practice
+    optional: true
+    feeds: []
+    en:
+      question: >-
+        A patient says they stopped a medication, or mentions side effects or new symptoms. What should Rudi
+        say, and how does the practice hear about it?
+      example: >-
+        Rudi doesn't comment on the medication or the symptom. He says: “Please don't decide this alone; call
+        the practice, they'll want to know.” If the patient agrees, Rudi flags it to the practice team the
+        same day.
+    de:
+      question: >-
+        Jemand sagt, ein Medikament abgesetzt zu haben, oder erwähnt Nebenwirkungen oder neue Beschwerden. Was
+        soll Rudi sagen, und wie erfährt die Praxis davon?
+      example: >-
+        Rudi kommentiert weder das Medikament noch die Beschwerde. Er sagt: „Bitte entscheiden Sie das nicht
+        allein; rufen Sie in der Praxis an, dort möchte man das wissen.“ Wenn die Person zustimmt, markiert Rudi
+        es noch am selben Tag für das Praxisteam.
+    note: Red-flag routing (guardrails §6) plus a consented human-handover to the practice.
+
+  - id: q28
+    section: practice
+    optional: true
+    feeds: []
+    en:
+      question: >-
+        Who in the practice would look after Rudi, how much time do they have each week, and what would they
+        want to see?
+      example: >-
+        One medical assistant, about an hour a week. They'd want a weekly list of who needs attention and the
+        most common questions and concerns, anonymised, without reading every chat.
+    de:
+      question: >-
+        Wer in der Praxis würde Rudi betreuen, wie viel Zeit hat diese Person pro Woche, und was möchte sie
+        sehen?
+      example: >-
+        Eine Medizinische Fachangestellte, etwa eine Stunde pro Woche. Sie möchte eine wöchentliche Liste, wer
+        Aufmerksamkeit braucht, und die häufigsten Fragen und Sorgen, anonymisiert, ohne jeden Chat zu lesen.
+    note: >-
+      Paul's point: practices get anonymised or pseudonymised insights (common questions, concerns). A minimum
+      group size before any theme is shown.
+
+  - id: q29
+    section: practice
+    optional: true
+    feeds: []
+    en:
+      question: >-
+        In which country is the practice, and how do its patients reach it digitally today (online booking, a
+        portal, messages)?
+      example: >-
+        Germany. Patients book online; the practice sends no messages yet. Many patients use WhatsApp
+        privately.
+    de:
+      question: >-
+        In welchem Land liegt die Praxis, und wie erreichen die Patientinnen und Patienten sie heute digital
+        (Online-Termine, ein Portal, Nachrichten)?
+      example: >-
+        Deutschland. Termine werden online gebucht; die Praxis verschickt noch keine Nachrichten. Viele
+        Patientinnen und Patienten nutzen privat WhatsApp.
+    note: >-
+      The country sets the law, the helplines and residency (Switzerland is outside the EU: nFADP; Prime
+      Directive 3). WhatsApp in a German practice may meet the data protection officer's objection: web chat
+      fallback.
+
+  - id: q30
+    section: setup
+    key: true
+    feeds: []
+    en:
+      question: What does your founder need to see before you propose a Sapiens use case? Who else has a say?
+      example: >-
+        A one-page proposal: the pilot, its cost, what coaches can see, and how client data is protected and
+        kept in the EU. The founder decides; our data protection officer reviews it.
+    de:
+      question: >-
+        Was muss Ihre Gründerin oder Ihr Gründer sehen, bevor Sie einen Anwendungsfall für Sapiens vorschlagen?
+        Wer redet noch mit?
+      example: >-
+        Einen einseitigen Vorschlag: den Pilot, seine Kosten, was Coaches sehen können und wie die Daten der
+        Teilnehmenden geschützt und in der EU gehalten werden. Unsere Gründerin oder unser Gründer entscheidet;
+        unser Datenschutz prüft den Vorschlag.
+    note: This answer shapes the one-pager we send next.
+
+  - id: q31
+    section: setup
+    feeds: []
+    en:
+      question: >-
+        How will clients be invited, and who tells them that Rudi is an AI and what their coach can see?
+      example: >-
+        At the end of the debrief the coach introduces Rudi and shows a QR code. The client starts the chat and
+        agrees to the terms in the first message.
+    de:
+      question: >-
+        Wie werden Teilnehmende eingeladen, und wer erklärt ihnen, dass Rudi eine KI ist und was ihr Coach sehen
+        kann?
+      example: >-
+        Am Ende des Debriefings stellt der Coach Rudi vor und zeigt einen QR-Code. Die Person startet den Chat
+        und stimmt in der ersten Nachricht den Bedingungen zu.
+    note: >-
+      Consent first: it covers the check-ins, health-related talk, and each visibility level chosen in q18.
+
+  - id: q32
+    section: setup
+    feeds: []
+    choices:
+      multi: true
+      options:
+        - {id: themes, en: The most common questions and concerns, de: Die häufigsten Fragen und Sorgen}
+        - {id: focus, en: Which focus areas clients keep up or drop, de: Welche Schwerpunkte beibehalten oder aufgegeben werden}
+        - {id: stuck, en: Where clients get stuck, de: Wo Teilnehmende feststecken}
+        - {id: rating, en: How clients rate Rudi, de: Wie Teilnehmende Rudi bewerten}
+        - {id: participation, en: "Participation only: how many take part", de: "Nur die Teilnahme: wie viele mitmachen"}
+    en:
+      question: >-
+        What may Sapiens, an employer or a practice learn from the conversations? Which insights would help you
+        most?
+      help: >-
+        Insights are anonymised and shown only for groups large enough that nobody can be recognised. An
+        employer never sees anything about one person.
+      example: >-
+        Sapiens: anonymised themes across clients, monthly. The employer: participation for the whole group
+        only.
+    de:
+      question: >-
+        Was dürfen Sapiens, ein Arbeitgeber oder eine Praxis aus den Gesprächen erfahren? Welche Erkenntnisse
+        würden Ihnen am meisten helfen?
+      help: >-
+        Erkenntnisse werden anonymisiert und nur für Gruppen gezeigt, die groß genug sind, dass niemand
+        erkennbar ist. Ein Arbeitgeber sieht nie etwas über eine einzelne Person.
+      example: >-
+        Sapiens: anonymisierte Themen über alle Teilnehmenden, monatlich. Der Arbeitgeber: nur die Teilnahme der
+        ganzen Gruppe.
+    note: >-
+      A minimum group size (for example 10) for every aggregate. Tenant insights are the cockpit's "what people
+      talk about" (planned).
+
+  - id: q33
+    section: setup
+    feeds: []
+    en:
+      question: >-
+        Do you have material Rudi should learn from, such as the debrief template, exercise descriptions or the
+        questions your coaches use? How could you send it?
+      example: "Yes: our debrief template and about 40 reflection questions, as PDFs. We can e-mail them."
+    de:
+      question: >-
+        Haben Sie Material, aus dem Rudi lernen soll, etwa die Debriefing-Vorlage, Übungsbeschreibungen oder die
+        Fragen Ihrer Coaches? Wie könnten Sie es schicken?
+      example: "Ja: unsere Debriefing-Vorlage und etwa 40 Reflexionsfragen als PDF. Wir können sie per E-Mail schicken."
+    note: "document-intake: a shared link, an API call or a dedicated e-mail address."

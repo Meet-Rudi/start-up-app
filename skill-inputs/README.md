@@ -7,6 +7,24 @@ moves to `evals/skill-briefs/` and the Training Arena's Generator builds batches
 | Folder | Use case | Skill | Status |
 |---|---|---|---|
 | [uc-01-smart-running](uc-01-smart-running/) | Smart Running: runner check-in pilot (10–20 runners, WhatsApp) | TA — Training adherence | Brief v3, questionnaire v2; waiting for the partner's answers. Send `rudi-smart-running-pilot.html`. |
+| [uc-02-sapiens](uc-02-sapiens/) | Sapiens: follow-through after a diagnostics debrief (B2B / B2C), and possibly a GP practice in German | Not named yet: the brief is drafted from the answers | Questionnaire v1 (EN + DE, 33 questions, 10 key), no brief yet. Send `rudi-sapiens-questionnaire.html`. |
+
+## Building a questionnaire page
+
+From uc-02 on, the page is built from its YAML source, in the Rudi identity
+([docs/design/rudi-brand.md](../docs/design/rudi-brand.md)):
+
+```cmd
+python skill-inputs/build_questionnaire.py skill-inputs/uc-02-sapiens/questions-for-paul.yaml
+```
+
+It writes `rudi-<slug>-questionnaire.html` next to the source, with the fonts, logo and mascot
+inlined and a Content-Security-Policy that stops it from sending anything anywhere. The source holds
+every text on the page (`ui`, `page`, `sections`, `questions`, one block per language). The optional
+keys on a question are `key: true` (shown in the "Key questions" view), `optional: true` (does not
+block the final version), `help`, and `choices` (`multi: true` for checkboxes, otherwise radios), ticked
+above the free-text answer. `note` is internal and never reaches the page. In YAML, quote a value with a
+comma inside `{…}`, and never use a bare `no` as a key (it reads as `false`); the build refuses both.
 
 ## What each subfolder holds
 
