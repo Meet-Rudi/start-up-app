@@ -34,11 +34,19 @@ def _code(err: Exception) -> str:
 
 
 def _missing(err: Exception) -> bool:
-    return _code(err) in ("NoSuchKey", "404", "NotFound") or "NoSuchKey" in type(err).__name__
+    return (
+        _code(err) in ("NoSuchKey", "404", "NotFound")
+        or "NoSuchKey" in type(err).__name__
+    )
 
 
 def _lost_race(err: Exception) -> bool:
-    return _code(err) in ("PreconditionFailed", "412", "ConditionalRequestConflict", "409")
+    return _code(err) in (
+        "PreconditionFailed",
+        "412",
+        "ConditionalRequestConflict",
+        "409",
+    )
 
 
 def _unknown_param(err: Exception) -> bool:
@@ -56,7 +64,7 @@ class Docs:
         """(document, etag), or (None, None) when the object does not exist."""
         try:
             obj = self.s3.get_object(Bucket=self.bucket, Key=key)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             if _missing(e):
                 return None, None
             raise
@@ -67,10 +75,14 @@ class Docs:
         data, _ = self.get(key)
         return default if data is None else data
 
-    def put(self, key: str, data: Any, etag: str | None = None, create: bool = False) -> None:
+    def put(
+        self, key: str, data: Any, etag: str | None = None, create: bool = False
+    ) -> None:
         """Write `data`. With `etag`, only over that exact version; with `create`, only if the
         object does not exist. Raises Conflict when the condition fails."""
-        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode(
+            "utf-8"
+        )
         kw: dict[str, Any] = {
             "Bucket": self.bucket,
             "Key": key,
@@ -84,7 +96,7 @@ class Docs:
                 kw["IfNoneMatch"] = "*"
         try:
             self.s3.put_object(**kw)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             if _lost_race(e):
                 raise Conflict(key) from e
             if _unknown_param(e) and self.conditional:
@@ -96,7 +108,9 @@ class Docs:
                 return
             raise
 
-    def update(self, key: str, change: Callable[[Any], Any], default: Callable[[], Any]) -> Any:
+    def update(
+        self, key: str, change: Callable[[Any], Any], default: Callable[[], Any]
+    ) -> Any:
         """Read, apply `change` (which edits the document in place and returns a result), write
         conditionally; retried from a fresh read when someone else wrote in between."""
         for _ in range(RETRIES):
@@ -112,18 +126,23 @@ class Docs:
         raise Conflict(key)
 
     # ------------------------------------------------------------------ listing
-    def keys(self, prefix: str, start_after: str = "", limit: int = 100000) -> list[dict[str, Any]]:
+    def keys(
+        self, prefix: str, start_after: str = "", limit: int = 100000
+    ) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         token = None
         while len(out) < limit:
-            kw: dict[str, Any] = {"Bucket": self.bucket, "Prefix": prefix, "MaxKeys": 1000}
+            kw: dict[str, Any] = {
+                "Bucket": self.bucket,
+                "Prefix": prefix,
+                "MaxKeys": 1000,
+            }
             if token:
                 kw["ContinuationToken"] = token
             elif start_after:
                 kw["StartAfter"] = start_after
             resp = self.s3.list_objects_v2(**kw)
-            for item in resp.get("Contents", []) or []:
-                out.append(item)
+            out.extend(resp.get("Contents", []) or [])
             if not resp.get("IsTruncated"):
                 break
             token = resp.get("NextContinuationToken")
@@ -157,7 +176,7 @@ class Docs:
             try:
                 return k, self.read(k)
             except Exception as e:  # noqa: BLE001 - one bad object must not hide the rest
-                print("s3docs.read_many skipped error=%s" % type(e).__name__)
+                print(f"s3docs.read_many skipped error={type(e).__name__}")
                 return k, None
 
         if not keys:

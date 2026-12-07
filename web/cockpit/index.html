@@ -272,6 +272,20 @@
   </form>
 </dialog>
 
+<!-- A function that is not enabled yet (war-room break-glass, take-over, writing): the server
+     refuses it and audits the attempt; this says so. -->
+<dialog class="r-dialog" id="dlg-locked" aria-labelledby="lk-h">
+  <form method="dialog">
+    <p class="r-eyebrow r-eyebrow--dot">Not enabled</p>
+    <h2 id="lk-h"></h2>
+    <p class="r-lead" id="lk-lead"></p>
+    <p class="r-small r-muted" id="lk-note"></p>
+    <div class="dialog__actions">
+      <button class="r-btn" type="submit" value="ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="static/cockpit.js?v=__RELEASE__"></script>
 </body>

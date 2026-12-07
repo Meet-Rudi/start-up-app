@@ -460,6 +460,18 @@
     const first = $("input, select, textarea", $("#fm-fields"));
     if (first) first.focus();
   }
+  // A function that is not enabled yet. The server refuses it for every role and audits the try;
+  // its answer says what it was and who can enable it.
+  async function lockedDialog(slug, uid, feature) {
+    let out;
+    try { out = await act("feature.try", { tenant: slug, uid, feature }, { quiet: true, reload: false }); }
+    catch (e) { toast(e.message, true); return; }
+    $("#lk-h").textContent = out.title || "Not enabled";
+    $("#lk-lead").textContent = out.message || "";
+    $("#lk-note").textContent = out.note || "";
+    $("#lk-note").hidden = !out.note;
+    $("#dlg-locked").showModal();
+  }
   function reasonDialog({ eyebrow = "Confirm", title, lead, ok, required = true, extra = [], submit }) {
     formDialog({
       eyebrow, title, lead, ok,
@@ -605,7 +617,7 @@
       "stage.move": "moved a stage", "stage.ask": "asked a second person for a move", "stage.approve": "approved a move", "stage.decline": "declined a move", "stage.withdraw": "withdrew a move",
       "tenant.update": "changed a tenant", "tenant.criterion": "ticked a criterion", "tenant.dpa": "set a DPA state",
       "request.review": "reviewed a request", "request.decline": "declined a request", "request.contact_viewed": "viewed a requester's contact details",
-      "conversation.pause": "paused Rudi for a person", "conversation.resume": "resumed Rudi for a person", "conversation.hand": "handed a conversation to the team", "conversation.hand_back": "handed a conversation back", "conversation.proactive_off": "stopped proactive messages for a person", "conversation.proactive_on": "restarted proactive messages for a person", "conversation.confirm_optout": "confirmed an opt-out",
+      "conversation.pause": "paused Rudi for a person", "conversation.resume": "resumed Rudi for a person", "conversation.hand": "handed a conversation to the team", "conversation.hand_back": "handed a conversation back", "conversation.proactive_off": "stopped proactive messages for a person", "conversation.proactive_on": "restarted proactive messages for a person", "conversation.confirm_optout": "confirmed an opt-out", "feature.locked": "tried a function that is not enabled",
       "control.pause": "paused a tenant control", "control.resume": "resumed a tenant control",
       "route.enable": "switched a model on", "route.disable": "switched a model off", "route.up": "moved a model up", "route.down": "moved a model down",
       "alert.ack": "acknowledged an alert", "alert.assign": "assigned an alert",
@@ -1277,7 +1289,8 @@
       ${btn("hand", "i-hand", "Hand to the team", "Rudi stays silent until handed back", !silenced, false)}
       ${c.keep_warm === false ? btn("proactive_on", "i-bell", "Proactive messages on", "Check-ins and templates again", !silenced, false) : btn("proactive_off", "i-bell", "Proactive messages off", "No check-ins or templates", !silenced, false)}
       ${c.frozen_kind === "unsubscribe" ? btn("confirm_optout", "i-check", "Confirm the opt-out", "Consent revoked; Rudi stays silent", !(c.tags || []).includes("opt-out-confirmed"), false) : ""}
-      <button type="button" disabled><b>${icon("i-lock")}Read the conversation</b><small>Break-glass with a second person: v2</small></button>
+      <button type="button" data-lock="breakglass.conversation"><b>${icon("i-lock")}Read the conversation</b><small>Break-glass, approved by a second person</small></button>
+      <button type="button" data-lock="conversation.takeover"><b>${icon("i-lock")}Take over and write</b><small>Rudi silent; you write as the Rudi support team</small></button>
     </div>`;
     const maxW = Math.max(1, ...d.timeline.map((m) => m.words));
     const WHO = { person: "Person", rudi: "Rudi", team: "Team", frozen: "Gate (holding line)", paused: "Holding line" };
@@ -1290,9 +1303,11 @@
         ${c.next_proactive_at ? `<span>Next proactive <b>${dayTime(c.next_proactive_at)}</b></span>` : ""}${c.frozen_kind ? `<span>Why silent <b>${esc(c.frozen_kind)}</b></span>` : ""}</p>
         <p class="id mono">${esc(c.uid)}</p></div></div>
       ${prio}
-      <div class="lock-note">${icon("i-lock")}<span>The text stays closed. You see who spoke, when, what kind of message and how long it was. Reading it needs break-glass, which comes in v2.</span></div>
+      <div class="lock-note">${icon("i-lock")}<span>The text stays closed. You see who spoke, when, what kind of message and how long it was. Reading it needs break-glass, which a super-admin has not enabled.</span></div>
       ${tl}${audit ? `<p class="r-eyebrow mt">What the team did</p>${audit}` : ""}`;
     pane.onclick = (ev) => {
+      const lk = ev.target.closest("[data-lock]");
+      if (lk) { lockedDialog(t.slug, c.uid, lk.dataset.lock); return; }
       const b = ev.target.closest("[data-iv]");
       if (!b) return;
       const what = b.dataset.iv;
@@ -1308,8 +1323,8 @@
     const l = d.lambda;
     const totals = l.available ? l.functions.reduce((a, f) => ({ inv: a.inv + f.invocations, err: a.err + f.errors, thr: a.thr + f.throttles }), { inv: 0, err: 0, thr: 0 }) : null;
     const proc = l.available ? l.functions.find((f) => f.function === "meetrudi-wa-processor") : null;
-    const figures = l.available ? `<div class="stats">${stat("Runs, last 24 h", num(totals.inv), "watched functions")}${stat("Failed runs", num(totals.err), totals.inv ? `${((totals.err / totals.inv) * 100).toFixed(2)}%` : "")}${stat("Throttled", num(totals.thr), "the account allows 10 at once")}${stat("WhatsApp reply, slowest 5%", proc ? `${num(Math.round(proc.p95_ms / 100) / 10)} s` : "—")}${stat("Open alerts", num(d.alerts.filter((a) => !a.ack).length))}${stat("Break-glass openings", num(d.breakglass_openings), "break-glass is v2")}</div>`
-      : `${unavailable(l, "Lambda figures")}<div class="stats mt">${stat("Open alerts", num(d.alerts.filter((a) => !a.ack).length))}${stat("Break-glass openings", num(d.breakglass_openings), "break-glass is v2")}</div>`;
+    const figures = l.available ? `<div class="stats">${stat("Runs, last 24 h", num(totals.inv), "watched functions")}${stat("Failed runs", num(totals.err), totals.inv ? `${((totals.err / totals.inv) * 100).toFixed(2)}%` : "")}${stat("Throttled", num(totals.thr), "the account allows 10 at once")}${stat("WhatsApp reply, slowest 5%", proc ? `${num(Math.round(proc.p95_ms / 100) / 10)} s` : "—")}${stat("Open alerts", num(d.alerts.filter((a) => !a.ack).length))}${stat("Break-glass openings", num(d.breakglass_openings), "break-glass is not enabled")}</div>`
+      : `${unavailable(l, "Lambda figures")}<div class="stats mt">${stat("Open alerts", num(d.alerts.filter((a) => !a.ack).length))}${stat("Break-glass openings", num(d.breakglass_openings), "break-glass is not enabled")}</div>`;
     const alerts = `<div class="t-wrap"><table class="t"><thead><tr><th>When</th><th>Tenant</th><th>Who</th><th>What</th><th>State</th><th>Assigned</th><th></th></tr></thead><tbody>${d.alerts.map((a) => `<tr>
         <td>${esc(a.day)} ${esc(a.time)}</td><td>${esc(a.tenant_name)}</td><td><a class="r-link" href="#warroom?t=${esc(a.tenant)}&c=${esc(a.uid)}">${esc(a.short)}</a></td>
         <td>${esc(a.detail || a.kind)}${a.source ? `<small>${esc(a.source)}</small>` : ""}</td><td>${a.ack ? status("ok", "Acknowledged") : status("act", "Open")}${a.note ? `<small>${esc(a.note)}</small>` : ""}</td>

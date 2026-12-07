@@ -19,6 +19,7 @@ Logs carry account ids and outcomes only, never an address, a password or a code
 from __future__ import annotations
 
 import base64
+import contextlib
 import datetime
 import hashlib
 import hmac
@@ -28,7 +29,6 @@ from typing import Any
 
 from rudi_platform.ids import Cat, new_id
 from rudi_platform.naming import platform_s3_key
-
 from s3docs import Docs
 
 PBKDF2_ROUNDS = 600_000
@@ -77,25 +77,42 @@ ROLES: dict[str, dict[str, Any]] = {
     "support": {
         "label": "Platform support",
         "perms": [
-            "tenants.read", "tenants.manage", "stage.move", "stage.approve",
-            "requests.read", "requests.contact", "requests.manage",
-            "warroom.enter", "conversation.intervene", "tenant.controls",
-            "skills.read", "ops.read", "ops.manage", "compliance.read", "audit.read",
+            "tenants.read",
+            "tenants.manage",
+            "stage.move",
+            "stage.approve",
+            "requests.read",
+            "requests.contact",
+            "requests.manage",
+            "warroom.enter",
+            "conversation.intervene",
+            "tenant.controls",
+            "skills.read",
+            "ops.read",
+            "ops.manage",
+            "compliance.read",
+            "audit.read",
         ],
     },
     "skill-tester": {
         "label": "Skill tester",
-        "perms": ["tenants.read", "skills.read", "skills.propose", "ops.read", "warroom.enter"],
+        "perms": [
+            "tenants.read",
+            "skills.read",
+            "skills.propose",
+            "ops.read",
+            "warroom.enter",
+        ],
     },
 }
 
 
 def now_utc() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+    return datetime.datetime.now(datetime.UTC)
 
 
 def iso(dt: datetime.datetime) -> str:
-    return dt.astimezone(datetime.timezone.utc).isoformat(timespec="seconds")
+    return dt.astimezone(datetime.UTC).isoformat(timespec="seconds")
 
 
 def parse(value: str | None) -> datetime.datetime | None:
@@ -105,7 +122,7 @@ def parse(value: str | None) -> datetime.datetime | None:
         dt = datetime.datetime.fromisoformat(value)
     except ValueError:
         return None
-    return dt if dt.tzinfo else dt.replace(tzinfo=datetime.timezone.utc)
+    return dt if dt.tzinfo else dt.replace(tzinfo=datetime.UTC)
 
 
 def perms_of(role: str) -> set[str]:
@@ -117,11 +134,9 @@ def hash_password(password: str, rounds: int | None = None) -> str:
     rounds = rounds or PBKDF2_ROUNDS
     salt = secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, rounds)
-    return "pbkdf2_sha256$%d$%s$%s" % (
-        rounds,
-        base64.b64encode(salt).decode(),
-        base64.b64encode(digest).decode(),
-    )
+    salt_b64 = base64.b64encode(salt).decode()
+    digest_b64 = base64.b64encode(digest).decode()
+    return f"pbkdf2_sha256${rounds}${salt_b64}${digest_b64}"
 
 
 def check_password(password: str, stored: str | None) -> bool:
@@ -157,7 +172,7 @@ def password_problem(password: str) -> str:
 
 
 def _code_hash(challenge_id: str, code: str) -> str:
-    return hashlib.sha256(("%s|%s" % (challenge_id, code)).encode()).hexdigest()
+    return hashlib.sha256((f"{challenge_id}|{code}").encode()).hexdigest()
 
 
 def token_hash(token: str) -> str:
@@ -181,8 +196,13 @@ class AuthError(Exception):
 class Accounts:
     """Platform accounts, sign-in challenges and sessions."""
 
-    def __init__(self, docs: Docs, mailer: Any, admins: list[str] | None = None,
-                 clock: Any = now_utc) -> None:
+    def __init__(
+        self,
+        docs: Docs,
+        mailer: Any,
+        admins: list[str] | None = None,
+        clock: Any = now_utc,
+    ) -> None:
         self.docs = docs
         self.mailer = mailer
         self.admins = [a for a in (normal_email(x) for x in (admins or [])) if a]
@@ -209,7 +229,9 @@ class Accounts:
             "email": acc["email"],
             "display_name": acc.get("display_name") or acc["email"].split("@")[0],
             "role": acc.get("role", ""),
-            "role_label": ROLES.get(acc.get("role", ""), {}).get("label", acc.get("role", "")),
+            "role_label": ROLES.get(acc.get("role", ""), {}).get(
+                "label", acc.get("role", "")
+            ),
             "status": acc.get("status", "active"),
             "has_password": bool(acc.get("password_hash")),
             "created_at": acc.get("created_at", ""),
@@ -218,7 +240,9 @@ class Accounts:
             "locked_until": acc.get("locked_until", ""),
         }
 
-    def invite(self, actor_id: str, email: str, display_name: str, role: str) -> dict[str, Any]:
+    def invite(
+        self, actor_id: str, email: str, display_name: str, role: str
+    ) -> dict[str, Any]:
         email = normal_email(email)
         if not email:
             raise AuthError(400, "That is not an e-mail address.")
@@ -228,7 +252,9 @@ class Accounts:
         def change(doc: dict[str, Any]) -> dict[str, Any]:
             for acc in doc["accounts"]:
                 if acc["email"] == email and acc.get("status") != "removed":
-                    raise AuthError(409, "There is already an account for that address.")
+                    raise AuthError(
+                        409, "There is already an account for that address."
+                    )
             acc = {
                 "id": new_id(Cat.ACCOUNT),
                 "email": email,
@@ -261,7 +287,9 @@ class Accounts:
 
         return self._change(change)
 
-    def admin_change(self, actor_id: str, account_id: str, what: str, role: str = "") -> dict:
+    def admin_change(
+        self, actor_id: str, account_id: str, what: str, role: str = ""
+    ) -> dict:
         """lock, unlock, remove or role, by a super-admin; never leaves no active super-admin."""
         if account_id == actor_id and what in ("lock", "remove", "role"):
             raise AuthError(400, "Ask another super-admin to change your own account.")
@@ -273,7 +301,9 @@ class Accounts:
             if what == "lock":
                 target["status"] = "locked"
             elif what == "unlock":
-                target["status"] = "active" if target.get("password_hash") else "invited"
+                target["status"] = (
+                    "active" if target.get("password_hash") else "invited"
+                )
                 target["failed"] = 0
                 target["locked_until"] = ""
             elif what == "remove":
@@ -285,8 +315,11 @@ class Accounts:
                 target["role"] = role
             else:
                 raise AuthError(400, "Unknown change.")
-            supers = [a for a in doc["accounts"]
-                      if a.get("role") == "super-admin" and a.get("status") == "active"]
+            supers = [
+                a
+                for a in doc["accounts"]
+                if a.get("role") == "super-admin" and a.get("status") == "active"
+            ]
             if not supers:
                 raise AuthError(400, "At least one active super-admin must remain.")
             return target
@@ -296,7 +329,7 @@ class Accounts:
     # ------------------------------------------------------------------ sign-in
     def _challenge(self, account: dict[str, Any], purpose: str) -> str:
         challenge_id = new_id(Cat.SIGN_IN)
-        code = "%06d" % secrets.randbelow(1_000_000)
+        code = f"{secrets.randbelow(1_000_000):06d}"
         now = self.clock()
         self.docs.put(
             platform_s3_key("cockpit", "access", "sign-ins", challenge_id + ".json"),
@@ -319,32 +352,42 @@ class Accounts:
         """Password step. Returns a challenge id; the code goes to the account's address."""
         email = normal_email(email)
         acc = self.by_email(email) if email else None
-        if acc is None or acc.get("status") in ("removed", "invited") or not acc.get("password_hash"):
+        if (
+            acc is None
+            or acc.get("status") in ("removed", "invited")
+            or not acc.get("password_hash")
+        ):
             _burn_time(password or "")
             print("auth.start outcome=refused")
             raise AuthError(401, "That e-mail and password do not match an account.")
         if acc.get("status") == "locked":
-            print("auth.start account=%s outcome=locked" % acc["id"])
-            raise AuthError(423, "This account is locked. Ask a super-admin to unlock it.")
+            print("auth.start account={} outcome=locked".format(acc["id"]))
+            raise AuthError(
+                423, "This account is locked. Ask a super-admin to unlock it."
+            )
         until = parse(acc.get("locked_until"))
         if until and until > self.clock():
-            print("auth.start account=%s outcome=cooling-down" % acc["id"])
+            print("auth.start account={} outcome=cooling-down".format(acc["id"]))
             raise AuthError(423, "Too many wrong passwords. Try again in 15 minutes.")
         if not check_password(password or "", acc.get("password_hash")):
             failed = int(acc.get("failed") or 0) + 1
             fields: dict[str, Any] = {"failed": failed}
             if failed >= FAILED_LOGINS_LOCK:
-                fields = {"failed": 0, "locked_until": iso(
-                    self.clock() + datetime.timedelta(minutes=LOCK_MINUTES))}
+                fields = {
+                    "failed": 0,
+                    "locked_until": iso(
+                        self.clock() + datetime.timedelta(minutes=LOCK_MINUTES)
+                    ),
+                }
             self.set_fields(acc["id"], **fields)
-            print("auth.start account=%s outcome=wrong-password" % acc["id"])
+            print("auth.start account={} outcome=wrong-password".format(acc["id"]))
             raise AuthError(401, "That e-mail and password do not match an account.")
         self.set_fields(acc["id"], failed=0, locked_until="")
-        print("auth.start account=%s outcome=code-sent" % acc["id"])
+        print("auth.start account={} outcome=code-sent".format(acc["id"]))
         return self._challenge(acc, "sign_in")
 
     def start_set_password(self, email: str) -> str:
-        """"First time here" and "Forgot your password": a code to the address if it may use
+        """ "First time here" and "Forgot your password": a code to the address if it may use
         the cockpit. The answer is the same either way, so it does not tell who has an account."""
         email = normal_email(email)
         acc = self.by_email(email) if email else None
@@ -352,8 +395,8 @@ class Accounts:
             acc = self._bootstrap_admin(email)
         if acc is None or acc.get("status") in ("removed", "locked"):
             print("auth.reset outcome=ignored")
-            return new_id(Cat.SIGN_IN)   # looks the same; no such challenge is stored
-        print("auth.reset account=%s outcome=code-sent" % acc["id"])
+            return new_id(Cat.SIGN_IN)  # looks the same; no such challenge is stored
+        print("auth.reset account={} outcome=code-sent".format(acc["id"]))
         return self._challenge(acc, "set_password")
 
     def _bootstrap_admin(self, email: str) -> dict[str, Any]:
@@ -394,13 +437,15 @@ class Accounts:
             raise bad
         if int(chal.get("tries") or 0) >= CODE_TRIES:
             raise AuthError(429, "Too many tries. Start again.")
-        ok = hmac.compare_digest(chal.get("code_sha256", ""), _code_hash(challenge_id, code or ""))
+        ok = hmac.compare_digest(
+            chal.get("code_sha256", ""), _code_hash(challenge_id, code or "")
+        )
         chal["tries"] = int(chal.get("tries") or 0) + 1
         if ok:
             chal["used"] = True
-        self.docs.put(key, chal, etag=etag)   # a parallel redeem loses here (Conflict)
+        self.docs.put(key, chal, etag=etag)  # a parallel redeem loses here (Conflict)
         if not ok:
-            print("auth.code account=%s outcome=wrong" % chal.get("account_id"))
+            print("auth.code account={} outcome=wrong".format(chal.get("account_id")))
             raise bad
         acc = self.by_id(chal["account_id"])
         if acc is None or acc.get("status") in ("removed", "locked"):
@@ -411,14 +456,21 @@ class Accounts:
         acc = self._redeem(challenge_id, code, "sign_in")
         return self._open_session(acc), acc
 
-    def set_password(self, challenge_id: str, code: str, password: str) -> tuple[str, dict]:
+    def set_password(
+        self, challenge_id: str, code: str, password: str
+    ) -> tuple[str, dict]:
         problem = password_problem(password or "")
         if problem:
             raise AuthError(400, problem)
         acc = self._redeem(challenge_id, code, "set_password")
-        self.set_fields(acc["id"], password_hash=hash_password(password), status="active",
-                        failed=0, locked_until="")
-        print("auth.password account=%s outcome=set" % acc["id"])
+        self.set_fields(
+            acc["id"],
+            password_hash=hash_password(password),
+            status="active",
+            failed=0,
+            locked_until="",
+        )
+        print("auth.password account={} outcome=set".format(acc["id"]))
         return self._open_session(acc), self.by_id(acc["id"]) or acc
 
     # ------------------------------------------------------------------ sessions
@@ -426,7 +478,9 @@ class Accounts:
         token = secrets.token_urlsafe(32)
         now = self.clock()
         self.docs.put(
-            platform_s3_key("cockpit", "access", "sessions", token_hash(token) + ".json"),
+            platform_s3_key(
+                "cockpit", "access", "sessions", token_hash(token) + ".json"
+            ),
             {
                 "id": new_id(Cat.SESSION),
                 "account_id": acc["id"],
@@ -438,14 +492,16 @@ class Accounts:
             create=True,
         )
         self.set_fields(acc["id"], last_sign_in_at=iso(now))
-        print("auth.session account=%s outcome=opened" % acc["id"])
+        print("auth.session account={} outcome=opened".format(acc["id"]))
         return token
 
     def session(self, token: str) -> dict[str, Any] | None:
         """The signed-in account for a session token, or None. Keeps an active session alive."""
         if not token or len(token) > 100:
             return None
-        key = platform_s3_key("cockpit", "access", "sessions", token_hash(token) + ".json")
+        key = platform_s3_key(
+            "cockpit", "access", "sessions", token_hash(token) + ".json"
+        )
         try:
             ses, etag = self.docs.get(key)
         except Exception:  # noqa: BLE001
@@ -463,14 +519,15 @@ class Accounts:
             return None
         if (now - last).total_seconds() > TOUCH_SECONDS:
             ses["last_seen_at"] = iso(now)
-            try:
+            # A lost touch only shortens the idle window.
+            with contextlib.suppress(Exception):
                 self.docs.put(key, ses, etag=etag)
-            except Exception:  # noqa: BLE001 - a lost touch only shortens the idle window
-                pass
         return {**acc, "session_id": ses["id"], "session_expires_at": ses["expires_at"]}
 
     def end(self, token: str) -> None:
-        key = platform_s3_key("cockpit", "access", "sessions", token_hash(token) + ".json")
+        key = platform_s3_key(
+            "cockpit", "access", "sessions", token_hash(token) + ".json"
+        )
         ses, etag = self.docs.get(key)
         if ses and not ses.get("ended"):
             ses["ended"] = True
@@ -481,7 +538,9 @@ class Accounts:
 class SesMailer:
     """The cockpit's two mails, through SES in eu-central-1, from the consoles' sender."""
 
-    def __init__(self, ses: Any, sender: str, sender_name: str, base_url: str = "") -> None:
+    def __init__(
+        self, ses: Any, sender: str, sender_name: str, base_url: str = ""
+    ) -> None:
         self.ses = ses
         self.sender = sender
         self.sender_name = sender_name or "Rudi platform cockpit"
@@ -492,7 +551,7 @@ class SesMailer:
             print("mail.skipped reason=no-sender")
             return
         self.ses.send_email(
-            Source="%s <%s>" % (self.sender_name, self.sender),
+            Source=f"{self.sender_name} <{self.sender}>",
             Destination={"ToAddresses": [to]},
             Message={
                 "Subject": {"Data": subject, "Charset": "UTF-8"},
@@ -504,11 +563,11 @@ class SesMailer:
         what = "sign in to" if purpose == "sign_in" else "set your password for"
         self._send(
             to,
-            "Your Rudi cockpit code: %s" % code,
-            "Your code to %s the Rudi platform cockpit is\n\n    %s\n\n"
-            "It works once, for %d minutes.\n\nIf you did not ask for it, someone typed your "
-            "address. Nothing happens without the code; tell the platform team if it repeats.\n"
-            % (what, code, CODE_MINUTES),
+            f"Your Rudi cockpit code: {code}",
+            f"Your code to {what} the Rudi platform cockpit is\n\n    {code}\n\n"
+            f"It works once, for {CODE_MINUTES} minutes.\n\nIf you did not ask for it, "
+            "someone typed your address. Nothing happens without the code; tell the platform "
+            "team if it repeats.\n",
         )
 
     def invitation(self, to: str) -> None:
@@ -517,10 +576,12 @@ class SesMailer:
             to,
             "You are invited to the Rudi platform cockpit",
             "A Rudi super-admin invited you to the platform cockpit.\n\n"
-            "Open %s, choose \"First time here?\" and enter this address. We e-mail you a code, "
-            "and you choose your password.\n" % where,
+            f'Open {where}, choose "First time here?" and enter this address. We e-mail you a code, '
+            "and you choose your password.\n",
         )
 
 
 def admins_from_env() -> list[str]:
-    return [a.strip() for a in os.environ.get("COCKPIT_ADMINS", "").split(",") if a.strip()]
+    return [
+        a.strip() for a in os.environ.get("COCKPIT_ADMINS", "").split(",") if a.strip()
+    ]

@@ -24,7 +24,6 @@ import datetime
 from typing import Any
 
 from rudi_platform.naming import tenant_s3_key
-
 from s3docs import Conflict, Docs
 
 CONV_PREFIX = "conversations/"
@@ -33,21 +32,45 @@ ALERTS_PREFIX = "operator-alerts/"
 ROUTE_KEY = "config/ai_endpoints.json"
 
 # Which tenants have a live service the cockpit can read, and where its controls live.
-LIVE_SERVICES = {"cm": {"controls_key": tenant_s3_key("cm", "runtime", "controls.json"),
-                        "layout": "legacy-s3"}}
+LIVE_SERVICES = {
+    "cm": {
+        "controls_key": tenant_s3_key("cm", "runtime", "controls.json"),
+        "layout": "legacy-s3",
+    }
+}
 
 PAUSE_KINDS = {"paused_by_team", "handed_to_team"}
 SAFE_META = (
-    "status", "frozen_kind", "frozen_source", "frozen_at", "keep_warm", "consent_state",
-    "locale", "created_at", "last_inbound_at", "last_outbound_at", "last_direction",
-    "window_open_until", "unread_count", "next_proactive_at", "next_proactive_kind",
-    "commitment_at", "msg_total", "msg_user", "msg_image_user", "msg_audio_user",
-    "proactive_sends", "reengage_count", "unanswered_outreach", "timezone", "persona",
+    "status",
+    "frozen_kind",
+    "frozen_source",
+    "frozen_at",
+    "keep_warm",
+    "consent_state",
+    "locale",
+    "created_at",
+    "last_inbound_at",
+    "last_outbound_at",
+    "last_direction",
+    "window_open_until",
+    "unread_count",
+    "next_proactive_at",
+    "next_proactive_kind",
+    "commitment_at",
+    "msg_total",
+    "msg_user",
+    "msg_image_user",
+    "msg_audio_user",
+    "proactive_sends",
+    "reengage_count",
+    "unanswered_outreach",
+    "timezone",
+    "persona",
 )
 
 
 def _now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+    return datetime.datetime.now(datetime.UTC)
 
 
 def _dt(value: Any) -> datetime.datetime | None:
@@ -57,7 +80,7 @@ def _dt(value: Any) -> datetime.datetime | None:
         d = datetime.datetime.fromisoformat(value)
     except ValueError:
         return None
-    return d if d.tzinfo else d.replace(tzinfo=datetime.timezone.utc)
+    return d if d.tzinfo else d.replace(tzinfo=datetime.UTC)
 
 
 def short(uid: str) -> str:
@@ -83,7 +106,9 @@ class LiveService:
 
     # ------------------------------------------------------------------ people
     def uids(self) -> list[str]:
-        return [p[len(CONV_PREFIX):].rstrip("/") for p in self.docs.folders(CONV_PREFIX)]
+        return [
+            p[len(CONV_PREFIX) :].rstrip("/") for p in self.docs.folders(CONV_PREFIX)
+        ]
 
     def slim(self, uid: str, meta: dict[str, Any]) -> dict[str, Any]:
         now = self.clock()
@@ -116,8 +141,11 @@ class LiveService:
             return "frozen"
         if status in ("archived", "blocked"):
             return status
-        if (meta.get("unread_count") or 0) > 0 and meta.get("last_direction") == "in" \
-                and s.get("active_15m"):
+        if (
+            (meta.get("unread_count") or 0) > 0
+            and meta.get("last_direction") == "in"
+            and s.get("active_15m")
+        ):
             return "waiting"
         return "window" if s.get("in_window") else "quiet"
 
@@ -129,8 +157,10 @@ class LiveService:
             m = metas.get(CONV_PREFIX + u + "/meta.json")
             if isinstance(m, dict):
                 out.append(self.slim(u, m))
-        out.sort(key=lambda r: (r.get("last_inbound_at") or r.get("created_at") or ""),
-                 reverse=True)
+        out.sort(
+            key=lambda r: r.get("last_inbound_at") or r.get("created_at") or "",
+            reverse=True,
+        )
         return out
 
     def figures(self, roster: list[dict[str, Any]]) -> dict[str, Any]:
@@ -144,10 +174,18 @@ class LiveService:
             "paused": sum(1 for r in roster if r["state"] == "paused"),
             "handed": sum(1 for r in roster if r["state"] == "handed"),
             "waiting": sum(1 for r in roster if r["state"] == "waiting"),
-            "proactive_off": sum(1 for r in roster if r.get("keep_warm") is False
-                                 and r["state"] not in ("frozen", "paused", "handed")),
-            "due_today": sum(1 for r in roster if (r.get("next_proactive_at") or "")[:10] == today),
-            "promises_today": sum(1 for r in roster if (r.get("commitment_at") or "")[:10] == today),
+            "proactive_off": sum(
+                1
+                for r in roster
+                if r.get("keep_warm") is False
+                and r["state"] not in ("frozen", "paused", "handed")
+            ),
+            "due_today": sum(
+                1 for r in roster if (r.get("next_proactive_at") or "")[:10] == today
+            ),
+            "promises_today": sum(
+                1 for r in roster if (r.get("commitment_at") or "")[:10] == today
+            ),
         }
 
     def flows(self, roster: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -157,14 +195,31 @@ class LiveService:
             return sum(1 for r in roster if pred(r))
 
         return [
-            {"key": "nudge", "label": "Check-ins inside the 24-hour window",
-             "due": count(lambda r: r.get("next_proactive_kind") == "nudge"
-                          and (r.get("next_proactive_at") or "")[:10] == today)},
-            {"key": "template", "label": "Out-of-window templates",
-             "due": count(lambda r: r.get("next_proactive_kind") == "template"
-                          and (r.get("next_proactive_at") or "")[:10] == today)},
-            {"key": "promise", "label": "Promised check-ins",
-             "due": count(lambda r: (r.get("commitment_at") or "")[:10] == today)},
+            {
+                "key": "nudge",
+                "label": "Check-ins inside the 24-hour window",
+                "due": count(
+                    lambda r: (
+                        r.get("next_proactive_kind") == "nudge"
+                        and (r.get("next_proactive_at") or "")[:10] == today
+                    )
+                ),
+            },
+            {
+                "key": "template",
+                "label": "Out-of-window templates",
+                "due": count(
+                    lambda r: (
+                        r.get("next_proactive_kind") == "template"
+                        and (r.get("next_proactive_at") or "")[:10] == today
+                    )
+                ),
+            },
+            {
+                "key": "promise",
+                "label": "Promised check-ins",
+                "due": count(lambda r: (r.get("commitment_at") or "")[:10] == today),
+            },
         ]
 
     def journey(self, roster: list[dict[str, Any]]) -> dict[str, int]:
@@ -178,7 +233,9 @@ class LiveService:
     def timeline(self, uid: str, limit: int = 40) -> list[dict[str, Any]]:
         """The last messages as who/when/kind; the text is dropped here, never returned."""
         self._known(uid)
-        keys = [k["Key"] for k in self.docs.keys(CONV_PREFIX + uid + "/messages/")][-limit:]
+        keys = [k["Key"] for k in self.docs.keys(CONV_PREFIX + uid + "/messages/")][
+            -limit:
+        ]
         docs = self.docs.read_many(keys)
         out = []
         for k in keys:
@@ -195,22 +252,26 @@ class LiveService:
             else:
                 who = "team"
             text = m.get("text") or ""
-            out.append({
-                "at": m.get("at", ""),
-                "direction": m.get("direction", ""),
-                "who": who,
-                "type": m.get("type", "text"),
-                "delivery": m.get("delivery_status") or "",
-                "words": len(text.split()) if isinstance(text, str) else 0,
-                "media": len(m.get("media") or []),
-            })
+            out.append(
+                {
+                    "at": m.get("at", ""),
+                    "direction": m.get("direction", ""),
+                    "who": who,
+                    "type": m.get("type", "text"),
+                    "delivery": m.get("delivery_status") or "",
+                    "words": len(text.split()) if isinstance(text, str) else 0,
+                    "media": len(m.get("media") or []),
+                }
+            )
         return out
 
     def _known(self, uid: str) -> None:
         if not uid or "/" in uid or uid not in set(self.uids()):
             raise LiveError(404, "No such conversation.")
 
-    def intervene(self, uid: str, what: str, reason: str, actor_id: str) -> dict[str, Any]:
+    def intervene(
+        self, uid: str, what: str, reason: str, actor_id: str
+    ) -> dict[str, Any]:
         """pause | resume | proactive_off | proactive_on | hand | hand_back | confirm_optout."""
         self._known(uid)
         key = CONV_PREFIX + uid + "/meta.json"
@@ -224,25 +285,43 @@ class LiveService:
             if what in ("pause", "hand"):
                 if status == "frozen":
                     raise LiveError(409, "Rudi is already silent for this person.")
-                meta.update({
-                    "status": "frozen",
-                    "frozen_kind": "paused_by_team" if what == "pause" else "handed_to_team",
-                    "frozen_source": "operator", "frozen_at": now,
-                    "frozen_evidence": ("cockpit %s: %s" % (actor_id, reason))[:300],
-                    "keep_warm": False, "commitment_at": "", "commitment_note": "",
-                    "next_proactive_at": "", "next_proactive_kind": "",
-                })
+                meta.update(
+                    {
+                        "status": "frozen",
+                        "frozen_kind": "paused_by_team"
+                        if what == "pause"
+                        else "handed_to_team",
+                        "frozen_source": "operator",
+                        "frozen_at": now,
+                        "frozen_evidence": (f"cockpit {actor_id}: {reason}")[:300],
+                        "keep_warm": False,
+                        "commitment_at": "",
+                        "commitment_note": "",
+                        "next_proactive_at": "",
+                        "next_proactive_kind": "",
+                    }
+                )
                 if what == "hand" and "handed-to-team" not in tags:
                     tags.append("handed-to-team")
             elif what in ("resume", "hand_back"):
                 if status != "frozen":
                     raise LiveError(409, "Rudi is not silenced for this person.")
                 if what == "hand_back" and kind != "handed_to_team":
-                    raise LiveError(409, "This conversation was not handed to the team.")
+                    raise LiveError(
+                        409, "This conversation was not handed to the team."
+                    )
                 if kind == "unsubscribe" and "opt-out-confirmed" in tags:
                     raise LiveError(409, "This person opted out; Rudi stays silent.")
-                meta.update({"status": "active", "keep_warm": True, "frozen_at": "",
-                             "frozen_kind": "", "frozen_evidence": "", "frozen_source": ""})
+                meta.update(
+                    {
+                        "status": "active",
+                        "keep_warm": True,
+                        "frozen_at": "",
+                        "frozen_kind": "",
+                        "frozen_evidence": "",
+                        "frozen_source": "",
+                    }
+                )
                 tags = [t for t in tags if t != "handed-to-team"]
             elif what in ("proactive_off", "proactive_on"):
                 if status == "frozen" and what == "proactive_on":
@@ -253,7 +332,9 @@ class LiveService:
                     meta["next_proactive_kind"] = ""
             elif what == "confirm_optout":
                 if not (status == "frozen" and kind == "unsubscribe"):
-                    raise LiveError(409, "Only an opt-out the gate caught can be confirmed.")
+                    raise LiveError(
+                        409, "Only an opt-out the gate caught can be confirmed."
+                    )
                 meta["consent_state"] = "revoked"
                 if "opt-out-confirmed" not in tags:
                     tags.append("opt-out-confirmed")
@@ -274,23 +355,25 @@ class LiveService:
                 continue
         else:
             raise LiveError(409, "The conversation kept changing; try again.")
-        print("live.intervene tenant=%s uid=%s what=%s" % (self.slug, uid, what))
+        print(f"live.intervene tenant={self.slug} uid={uid} what={what}")
         return self.slim(uid, box["meta"])
 
     # ------------------------------------------------------------------ tenant controls
     def controls(self) -> dict[str, Any]:
         return self.docs.read(self.cfg["controls_key"], {}) or {}
 
-    def set_control(self, what: str, paused: bool, reason: str, actor_id: str) -> dict[str, Any]:
+    def set_control(
+        self, what: str, paused: bool, reason: str, actor_id: str
+    ) -> dict[str, Any]:
         if what not in ("replies", "proactive", "calls"):
             raise LiveError(400, "Unknown control.")
         now = self.clock().isoformat()
 
         def change(doc: dict[str, Any]) -> dict[str, Any]:
             doc["schema"] = "rudi-tenant-controls@1"
-            doc["%s_paused" % what] = bool(paused)
-            doc["%s_paused_at" % what] = now if paused else ""
-            doc["%s_reason" % what] = reason[:300] if paused else ""
+            doc[f"{what}_paused"] = bool(paused)
+            doc[f"{what}_paused_at"] = now if paused else ""
+            doc[f"{what}_reason"] = reason[:300] if paused else ""
             doc["updated_at"] = now
             doc["updated_by"] = actor_id
             return dict(doc)
@@ -301,13 +384,23 @@ class LiveService:
     def route(self) -> list[dict[str, Any]]:
         doc = self.docs.read(ROUTE_KEY, {}) or {}
         out = []
-        for i, e in enumerate(doc.get("endpoints", []) if isinstance(doc, dict) else []):
+        for i, e in enumerate(
+            doc.get("endpoints", []) if isinstance(doc, dict) else []
+        ):
             if not isinstance(e, dict):
                 continue
             host = str(e.get("endpoint") or "").split("//")[-1].split("/")[0]
-            out.append({"position": i, "name": e.get("name", ""), "kind": e.get("kind", ""),
-                        "model": e.get("model", ""), "enabled": e.get("enabled", True) is not False,
-                        "host": host, "region": region_of(host)})
+            out.append(
+                {
+                    "position": i,
+                    "name": e.get("name", ""),
+                    "kind": e.get("kind", ""),
+                    "model": e.get("model", ""),
+                    "enabled": e.get("enabled", True) is not False,
+                    "host": host,
+                    "region": region_of(host),
+                }
+            )
         return out
 
     def set_route(self, name: str, op: str, actor_id: str) -> list[dict[str, Any]]:
@@ -318,26 +411,40 @@ class LiveService:
             eps = doc.get("endpoints")
             if not isinstance(eps, list):
                 raise LiveError(409, "The model route file has no endpoints.")
-            idx = next((i for i, e in enumerate(eps)
-                        if isinstance(e, dict) and e.get("name") == name), None)
+            idx = next(
+                (
+                    i
+                    for i, e in enumerate(eps)
+                    if isinstance(e, dict) and e.get("name") == name
+                ),
+                None,
+            )
             if idx is None:
                 raise LiveError(404, "No such endpoint.")
             if op in ("enable", "disable"):
                 eps[idx]["enabled"] = op == "enable"
                 if op == "disable" and not any(
-                        isinstance(e, dict) and e.get("enabled", True) is not False
-                        for e in eps):
+                    isinstance(e, dict) and e.get("enabled", True) is not False
+                    for e in eps
+                ):
                     raise LiveError(409, "At least one endpoint must stay on.")
             elif op in ("up", "down"):
                 j = idx - 1 if op == "up" else idx + 1
                 if not 0 <= j < len(eps):
-                    raise LiveError(409, "It is already at the %s." % ("top" if op == "up"
-                                                                       else "bottom"))
+                    raise LiveError(
+                        409,
+                        "It is already at the %s."
+                        % ("top" if op == "up" else "bottom"),
+                    )
                 eps[idx], eps[j] = eps[j], eps[idx]
             else:
                 raise LiveError(400, "Unknown change.")
-            doc["_last_change"] = {"by": actor_id, "at": self.clock().isoformat(),
-                                   "what": "%s %s" % (op, name), "via": "platform cockpit"}
+            doc["_last_change"] = {
+                "by": actor_id,
+                "at": self.clock().isoformat(),
+                "what": f"{op} {name}",
+                "via": "platform cockpit",
+            }
 
         self.docs.update(ROUTE_KEY, change, dict)
         return self.route()
@@ -346,7 +453,10 @@ class LiveService:
     def volume(self, days: int = 30) -> dict[str, Any]:
         """Messages and calls per day for the last `days` days, from S3 key names alone."""
         today = self.clock().date()
-        span = [(today - datetime.timedelta(days=n)).isoformat() for n in range(days - 1, -1, -1)]
+        span = [
+            (today - datetime.timedelta(days=n)).isoformat()
+            for n in range(days - 1, -1, -1)
+        ]
         msgs = dict.fromkeys(span, 0)
         for item in self.docs.keys(CONV_PREFIX):
             key = item["Key"]
@@ -354,21 +464,27 @@ class LiveService:
                 continue
             stamp = key.rsplit("/", 1)[-1].split("-", 1)[0]
             try:
-                day = datetime.datetime.fromtimestamp(int(stamp) / 1000,
-                                                      datetime.timezone.utc).date().isoformat()
+                day = (
+                    datetime.datetime.fromtimestamp(int(stamp) / 1000, datetime.UTC)
+                    .date()
+                    .isoformat()
+                )
             except (ValueError, OSError):
                 continue
             if day in msgs:
                 msgs[day] += 1
         calls = dict.fromkeys(span, 0)
         for p in self.docs.folders(CALLS_PREFIX):
-            name = p[len(CALLS_PREFIX):].rstrip("/")
+            name = p[len(CALLS_PREFIX) :].rstrip("/")
             if len(name) >= 8 and name[:8].isdigit():
-                day = "%s-%s-%s" % (name[:4], name[4:6], name[6:8])
+                day = f"{name[:4]}-{name[4:6]}-{name[6:8]}"
                 if day in calls:
                     calls[day] += 1
-        return {"days": span, "messages": [msgs[d] for d in span],
-                "calls": [calls[d] for d in span]}
+        return {
+            "days": span,
+            "messages": [msgs[d] for d in span],
+            "calls": [calls[d] for d in span],
+        }
 
     def alerts(self, days: int = 30) -> list[dict[str, Any]]:
         today = self.clock().date()
@@ -379,9 +495,19 @@ class LiveService:
                 key = item["Key"]
                 name = key.rsplit("/", 1)[-1][:-5]
                 uid, _, hhmmss = name.rpartition("-")
-                out.append({"key": key, "day": day, "uid": uid, "short": short(uid),
-                            "time": "%s:%s" % (hhmmss[:2], hhmmss[2:4]) if len(hhmmss) >= 4
-                            else "", "kind": "conversation_frozen", "tenant": self.slug})
+                out.append(
+                    {
+                        "key": key,
+                        "day": day,
+                        "uid": uid,
+                        "short": short(uid),
+                        "time": f"{hhmmss[:2]}:{hhmmss[2:4]}"
+                        if len(hhmmss) >= 4
+                        else "",
+                        "kind": "conversation_frozen",
+                        "tenant": self.slug,
+                    }
+                )
         docs = self.docs.read_many(a["key"] for a in out)
         for a in out:
             d = docs.get(a["key"]) or {}

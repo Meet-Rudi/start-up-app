@@ -17,12 +17,11 @@ from typing import Any
 
 from rudi_platform.ids import Cat, new_id
 from rudi_platform.naming import platform_s3_key
-
 from s3docs import Docs
 
 
 def _now() -> datetime.datetime:
-    return datetime.datetime.now(datetime.timezone.utc)
+    return datetime.datetime.now(datetime.UTC)
 
 
 def day_key(day: datetime.date) -> str:
@@ -34,14 +33,23 @@ class Audit:
         self.docs = docs
         self.clock = clock
 
-    def add(self, actor: dict[str, Any] | None, action: str, *, tenant_id: str = "",
-            target: str = "", reason: str = "", decision: dict[str, Any] | None = None) -> dict:
+    def add(
+        self,
+        actor: dict[str, Any] | None,
+        action: str,
+        *,
+        tenant_id: str = "",
+        target: str = "",
+        reason: str = "",
+        decision: dict[str, Any] | None = None,
+    ) -> dict:
         now = self.clock()
         event = {
             "id": new_id(Cat.AUDIT),
             "occurred_at": now.isoformat(timespec="seconds"),
             "actor_account_id": (actor or {}).get("id", ""),
-            "actor": (actor or {}).get("display_name") or (actor or {}).get("email", "system"),
+            "actor": (actor or {}).get("display_name")
+            or (actor or {}).get("email", "system"),
             "tenant_id": tenant_id,
             "action_key": action,
             "target": target,
@@ -53,8 +61,14 @@ class Audit:
             doc["events"].append(event)
 
         self.docs.update(day_key(now.date()), change, lambda: {"events": []})
-        print("audit action=%s tenant=%s target=%s actor=%s"
-              % (action, tenant_id or "-", target or "-", event["actor_account_id"] or "-"))
+        print(
+            "audit action={} tenant={} target={} actor={}".format(
+                action,
+                tenant_id or "-",
+                target or "-",
+                event["actor_account_id"] or "-",
+            )
+        )
         return event
 
     def recent(self, days: int = 30, tenant_id: str = "") -> list[dict[str, Any]]:

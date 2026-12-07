@@ -24,9 +24,14 @@ sys.path[:0] = [os.path.join(ROOT, "packages"), os.path.join(HERE, "..", "src"),
 _DATA = tempfile.mkdtemp(prefix="cockpit-data-")
 os.makedirs(os.path.join(_DATA, "skills"))
 for _p in glob.glob(os.path.join(ROOT, "packages", "rudi_skills", "*", "skill.json")):
-    shutil.copy(_p, os.path.join(_DATA, "skills", os.path.basename(os.path.dirname(_p)) + ".json"))
-shutil.copy(os.path.join(ROOT, "services", "prospect-intake", "src", "questionnaire.json"),
-            os.path.join(_DATA, "questionnaire.json"))
+    shutil.copy(
+        _p,
+        os.path.join(_DATA, "skills", os.path.basename(os.path.dirname(_p)) + ".json"),
+    )
+shutil.copy(
+    os.path.join(ROOT, "services", "prospect-intake", "src", "questionnaire.json"),
+    os.path.join(_DATA, "questionnaire.json"),
+)
 with open(os.path.join(_DATA, "user_todo.json"), "w") as _fh:
     json.dump([{"n": "1", "title": "Raise the quota", "blocks": "load"}], _fh)
 os.environ["COCKPIT_DATA"] = _DATA
@@ -36,16 +41,25 @@ if "boto3" not in sys.modules:
     _stub.client = lambda *a, **k: None
     sys.modules["boto3"] = _stub
 
-import auth  # noqa: E402
-import handler  # noqa: E402
-from app import BadRequest, Cockpit, Forbidden  # noqa: E402
-from fakes import (BUCKET, PERSON_TEXT, PHONE, PROSPECT_EMAIL, PROSPECT_NAME, FakeMailer,  # noqa: E402
-                   FakeS3, seed_live, seed_prospect)
-from live import LIVE_SERVICES  # noqa: E402
-from registry import RegistryError  # noqa: E402
-from s3docs import Docs  # noqa: E402
+import auth
+import handler
+from app import BadRequest, Cockpit, Forbidden
+from fakes import (
+    BUCKET,
+    PERSON_TEXT,
+    PHONE,
+    PROSPECT_EMAIL,
+    PROSPECT_NAME,
+    FakeMailer,
+    FakeS3,
+    seed_live,
+    seed_prospect,
+)
+from live import LIVE_SERVICES
+from registry import RegistryError
+from s3docs import Docs
 
-NOW = datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.timezone.utc)
+NOW = datetime.datetime(2026, 12, 3, 10, 0, tzinfo=datetime.UTC)
 
 
 class Clock:
@@ -63,7 +77,9 @@ def denied_client(name: str, region: str = "") -> object:
         def __getattr__(self, attr: str):
             def call(*a, **k):
                 from fakes import ClientError
+
                 raise ClientError("AccessDeniedException")
+
             return call
 
     return Denied()
@@ -73,29 +89,35 @@ class World:
     """A cockpit over a fake bucket with synthetic live data, a request and two accounts."""
 
     def __init__(self) -> None:
-        auth.PBKDF2_ROUNDS = 1000   # fast in tests; production keeps 600,000
+        auth.PBKDF2_ROUNDS = 1000  # fast in tests; production keeps 600,000
         self.s3 = FakeS3()
         self.clock = Clock()
         self.docs = Docs(self.s3, BUCKET)
         self.mailer = FakeMailer()
-        self.accounts = auth.Accounts(self.docs, self.mailer, ["boss@meetrudi.example"],
-                                      clock=self.clock)
-        self.app = Cockpit(self.docs, self.accounts, denied_client, clock=self.clock,
-                           release="test")
+        self.accounts = auth.Accounts(
+            self.docs, self.mailer, ["boss@meetrudi.example"], clock=self.clock
+        )
+        self.app = Cockpit(
+            self.docs, self.accounts, denied_client, clock=self.clock, release="test"
+        )
         self.uids = seed_live(self.s3, NOW)
         self.prospect = seed_prospect(self.s3, NOW)
         self.boss = self.sign_up("boss@meetrudi.example")
-        inv = self.accounts.invite(self.boss["id"], "second@meetrudi.example", "Second",
-                                   "super-admin")
+        inv = self.accounts.invite(
+            self.boss["id"], "second@meetrudi.example", "Second", "super-admin"
+        )
         self.second = self.sign_up("second@meetrudi.example")
-        self.accounts.invite(self.boss["id"], "help@meetrudi.example", "Help", "support")
+        self.accounts.invite(
+            self.boss["id"], "help@meetrudi.example", "Help", "support"
+        )
         self.support = self.sign_up("help@meetrudi.example")
         del inv
 
     def sign_up(self, email: str) -> dict:
         chal = self.accounts.start_set_password(email)
-        token, acc = self.accounts.set_password(chal, self.mailer.last_code(),
-                                                "a long enough password")
+        token, _acc = self.accounts.set_password(
+            chal, self.mailer.last_code(), "a long enough password"
+        )
         return self.accounts.session(token)
 
     def me(self, acc: dict) -> dict:
@@ -178,38 +200,70 @@ class StageTests(unittest.TestCase):
 
     def test_forward_with_unmet_criteria_waits_for_a_second_person(self):
         sr = self.w.app.registry.tenant("smart-running")
-        out = self.w.app.act(self.w.me(self.w.boss), {"action": "stage.move", "tenant_id": sr["id"],
-                                                      "to": 3, "reason": "Partner is ready"})
+        out = self.w.app.act(
+            self.w.me(self.w.boss),
+            {
+                "action": "stage.move",
+                "tenant_id": sr["id"],
+                "to": 3,
+                "reason": "Partner is ready",
+            },
+        )
         self.assertEqual(out["move"]["status"], "waiting")
         self.assertEqual(self.w.app.registry.tenant(sr["id"])["stage"], 2)
-        with self.assertRaises(BadRequest):   # the requester cannot approve their own move
-            self.w.app.act(self.w.me(self.w.boss), {"action": "stage.decide",
-                                                    "move_id": out["move"]["id"], "approve": True})
-        self.w.app.act(self.w.me(self.w.second), {"action": "stage.decide",
-                                                  "move_id": out["move"]["id"], "approve": True})
+        with self.assertRaises(
+            BadRequest
+        ):  # the requester cannot approve their own move
+            self.w.app.act(
+                self.w.me(self.w.boss),
+                {
+                    "action": "stage.decide",
+                    "move_id": out["move"]["id"],
+                    "approve": True,
+                },
+            )
+        self.w.app.act(
+            self.w.me(self.w.second),
+            {"action": "stage.decide", "move_id": out["move"]["id"], "approve": True},
+        )
         self.assertEqual(self.w.app.registry.tenant(sr["id"])["stage"], 3)
 
     def test_unmet_forward_needs_a_reason(self):
         sr = self.w.app.registry.tenant("smart-running")
         with self.assertRaises(BadRequest):
-            self.w.app.act(self.w.me(self.w.boss), {"action": "stage.move",
-                                                    "tenant_id": sr["id"], "to": 3})
+            self.w.app.act(
+                self.w.me(self.w.boss),
+                {"action": "stage.move", "tenant_id": sr["id"], "to": 3},
+            )
 
     def test_all_met_forward_is_one_click(self):
         sr = self.w.app.registry.tenant("smart-running")
         me = self.w.me(self.w.boss)
         for key in ("answers_in", "brief_approved", "scope_vetted", "skills_matched"):
-            self.w.app.act(me, {"action": "tenant.check", "tenant_id": sr["id"], "key": key,
-                                "met": True})
-        self.w.app.act(me, {"action": "tenant.dpa", "tenant_id": sr["id"], "status": "signed"})
-        out = self.w.app.act(me, {"action": "stage.move", "tenant_id": sr["id"], "to": 3})
+            self.w.app.act(
+                me,
+                {
+                    "action": "tenant.check",
+                    "tenant_id": sr["id"],
+                    "key": key,
+                    "met": True,
+                },
+            )
+        self.w.app.act(
+            me, {"action": "tenant.dpa", "tenant_id": sr["id"], "status": "signed"}
+        )
+        out = self.w.app.act(
+            me, {"action": "stage.move", "tenant_id": sr["id"], "to": 3}
+        )
         self.assertEqual(out["move"]["status"], "applied")
 
     def test_backward_needs_a_reason(self):
         sr = self.w.app.registry.tenant("smart-running")
         with self.assertRaises(BadRequest):
-            self.w.app.act(self.w.me(self.w.boss), {"action": "stage.move", "tenant_id": sr["id"],
-                                                    "to": 1, "reason": ""})
+            self.w.app.act(
+                self.w.me(self.w.boss),
+                {"action": "stage.move", "tenant_id": sr["id"], "to": 1, "reason": ""},
+            )
 
     def test_disallowed_target(self):
         with self.assertRaises(RegistryError):
@@ -218,32 +272,66 @@ class StageTests(unittest.TestCase):
     def test_pausing_cm_pauses_its_live_service_and_resuming_releases_it(self):
         cm = self.w.cm()
         me = self.w.me(self.w.boss)
-        self.w.app.act(me, {"action": "stage.move", "tenant_id": cm["id"], "to": 6,
-                            "reason": "Incident drill"})
+        self.w.app.act(
+            me,
+            {
+                "action": "stage.move",
+                "tenant_id": cm["id"],
+                "to": 6,
+                "reason": "Incident drill",
+            },
+        )
         ctl = self.w.docs.read(LIVE_SERVICES["cm"]["controls_key"])
         self.assertTrue(ctl["replies_paused"] and ctl["proactive_paused"])
-        self.w.app.act(me, {"action": "stage.move", "tenant_id": cm["id"], "to": 5,
-                            "reason": "Drill over"})
+        self.w.app.act(
+            me,
+            {
+                "action": "stage.move",
+                "tenant_id": cm["id"],
+                "to": 5,
+                "reason": "Drill over",
+            },
+        )
         ctl = self.w.docs.read(LIVE_SERVICES["cm"]["controls_key"])
         self.assertFalse(ctl["replies_paused"] or ctl["proactive_paused"])
 
     def test_offboarding_always_needs_four_eyes(self):
         cm = self.w.cm()
-        out = self.w.app.act(self.w.me(self.w.boss), {"action": "stage.move", "tenant_id": cm["id"],
-                                                      "to": 7, "reason": "Contract ends"})
+        out = self.w.app.act(
+            self.w.me(self.w.boss),
+            {
+                "action": "stage.move",
+                "tenant_id": cm["id"],
+                "to": 7,
+                "reason": "Contract ends",
+            },
+        )
         self.assertEqual(out["move"]["status"], "waiting")
 
     def test_create_tenant_from_request(self):
         me = self.w.me(self.w.boss)
-        out = self.w.app.act(me, {"action": "request.create_tenant", "id": self.w.prospect,
-                                  "slug": "synthetic-clinic", "name": "Synthetic Clinic"})
+        out = self.w.app.act(
+            me,
+            {
+                "action": "request.create_tenant",
+                "id": self.w.prospect,
+                "slug": "synthetic-clinic",
+                "name": "Synthetic Clinic",
+            },
+        )
         t = self.w.app.registry.tenant("synthetic-clinic")
         self.assertEqual(t["stage"], 2)
         self.assertEqual(t["request_id"], self.w.prospect)
         self.assertTrue(out["tenant"]["id"].startswith("ten_"))
-        with self.assertRaises(BadRequest):   # a slug is taken for ever
-            self.w.app.act(me, {"action": "request.create_tenant", "id": self.w.prospect,
-                                "slug": "synthetic-clinic"})
+        with self.assertRaises(BadRequest):  # a slug is taken for ever
+            self.w.app.act(
+                me,
+                {
+                    "action": "request.create_tenant",
+                    "id": self.w.prospect,
+                    "slug": "synthetic-clinic",
+                },
+            )
 
 
 class WarRoomTests(unittest.TestCase):
@@ -261,73 +349,229 @@ class WarRoomTests(unittest.TestCase):
         self.assertEqual(page["figures"]["frozen"], 1)
 
     def test_conversation_timeline_drops_text(self):
-        page = self.w.app.page(self.me, "conversation", {"t": "cm", "uid": self.w.uids[0]})
-        self.assertEqual([m["who"] for m in page["timeline"]], ["person", "rudi", "person"])
+        page = self.w.app.page(
+            self.me, "conversation", {"t": "cm", "uid": self.w.uids[0]}
+        )
+        self.assertEqual(
+            [m["who"] for m in page["timeline"]], ["person", "rudi", "person"]
+        )
         self.assertNotIn(PERSON_TEXT, json.dumps(page))
         self.assertTrue(all(m["words"] > 0 for m in page["timeline"]))
 
     def test_pause_and_resume_one_person_keeps_their_other_fields(self):
         uid = self.w.uids[0]
-        with self.assertRaises(BadRequest):   # a reason is required
-            self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm",
-                                     "uid": uid, "what": "pause"})
-        self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm", "uid": uid,
-                                 "what": "pause", "reason": "Checking a complaint"})
-        meta = self.w.s3.get_json(BUCKET, "conversations/%s/meta.json" % uid)
-        self.assertEqual((meta["status"], meta["frozen_kind"], meta["frozen_source"]),
-                         ("frozen", "paused_by_team", "operator"))
-        self.assertEqual(meta["phone"], PHONE)   # untouched, never returned
-        self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm", "uid": uid,
-                                 "what": "resume", "reason": "Done"})
-        meta = self.w.s3.get_json(BUCKET, "conversations/%s/meta.json" % uid)
+        with self.assertRaises(BadRequest):  # a reason is required
+            self.w.app.act(
+                self.me,
+                {
+                    "action": "conversation.intervene",
+                    "tenant": "cm",
+                    "uid": uid,
+                    "what": "pause",
+                },
+            )
+        self.w.app.act(
+            self.me,
+            {
+                "action": "conversation.intervene",
+                "tenant": "cm",
+                "uid": uid,
+                "what": "pause",
+                "reason": "Checking a complaint",
+            },
+        )
+        meta = self.w.s3.get_json(BUCKET, f"conversations/{uid}/meta.json")
+        self.assertEqual(
+            (meta["status"], meta["frozen_kind"], meta["frozen_source"]),
+            ("frozen", "paused_by_team", "operator"),
+        )
+        self.assertEqual(meta["phone"], PHONE)  # untouched, never returned
+        self.w.app.act(
+            self.me,
+            {
+                "action": "conversation.intervene",
+                "tenant": "cm",
+                "uid": uid,
+                "what": "resume",
+                "reason": "Done",
+            },
+        )
+        meta = self.w.s3.get_json(BUCKET, f"conversations/{uid}/meta.json")
         self.assertEqual(meta["status"], "active")
 
     def test_confirmed_opt_out_cannot_be_resumed(self):
         uid = self.w.uids[1]
-        self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm", "uid": uid,
-                                 "what": "confirm_optout", "reason": "They said stop"})
+        self.w.app.act(
+            self.me,
+            {
+                "action": "conversation.intervene",
+                "tenant": "cm",
+                "uid": uid,
+                "what": "confirm_optout",
+                "reason": "They said stop",
+            },
+        )
         with self.assertRaises(BadRequest):
-            self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm",
-                                     "uid": uid, "what": "resume", "reason": "oops"})
+            self.w.app.act(
+                self.me,
+                {
+                    "action": "conversation.intervene",
+                    "tenant": "cm",
+                    "uid": uid,
+                    "what": "resume",
+                    "reason": "oops",
+                },
+            )
 
     def test_unknown_conversation(self):
         with self.assertRaises(BadRequest):
-            self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm",
-                                     "uid": "../../config/ai_endpoints.json", "what": "pause",
-                                     "reason": "probe"})
+            self.w.app.act(
+                self.me,
+                {
+                    "action": "conversation.intervene",
+                    "tenant": "cm",
+                    "uid": "../../config/ai_endpoints.json",
+                    "what": "pause",
+                    "reason": "probe",
+                },
+            )
 
     def test_tenant_controls(self):
-        self.w.app.act(self.me, {"action": "control.set", "tenant": "cm", "what": "replies",
-                                 "paused": True, "reason": "Model outage"})
+        self.w.app.act(
+            self.me,
+            {
+                "action": "control.set",
+                "tenant": "cm",
+                "what": "replies",
+                "paused": True,
+                "reason": "Model outage",
+            },
+        )
         ctl = self.w.docs.read(LIVE_SERVICES["cm"]["controls_key"])
         self.assertTrue(ctl["replies_paused"])
         self.assertTrue(ctl["replies_paused_at"])
-        self.assertEqual(LIVE_SERVICES["cm"]["controls_key"], "tenants/cm/runtime/controls.json")
+        self.assertEqual(
+            LIVE_SERVICES["cm"]["controls_key"], "tenants/cm/runtime/controls.json"
+        )
+
+    def test_break_glass_and_take_over_are_locked_for_everyone_and_audited(self):
+        uid = self.w.uids[0]
+        for who in (self.me, self.w.me(self.w.support)):  # super-admin included
+            for feature in (
+                "breakglass.conversation",
+                "breakglass.tenant",
+                "conversation.takeover",
+            ):
+                out = self.w.app.act(
+                    who,
+                    {
+                        "action": "feature.try",
+                        "tenant": "cm",
+                        "uid": uid,
+                        "feature": feature,
+                    },
+                )
+                self.assertEqual((out["ok"], out["locked"]), (False, True))
+                self.assertIn("A super-admin needs to enable it", out["message"])
+                self.assertNotIn(PERSON_TEXT, json.dumps(out))
+        tries = [
+            e for e in self.w.app.audit.recent() if e["action_key"] == "feature.locked"
+        ]
+        self.assertEqual(len(tries), 6)
+        self.assertEqual({e["target"] for e in tries}, {uid})
+        with self.assertRaises(BadRequest):
+            self.w.app.act(
+                self.me,
+                {
+                    "action": "feature.try",
+                    "tenant": "cm",
+                    "feature": "breakglass.everything",
+                },
+            )
+        out = self.w.app.act(
+            self.me,
+            {
+                "action": "feature.try",
+                "tenant": "cm",
+                "uid": "../../x",
+                "feature": "breakglass.tenant",
+            },
+        )
+        self.assertTrue(out["locked"])
+        targets = [
+            e["target"]
+            for e in self.w.app.audit.recent()
+            if e["action_key"] == "feature.locked"
+        ]
+        self.assertEqual(len(targets), 7)
+        self.assertTrue(
+            any(x.startswith("ten_") for x in targets)
+        )  # a bad uid is not stored
 
     def test_model_route_keeps_the_file_and_one_model_on(self):
-        self.w.app.act(self.me, {"action": "route.set", "tenant": "cm", "name": "ovh-b",
-                                 "op": "up", "reason": "Groq slow"})
+        self.w.app.act(
+            self.me,
+            {
+                "action": "route.set",
+                "tenant": "cm",
+                "name": "ovh-b",
+                "op": "up",
+                "reason": "Groq slow",
+            },
+        )
         doc = self.w.s3.get_json(BUCKET, "config/ai_endpoints.json")
         self.assertEqual([e["name"] for e in doc["endpoints"]], ["ovh-b", "groq-a"])
         self.assertEqual(doc["_comment"], ["keep me"])
         self.assertEqual(doc["endpoints"][0]["secret"], "s2")
-        self.w.app.act(self.me, {"action": "route.set", "tenant": "cm", "name": "ovh-b",
-                                 "op": "disable", "reason": "test"})
+        self.w.app.act(
+            self.me,
+            {
+                "action": "route.set",
+                "tenant": "cm",
+                "name": "ovh-b",
+                "op": "disable",
+                "reason": "test",
+            },
+        )
         with self.assertRaises(BadRequest):
-            self.w.app.act(self.me, {"action": "route.set", "tenant": "cm", "name": "groq-a",
-                                     "op": "disable", "reason": "test"})
+            self.w.app.act(
+                self.me,
+                {
+                    "action": "route.set",
+                    "tenant": "cm",
+                    "name": "groq-a",
+                    "op": "disable",
+                    "reason": "test",
+                },
+            )
 
     def test_support_may_intervene_but_not_change_the_route(self):
         sup = self.w.me(self.w.support)
-        self.w.app.act(sup, {"action": "conversation.intervene", "tenant": "cm",
-                             "uid": self.w.uids[0], "what": "proactive_off", "reason": "asked"})
+        self.w.app.act(
+            sup,
+            {
+                "action": "conversation.intervene",
+                "tenant": "cm",
+                "uid": self.w.uids[0],
+                "what": "proactive_off",
+                "reason": "asked",
+            },
+        )
         with self.assertRaises(Forbidden):
-            self.w.app.act(sup, {"action": "route.set", "tenant": "cm", "name": "ovh-b",
-                                 "op": "up", "reason": "x"})
+            self.w.app.act(
+                sup,
+                {
+                    "action": "route.set",
+                    "tenant": "cm",
+                    "name": "ovh-b",
+                    "op": "up",
+                    "reason": "x",
+                },
+            )
 
     def test_a_write_from_the_live_service_in_between_is_not_lost(self):
         uid = self.w.uids[0]
-        key = "conversations/%s/meta.json" % uid
+        key = f"conversations/{uid}/meta.json"
         real_get = self.w.s3.get_object
         raced = {"done": False}
 
@@ -336,13 +580,21 @@ class WarRoomTests(unittest.TestCase):
             if kw["Key"] == key and not raced["done"]:
                 raced["done"] = True
                 meta = self.w.s3.get_json(BUCKET, key)
-                meta["msg_total"] = 99            # the processor records a new message
+                meta["msg_total"] = 99  # the processor records a new message
                 self.w.s3.put_json(BUCKET, key, meta)
             return out
 
         self.w.s3.get_object = get_then_race
-        self.w.app.act(self.me, {"action": "conversation.intervene", "tenant": "cm", "uid": uid,
-                                 "what": "proactive_off", "reason": "asked"})
+        self.w.app.act(
+            self.me,
+            {
+                "action": "conversation.intervene",
+                "tenant": "cm",
+                "uid": uid,
+                "what": "proactive_off",
+                "reason": "asked",
+            },
+        )
         meta = self.w.s3.get_json(BUCKET, key)
         self.assertEqual(meta["msg_total"], 99)
         self.assertFalse(meta["keep_warm"])
@@ -355,12 +607,24 @@ class PagesTests(unittest.TestCase):
 
     def test_every_page_builds_for_a_super_admin(self):
         cm = self.w.cm()
-        for name, q in [("overview", {}), ("tenants", {}), ("tenant", {"slug": "cm"}),
-                        ("tenant", {"slug": "sapiens"}), ("requests", {}),
-                        ("request", {"id": self.w.prospect}), ("factory", {}),
-                        ("warroom", {"t": "cm"}), ("warroom", {"t": "sapiens"}),
-                        ("operations", {}), ("channels", {}), ("billing", {}), ("costs", {}),
-                        ("compliance", {}), ("access", {}), ("platform", {})]:
+        for name, q in [
+            ("overview", {}),
+            ("tenants", {}),
+            ("tenant", {"slug": "cm"}),
+            ("tenant", {"slug": "sapiens"}),
+            ("requests", {}),
+            ("request", {"id": self.w.prospect}),
+            ("factory", {}),
+            ("warroom", {"t": "cm"}),
+            ("warroom", {"t": "sapiens"}),
+            ("operations", {}),
+            ("channels", {}),
+            ("billing", {}),
+            ("costs", {}),
+            ("compliance", {}),
+            ("access", {}),
+            ("platform", {}),
+        ]:
             with self.subTest(page=name, q=q):
                 out = self.w.app.page(self.me, name, q)
                 blob = json.dumps(out, default=str)
@@ -382,15 +646,23 @@ class PagesTests(unittest.TestCase):
         self.assertNotIn("contract", [q["key"] for q in ov["queue"]])
 
     def test_contact_details_only_on_reveal_and_audited(self):
-        out = self.w.app.act(self.me, {"action": "request.reveal", "id": self.w.prospect,
-                                       "reason": "Calling them"})
+        out = self.w.app.act(
+            self.me,
+            {
+                "action": "request.reveal",
+                "id": self.w.prospect,
+                "reason": "Calling them",
+            },
+        )
         self.assertEqual(out["contact"]["contact_email"], PROSPECT_EMAIL)
         events = self.w.app.audit.recent(1)
         self.assertEqual(events[0]["action_key"], "request.contact_viewed")
         self.assertNotIn(PROSPECT_EMAIL, json.dumps(events))
         with self.assertRaises(Forbidden):
-            self.w.app.act(self.w.me(self.w.second) | {"role": "skill-tester"},
-                           {"action": "request.reveal", "id": self.w.prospect})
+            self.w.app.act(
+                self.w.me(self.w.second) | {"role": "skill-tester"},
+                {"action": "request.reveal", "id": self.w.prospect},
+            )
 
     def test_skills_match_maps_form_values_to_slugs(self):
         d = self.w.app.page(self.me, "request", {"id": self.w.prospect})
@@ -402,13 +674,33 @@ class PagesTests(unittest.TestCase):
     def test_money_from_contracts_and_costs(self):
         cm = self.w.cm()
         plans = self.w.app.money.current_plans()
-        self.w.app.act(self.me, {"action": "contract.save", "tenant_id": cm["id"], "fields": {
-            "plan_id": plans["starter"]["id"], "status": "active", "start": "2026-11-01",
-            "discount_pct": 10}})
-        self.w.app.act(self.me, {"action": "cost.add", "fields": {
-            "month": "2026-12", "category": "models", "amount_eur": "12.50", "tenant_id": ""}})
+        self.w.app.act(
+            self.me,
+            {
+                "action": "contract.save",
+                "tenant_id": cm["id"],
+                "fields": {
+                    "plan_id": plans["starter"]["id"],
+                    "status": "active",
+                    "start": "2026-11-01",
+                    "discount_pct": 10,
+                },
+            },
+        )
+        self.w.app.act(
+            self.me,
+            {
+                "action": "cost.add",
+                "fields": {
+                    "month": "2026-12",
+                    "category": "models",
+                    "amount_eur": "12.50",
+                    "tenant_id": "",
+                },
+            },
+        )
         ov = self.w.app.page(self.me, "overview", {})
-        self.assertAlmostEqual(ov["kpis"]["mrr"], 351.0)          # 390 less 10%
+        self.assertAlmostEqual(ov["kpis"]["mrr"], 351.0)  # 390 less 10%
         self.assertEqual(ov["kpis"]["costs_month"], 12.5)
         bill = self.w.app.page(self.me, "billing", {})
         self.assertEqual(bill["invoices"][0]["status"], "preview")
@@ -416,10 +708,20 @@ class PagesTests(unittest.TestCase):
         self.assertEqual(bill["months"][-1]["total"], 351.0)
 
     def test_new_price_version_keeps_the_old_one(self):
-        self.w.app.act(self.me, {"action": "plan.version", "plan_key": "starter",
-                                 "base_eur": 420, "included_people": 50,
-                                 "extra_person_eur": 4.9, "valid_from": "2027-01-01"})
-        starters = [p for p in self.w.app.money.plans()["plans"] if p["plan_key"] == "starter"]
+        self.w.app.act(
+            self.me,
+            {
+                "action": "plan.version",
+                "plan_key": "starter",
+                "base_eur": 420,
+                "included_people": 50,
+                "extra_person_eur": 4.9,
+                "valid_from": "2027-01-01",
+            },
+        )
+        starters = [
+            p for p in self.w.app.money.plans()["plans"] if p["plan_key"] == "starter"
+        ]
         self.assertEqual(sorted(p["version"] for p in starters), [1, 2])
 
 
@@ -437,11 +739,20 @@ class HandlerTests(unittest.TestCase):
         handler.build = self._build
 
     def ev(self, method, path, body=None, headers=None, cookies=None, query=""):
-        h = {"host": "cockpit.example", "x-cockpit": "1", "content-type": "application/json"}
+        h = {
+            "host": "cockpit.example",
+            "x-cockpit": "1",
+            "content-type": "application/json",
+        }
         h.update(headers or {})
-        return {"rawPath": path, "rawQueryString": query, "headers": h, "cookies": cookies or [],
-                "requestContext": {"http": {"method": method}},
-                "body": json.dumps(body) if body is not None else ""}
+        return {
+            "rawPath": path,
+            "rawQueryString": query,
+            "headers": h,
+            "cookies": cookies or [],
+            "requestContext": {"http": {"method": method}},
+            "body": json.dumps(body) if body is not None else "",
+        }
 
     def test_page_and_static_and_traversal(self):
         r = handler.handler(self.ev("GET", "/"), None)
@@ -455,27 +766,57 @@ class HandlerTests(unittest.TestCase):
         self.assertEqual(r["statusCode"], 401)
 
     def test_post_from_another_site_is_refused(self):
-        r = handler.handler(self.ev("POST", "/api/auth/start", {"email": "x"},
-                                    headers={"origin": "https://evil.example"}), None)
+        r = handler.handler(
+            self.ev(
+                "POST",
+                "/api/auth/start",
+                {"email": "x"},
+                headers={"origin": "https://evil.example"},
+            ),
+            None,
+        )
         self.assertEqual(r["statusCode"], 403)
-        r = handler.handler(self.ev("POST", "/api/auth/start", {"email": "x"},
-                                    headers={"x-cockpit": ""}), None)
+        r = handler.handler(
+            self.ev(
+                "POST", "/api/auth/start", {"email": "x"}, headers={"x-cockpit": ""}
+            ),
+            None,
+        )
         self.assertEqual(r["statusCode"], 403)
 
     def test_sign_in_sets_a_host_cookie_and_opens_pages(self):
-        r = handler.handler(self.ev("POST", "/api/auth/start", {
-            "email": "boss@meetrudi.example", "password": "a long enough password"}), None)
+        r = handler.handler(
+            self.ev(
+                "POST",
+                "/api/auth/start",
+                {
+                    "email": "boss@meetrudi.example",
+                    "password": "a long enough password",
+                },
+            ),
+            None,
+        )
         chal = json.loads(r["body"])["challenge"]
-        r = handler.handler(self.ev("POST", "/api/auth/verify", {
-            "challenge": chal, "code": self.w.mailer.last_code()}), None)
+        r = handler.handler(
+            self.ev(
+                "POST",
+                "/api/auth/verify",
+                {"challenge": chal, "code": self.w.mailer.last_code()},
+            ),
+            None,
+        )
         cookie = r["cookies"][0]
         self.assertTrue(cookie.startswith("__Host-rudi_cockpit="))
         for flag in ("HttpOnly", "Secure", "SameSite=Strict", "Path=/"):
             self.assertIn(flag, cookie)
         jar = [cookie.split(";")[0]]
-        r = handler.handler(self.ev("GET", "/api/page/warroom", cookies=jar, query="t=cm"), None)
+        r = handler.handler(
+            self.ev("GET", "/api/page/warroom", cookies=jar, query="t=cm"), None
+        )
         self.assertEqual(r["statusCode"], 200)
-        r = handler.handler(self.ev("GET", "/api/export", cookies=jar, query="kind=audit"), None)
+        r = handler.handler(
+            self.ev("GET", "/api/export", cookies=jar, query="kind=audit"), None
+        )
         self.assertEqual(r["headers"]["Content-Type"], "text/csv; charset=utf-8")
         self.assertIn("auth.sign_in", r["body"])
 
