@@ -134,6 +134,23 @@ COMPONENTS = {
             "NotifyCc": {"from_config": "prospect_notify_cc"},
         },
     },
+    # The platform cockpit (docs/platform/cockpit.md): one Lambda serves its page and API from a
+    # Function URL. build_layer.py assembles the platform core, the skill manifests, data files
+    # (USER-TODO, migrations, these components) and the page with the brand, and checks it loads.
+    "cockpit": {
+        "stack": "meetrudi-internal-prod-cockpit",
+        "template": "services/cockpit/template.yaml",
+        "build": True,
+        "prebuild": "services/cockpit/build_layer.py",
+        "params": {
+            "Release": {"from_git": True},
+            # The SES sender of sign-in codes and invitations; nobody can sign in while unset.
+            "MailFrom": {"from_config": "cockpit_mail_from"},
+            "MailFromName": {"from_config": "cockpit_mail_from_name"},
+            # The first super-admins, comma-separated.
+            "Admins": {"from_config": "cockpit_admins"},
+        },
+    },
     "tts": {
         "stack": "meetrudi-tts",
         "template": "services/tts/template.yaml",
@@ -408,6 +425,12 @@ def main():
         print("     the two statements in infra/iam/meetrudi-lambda-runner.tester-console-add.json")
         print("     a verified SES sender in eu-central-1 (no verification mails without it)")
         print(">> Settings come from deploy.local.json; copy deploy.local.example.json to start.")
+    elif name == "cockpit":
+        print("Cockpit     :", _stack_output("meetrudi-internal-prod-cockpit", "CockpitUrl"))
+        print(">> First sign-in: open it, choose 'First time here?' with an address listed in")
+        print("   cockpit_admins (deploy.local.json); a code is e-mailed, then set your password.")
+        print(">> AWS figures (CloudWatch, Cost Explorer, stacks, arena) need USER-TODO #7:")
+        print("   infra/iam/meetrudi-lambda-runner.cockpit-add.json. Their cards say so until then.")
     elif name == "tts":
         print("Function URL:", _stack_output("meetrudi-tts", "FunctionUrl"))
         print("Layer       :", _stack_output("meetrudi-tts", "LayerArn"))

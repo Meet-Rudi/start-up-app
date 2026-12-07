@@ -46,6 +46,7 @@ services/call/layer/
 services/whatsapp/layer/
 services/db-migrate/layer/
 services/prospect-intake/layer/
+services/cockpit/layer/
 # Migrations prepared for the PlanetScale console (db/console_sql.py): ids minted per file
 db/console/
 # Local handover notes for moving the work to another Claude Code account; never pushed

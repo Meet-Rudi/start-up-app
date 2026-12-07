@@ -1,0 +1,90 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  MEET_RUDI platform cockpit (docs/platform/cockpit.md): the platform team's console for every
+  Rudi clone. One Lambda serves the page, its files and its API from the same Function URL in
+  eu-central-1, so the page makes no cross-site and no third-party request. Each page view or
+  action is one short run; nothing runs between requests. State lives as JSON under
+  platform/cockpit/ in the EU data bucket. Uses the console-made meetrudi-lambda-runner role; no
+  IAM resources here (the platform boundary does not exist yet, infra/iam/README.md §0).
+
+Parameters:
+  Release:
+    Type: String
+    Default: ""
+    Description: Git commit of this deploy, shown on the Platform page.
+  # Set from deploy.local.json: addresses do not belong in git. The sender must be the SES
+  # identity meetrudi-lambda-runner may send as (its ses:FromAddress condition). Without it no
+  # code is mailed and nobody can sign in.
+  MailFrom:
+    Type: String
+    Default: ""
+  MailFromName:
+    Type: String
+    Default: "Rudi platform cockpit"
+  Admins:
+    Type: String
+    Default: ""
+    Description: >
+      Comma-separated addresses of the first super-admins. They set their password with
+      "First time here?"; everyone else is invited from the cockpit.
+
+Resources:
+
+  # packages/rudi_platform, the skill manifests, data files and the page with the brand,
+  # assembled and import-checked by build_layer.py (mounted at /opt).
+  DepsLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: meetrudi-internal-prod-cockpit-deps
+      Description: Platform core, skill manifests, data files and the cockpit page.
+      ContentUri: layer/
+      CompatibleRuntimes:
+        - python3.12
+      RetentionPolicy: Delete
+
+  CockpitLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/meetrudi-internal-prod-cockpit
+      RetentionInDays: 30
+
+  CockpitFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: CockpitLogGroup
+    Properties:
+      FunctionName: meetrudi-internal-prod-cockpit
+      Description: Platform cockpit, page and API (sign-in, pages, actions, exports).
+      Runtime: python3.12
+      Handler: handler.handler
+      CodeUri: src/
+      # A page reads a few dozen S3 objects; the slowest (Operations, Costs) also asks
+      # CloudWatch and Cost Explorer. Well inside 13 minutes (CLAUDE.md §7).
+      Timeout: 30
+      # CPU scales with memory: the password check (PBKDF2, 600,000 rounds) stays under a second.
+      MemorySize: 1024
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+      Layers:
+        - !Ref DepsLayer
+      Environment:
+        Variables:
+          DATA_BUCKET: !ImportValue meetrudi-DataBucketName
+          RELEASE: !Ref Release
+          MAIL_FROM: !Ref MailFrom
+          MAIL_FROM_NAME: !Ref MailFromName
+          COCKPIT_ADMINS: !Ref Admins
+          COCKPIT_DATA: /opt/cockpit_data
+          COCKPIT_STATIC: /opt/static
+      # Public URL; the cockpit's own sign-in (password + e-mailed code) guards every API call.
+      # No CORS: the page is served from this same origin.
+      FunctionUrlConfig:
+        AuthType: NONE
+      Tags:
+        env: prod
+        service: cockpit
+        cost-center: platform
+
+Outputs:
+  CockpitUrl:
+    Description: Open this to sign in to the platform cockpit.
+    Value: !GetAtt CockpitFunctionUrl.FunctionUrl

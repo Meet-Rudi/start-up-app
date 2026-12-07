@@ -229,3 +229,17 @@ Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy →
 Without it nothing breaks: the function overwrites the partial with the sent request
 (`"state": "complete"`), so a follow-up job that reads the state, or checks for the complete
 twin, never chases a request that was sent. It only leaves the extra file behind.
+
+## 10. Platform cockpit — read AWS figures
+
+`meetrudi-internal-prod-cockpit` (the platform team's console, docs/platform/cockpit.md) runs as
+`meetrudi-lambda-runner` until the platform boundary exists (§0). That role already lets it read
+and write the data bucket (its state lives under `platform/cockpit/`) and send mail as
+`support@meetrudi.eu`. To show AWS figures it also needs to read CloudWatch metrics, the Lambda
+concurrency limit, the `meetrudi*` stacks, Cost Explorer and the Training Arena's bucket.
+
+Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy → Edit → add the six
+statements in [`meetrudi-lambda-runner.cockpit-add.json`](meetrudi-lambda-runner.cockpit-add.json).
+All of them only read.
+
+Without them nothing breaks: each card that needs one says "USER-TODO #7" instead of its figures.

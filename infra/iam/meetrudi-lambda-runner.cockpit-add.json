@@ -1,0 +1,68 @@
+{
+  "_comment": [
+    "Add these statements to the meetrudi-lambda-runner role's inline policy so the platform",
+    "cockpit (meetrudi-internal-prod-cockpit) can show AWS figures. Console -> IAM -> Roles ->",
+    "meetrudi-lambda-runner -> its inline policy -> Edit -> JSON -> paste these statements into",
+    "the existing Statement array.",
+    "",
+    "All of them READ; none changes anything. Without them nothing breaks: the cockpit's",
+    "Operations, Channels and AI, Costs and Platform cards say 'USER-TODO #7' instead of figures.",
+    "",
+    "CockpitLambdaMetrics: invocations, errors, throttles and the slowest 5% of each function",
+    "(CloudWatch GetMetricData has no resource-level permissions, hence '*').",
+    "CockpitLambdaAccount: the account's Lambda concurrency limit (Quotas card).",
+    "CockpitStacks: every meetrudi* stack's status, update time and Release parameter.",
+    "DescribeStacks without a stack name needs '*'; the cockpit keeps only meetrudi* stacks.",
+    "CockpitCosts: AWS spend by service, this month and last (Cost Explorer, which is a global",
+    "AWS billing API answered from us-east-1; it returns amounts only, no data of ours). It is",
+    "charged per request, so the cockpit caches its answer for six hours.",
+    "CockpitArenaRead/CockpitArenaList: the Training Arena's idle switch and its batch",
+    "manifests, read-only, for the arena strip on the Skill factory page."
+  ],
+  "Statement": [
+    {
+      "Sid": "CockpitLambdaMetrics",
+      "Effect": "Allow",
+      "Action": "cloudwatch:GetMetricData",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CockpitLambdaAccount",
+      "Effect": "Allow",
+      "Action": "lambda:GetAccountSettings",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CockpitStacks",
+      "Effect": "Allow",
+      "Action": "cloudformation:DescribeStacks",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CockpitCosts",
+      "Effect": "Allow",
+      "Action": "ce:GetCostAndUsage",
+      "Resource": "*"
+    },
+    {
+      "Sid": "CockpitArenaRead",
+      "Effect": "Allow",
+      "Action": "s3:GetObject",
+      "Resource": [
+        "arn:aws:s3:::meetrudi-arena-data-949753869755/runtime/switch.json",
+        "arn:aws:s3:::meetrudi-arena-data-949753869755/batches/*/manifest.json"
+      ]
+    },
+    {
+      "Sid": "CockpitArenaList",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::meetrudi-arena-data-949753869755",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["batches/", "batches/*"]
+        }
+      }
+    }
+  ]
+}

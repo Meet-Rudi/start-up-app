@@ -3,7 +3,7 @@
 > Things Claude cannot do with the `rudi-deployer` profile (console-only IAM, secrets, quotas,
 > vendor accounts). None blocks work today. Each item says **what it blocks**, so it gets done
 > when it starts standing in the way. Claude adds new items here instead of stopping work, and
-> ticks them only after you confirm. Last updated: 2026-11-30.
+> ticks them only after you confirm. Last updated: 2026-12-07.
 
 ## Open
 
@@ -74,6 +74,18 @@
   source mappings; turn on/off only those of `meetrudi-arena-*` functions).
 - Tell Claude when done: Claude checks the dispatcher's logs for `arena.triggers` and that both
   arena triggers show `Disabled` while the arena is idle.
+
+### 7. Let the platform cockpit read AWS figures
+
+- **Blocks:** the AWS figures in the cockpit: Lambda invocations, errors and slowest 5%
+  (Operations, Channels and AI), the concurrency quota and the stacks (Platform), AWS spend
+  (Costs and margin) and the arena strip (Skill factory). Until then those cards say
+  "USER-TODO #7"; every other page works.
+- **How:** [infra/iam/README.md](infra/iam/README.md) §10: add the six read-only statements in
+  [`meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
+  to the `meetrudi-lambda-runner` inline policy.
+- Tell Claude when done: Claude opens the cockpit's Platform and Operations pages and checks the
+  figures appear.
 
 ## Later (not needed before Phase 2)
 

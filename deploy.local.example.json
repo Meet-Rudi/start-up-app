@@ -20,7 +20,11 @@
     "prospect_*: the adoption request form (`python deploy.py prospect-intake`). The origin of",
     "the site that hosts it (unset = any site); who is mailed when a request starts and when it",
     "is sent (comma-separated; unset = no mail). The sender must be the SES identity the",
-    "meetrudi-lambda-runner role may send as (support@meetrudi.eu as of 2026-11-25)."
+    "meetrudi-lambda-runner role may send as (support@meetrudi.eu as of 2026-11-25).",
+    "",
+    "cockpit_*: the platform cockpit (`python deploy.py cockpit`). The first super-admins,",
+    "comma-separated (they set their password with 'First time here?'), and the SES sender of",
+    "sign-in codes and invitations (the same identity as above; unset = nobody can sign in)."
   ],
   "planetscale_host": "your-database-host.example.com",
   "planetscale_port": "3306",
@@ -36,5 +40,8 @@
   "prospect_mail_from": "sender@example.eu",
   "prospect_mail_from_name": "Rudi request form",
   "prospect_notify_to": "team@example.eu",
-  "prospect_notify_cc": "copy@example.eu"
+  "prospect_notify_cc": "copy@example.eu",
+  "cockpit_admins": "first.admin@example.eu,second.admin@example.eu",
+  "cockpit_mail_from": "sender@example.eu",
+  "cockpit_mail_from_name": "Rudi platform cockpit"
 }
