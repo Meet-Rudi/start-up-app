@@ -1,7 +1,12 @@
 # Rudi platform cockpit — target state (proposal)
 
-> Status: **proposal v0.2 for review**, 2026-12-02 (v0.1 of 2026-12-01 was reviewed). Nothing
-> here is built. Click-through mock-up: [web/mockups/platform-cockpit.html](../../web/mockups/platform-cockpit.html)
+> Status: **v1 built**, 2026-12-03, ready to deploy 2026-12-07 (`python deploy.py cockpit`);
+> decisions in project.md #50 and §6 below. Code: [services/cockpit](../../services/cockpit)
+> (Lambda `meetrudi-internal-prod-cockpit`) and [web/cockpit](../../web/cockpit) (the page). This
+> document stays the target state; what v1 leaves out is marked v2 or Later in §3.
+>
+> Proposal v0.2 of 2026-12-02 (v0.1 of 2026-12-01 was reviewed). Click-through mock-up of the
+> target: [web/mockups/platform-cockpit.html](../../web/mockups/platform-cockpit.html)
 > with its script [platform-cockpit.js](../../web/mockups/platform-cockpit.js); open it from a
 > local web server (`python -m http.server 8767 --bind 127.0.0.1 --directory web`, then
 > `http://127.0.0.1:8767/mockups/platform-cockpit.html`). It starts at the sign-in; any code
@@ -176,9 +181,9 @@ hundreds of tenants from day one, even while there are four.
 | G2 | Controls for the whole tenant: Rudi's replies (the kill switch, with a reason), proactive messages, calls, the model route; open an incident | v1 |
 | G3 | Conversations by pseudonym: state (frozen, asks for a person, on a call, waiting…), phase, window; filter "needs a person"; search a pseudonym | v1 |
 | G4 | One conversation's timeline with the text closed: who spoke, when, which skill, how fast, what the guardrails did, system events | v1 |
-| G5 | Break-glass: read one conversation or the whole tenant for 15, 30 or 60 minutes; a second person approves (emergency: self-approved, reviewed within 24 hours); the tenant sees who, why and how long | v2 |
+| G5 | Break-glass: read one conversation or the whole tenant for 15, 30 or 60 minutes; a second person approves (emergency: self-approved, reviewed within 24 hours); the tenant sees who, why and how long | v2 (v1: a locked stub) |
 | G6 | Interventions without the text: pause Rudi for one person, freeze or unfreeze, confirm an opt-out, hand to the tenant's team, resolve the alert | v1 |
-| G7 | With break-glass: take over (Rudi silent until handed back), write inside the 24-hour window signed "Rudi support team" (never as Rudi), templates only outside it, hand back | v2 |
+| G7 | With break-glass: take over (Rudi silent until handed back), write inside the 24-hour window signed "Rudi support team" (never as Rudi), templates only outside it, hand back | v2 (v1: a locked stub) |
 | G8 | Flows of the day: check-ins, out-of-window templates, call-backs (pause and resume each), journey counts | v1 |
 | G9 | Live event stream (states and timings), every action of yours in it and in the tenant's audit trail | v1 |
 | G10 | Incident: one timeline shared with the tenant's team | Later |
@@ -275,6 +280,18 @@ account.
 - **New sub-processor (PD 3, CLAUDE.md §10).** Invoicing and payments may bring in a new service. It would handle billing contacts only, never health data, but it still needs an EU region and a DPA before it is wired in.
 
 ## 6. Questions to agree before building
+
+**Answers so far (project.md #50):**
+
+| # | Answer |
+|---|---|
+| 1 | Built as §2, four eyes included. |
+| 2 | **Open.** Until it is decided, reading a conversation or a whole tenant and taking a conversation over are locked stubs: the server refuses them for every role, audits each try (`feature.locked`), and the page says a super-admin needs to enable the function. |
+| 3 | The placeholder plans are accepted for now; a person changes them as new price versions. |
+| 4 | Not chosen. Invoicing previews the month and sends nothing. |
+| 5 | Not in v1: the super-admin sees money. |
+| 6 | Built as the v1 column, with money from what people enter. |
+| 7 | Sign-in: the cockpit's own accounts with an e-mailed code. Hosting: one Lambda with a Function URL in eu-central-1 (awaiting the user's confirmation, 2026-12-07). The arena keeps its own console, linked. |
 
 1. **Stage moves.** Are these the right stages, moves and rules in §2, in particular four eyes for Live and offboarding, and a second person for any move with unmet criteria?
 2. **War room rights.** May platform staff read a conversation, and take it over, only with break-glass, a second person's approval, and the tenant seeing it? In an emergency, may a person approve their own access, with a review within 24 hours? And should a message from our team pass the medical-advice check before it is sent?
