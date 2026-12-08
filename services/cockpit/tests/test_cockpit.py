@@ -637,6 +637,33 @@ class PagesTests(unittest.TestCase):
         self.assertFalse(ops["lambda"]["available"])
         self.assertIn("USER-TODO #7", ops["lambda"]["needs"])
 
+    def test_selfcheck_answers_a_direct_invoke_only_and_names_no_data(self):
+        s3 = FakeS3()
+        old = handler.client
+        handler.client = lambda n, region="": s3 if n == "s3" else denied_client(n)
+        try:
+            out = handler.handler({"selfcheck": True}, None)
+            self.assertEqual(out["reads"]["data_bucket"], "ok")
+            self.assertEqual(out["reads"]["arena"], "ok")
+            for read in ("cloudwatch", "lambda_settings", "stacks", "aws_costs"):
+                self.assertIn("USER-TODO #7", out["reads"][read])
+            self.assertEqual(set(out), {"release", "reads", "refusals"})
+            self.assertEqual(
+                len(out["refusals"]), 4
+            )  # the arena's missing key is no refusal
+            # A Function URL request always carries requestContext: never the self-check.
+            url = handler.handler(
+                {
+                    "selfcheck": True,
+                    "requestContext": {"http": {"method": "GET"}},
+                    "rawPath": "/api/selfcheck",
+                },
+                None,
+            )
+            self.assertEqual(url["statusCode"], 401)
+        finally:
+            handler.client = old
+
     def test_support_sees_no_money(self):
         sup = self.w.me(self.w.support)
         with self.assertRaises(Forbidden):

@@ -14,6 +14,11 @@ internal plane, EU-hosted):
   POST /api/action            one action, checked, reasoned and audited
   GET  /api/export?kind=      CSV (audit, tenants, margin), itself audited
 
+A direct invoke with {"selfcheck": true} (aws lambda invoke, which needs IAM; the Function URL
+always sends an HTTP event, so the page and the public cannot reach it) answers which AWS reads
+the function's role allows, without any of the data: the check for USER-TODO #7 and for the role
+that will replace meetrudi-lambda-runner.
+
 The session token travels only in a `__Host-` cookie (HttpOnly, Secure, SameSite=Strict). Every
 POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is refused: a page elsewhere
 cannot act with somebody's session.
@@ -31,7 +36,8 @@ from urllib.parse import parse_qsl
 
 import boto3
 from app import BadRequest, Cockpit, Forbidden
-from auth import Accounts, AuthError, SesMailer, admins_from_env
+from auth import ACCOUNTS_KEY, Accounts, AuthError, SesMailer, admins_from_env
+from awsreads import AwsReads
 from s3docs import Conflict, Docs
 
 REGION = os.environ.get("AWS_REGION", "eu-central-1")
@@ -175,7 +181,55 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
     return accounts, Cockpit(docs, accounts, client, release=RELEASE)
 
 
+class _Recorded:
+    """An AWS client that keeps the message of each refusal (role and action, never data)."""
+
+    def __init__(self, real: Any, refusals: list[str]) -> None:
+        self.real, self.refusals = real, refusals
+
+    def __getattr__(self, attr: str) -> Any:
+        fn = getattr(self.real, attr)
+
+        def call(*a: Any, **k: Any) -> Any:
+            try:
+                return fn(*a, **k)
+            except Exception as e:
+                if "NoSuchKey" not in type(e).__name__:
+                    self.refusals.append(str(e)[:400])
+                raise
+
+        return call
+
+
+def selfcheck() -> dict[str, Any]:
+    """Which AWS reads this function's role allows: "ok", or what it waits for, with AWS's own
+    refusal messages. Never the data."""
+    refusals: list[str] = []
+    docs = Docs(client("s3"), DATA_BUCKET)
+    reads = AwsReads(lambda n, region="": _Recorded(client(n, region), refusals), docs)
+    out: dict[str, Any] = {}
+    try:
+        docs.read(ACCOUNTS_KEY)
+        out["data_bucket"] = "ok"
+    except Exception as e:  # noqa: BLE001
+        out["data_bucket"] = type(e).__name__
+    for label, run in (
+        ("cloudwatch", lambda: reads.lambda_figures(hours=1)),
+        ("lambda_settings", reads.quotas),
+        ("stacks", reads.stacks),
+        ("aws_costs", reads.aws_costs),
+        ("arena", reads.arena),
+    ):
+        got = run()
+        out[label] = (
+            "ok" if got.get("available") else got.get("needs") or got.get("error", "?")
+        )
+    return {"release": RELEASE, "reads": out, "refusals": refusals}
+
+
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
+    if "requestContext" not in event and event.get("selfcheck") is True:
+        return selfcheck()
     http = (event.get("requestContext") or {}).get("http") or {}
     method = http.get("method", "GET")
     path = event.get("rawPath") or "/"

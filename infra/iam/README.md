@@ -243,3 +243,13 @@ statements in [`meetrudi-lambda-runner.cockpit-add.json`](meetrudi-lambda-runner
 All of them only read.
 
 Without them nothing breaks: each card that needs one says "USER-TODO #7" instead of its figures.
+
+Check (Claude runs it): a direct invoke of the cockpit with `{"selfcheck": true}` answers "ok"
+for each AWS read the role allows and, for each one it refuses, AWS's own refusal message (role
+and action, never data). The Function URL cannot reach it.
+
+```bat
+aws lambda invoke --function-name meetrudi-internal-prod-cockpit ^
+  --payload "{\"selfcheck\": true}" --cli-binary-format raw-in-base64-out ^
+  --profile rudi-deployer --region eu-central-1 selfcheck.json
+```

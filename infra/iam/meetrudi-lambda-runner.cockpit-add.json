@@ -12,7 +12,8 @@
     "(CloudWatch GetMetricData has no resource-level permissions, hence '*').",
     "CockpitLambdaAccount: the account's Lambda concurrency limit (Quotas card).",
     "CockpitStacks: every meetrudi* stack's status, update time and Release parameter.",
-    "DescribeStacks without a stack name needs '*'; the cockpit keeps only meetrudi* stacks.",
+    "DescribeStacks without a stack name needs '*' and, as AWS checks it, ListStacks too; the",
+    "cockpit keeps only meetrudi* stacks.",
     "CockpitCosts: AWS spend by service, this month and last (Cost Explorer, which is a global",
     "AWS billing API answered from us-east-1; it returns amounts only, no data of ours). It is",
     "charged per request, so the cockpit caches its answer for six hours.",
@@ -35,7 +36,7 @@
     {
       "Sid": "CockpitStacks",
       "Effect": "Allow",
-      "Action": "cloudformation:DescribeStacks",
+      "Action": ["cloudformation:DescribeStacks", "cloudformation:ListStacks"],
       "Resource": "*"
     },
     {

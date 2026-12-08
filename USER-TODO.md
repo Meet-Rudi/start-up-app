@@ -84,8 +84,11 @@
 - **How:** [infra/iam/README.md](infra/iam/README.md) §10: add the six read-only statements in
   [`meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
   to the `meetrudi-lambda-runner` inline policy.
-- Tell Claude when done: Claude opens the cockpit's Platform and Operations pages and checks the
-  figures appear.
+- **State 2026-12-09:** done once, but the cockpit's self-check (run as the live role) still
+  had all five reads refused with "no identity-based policy allows": the statements did not
+  land on `meetrudi-lambda-runner`. The file now also has `cloudformation:ListStacks` in
+  `CockpitStacks` (AWS checks it for a list of all stacks); paste the current file.
+- Tell Claude when done: Claude runs the self-check (README §10) and reports each read.
 
 ## Later (not needed before Phase 2)
 
