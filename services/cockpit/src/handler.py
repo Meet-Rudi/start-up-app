@@ -1,9 +1,9 @@
 """
-MEET_RUDI platform cockpit — meetrudi-internal-prod-cockpit (Function URL).
+MEET_RUDI platform cockpit — meetrudi-internal-prod-cockpit (Function URL, and admin.meetrudi.eu
+through an API Gateway custom domain once its certificate exists).
 
-One Lambda in eu-central-1 serves the cockpit's page, its files and its API from the same origin,
-so the page needs no CORS, no third-party request and no GitHub Pages push (cockpit.md §1:
-internal plane, EU-hosted):
+One Lambda in eu-central-1 serves the cockpit's page, its files and its API from the same origin
+(cockpit.md §1: internal plane, EU-hosted):
 
   GET  /                      the page (web/cockpit/index.html)
   GET  /static/...            its script, styles, brand fonts and images
@@ -19,9 +19,16 @@ always sends an HTTP event, so the page and the public cannot reach it) answers 
 the function's role allows, without any of the data: the check for USER-TODO #7 and for the role
 that will replace meetrudi-lambda-runner.
 
-The session token travels only in a `__Host-` cookie (HttpOnly, Secure, SameSite=Strict). Every
-POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is refused: a page elsewhere
-cannot act with somebody's session.
+On its own origin the session token travels only in a `__Host-` cookie (HttpOnly, Secure,
+SameSite=Strict). Every POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is
+refused: a page elsewhere cannot act with somebody's session.
+
+One other origin is let in: the copy of the page on GitHub Pages (COCKPIT_PAGES_URL, decision
+#50). A browser does not send the cookie across sites, so for that origin alone the sign-in
+answers the token in its body; the page keeps it for the tab (sessionStorage) and sends it as
+`Authorization: Bearer`. CORS headers go to that origin only, never with credentials. The cost,
+accepted by the user: a script that got into that page could read the token, which the
+HttpOnly cookie never shows to a script.
 """
 
 from __future__ import annotations
@@ -32,7 +39,7 @@ import mimetypes
 import os
 import traceback
 from typing import Any
-from urllib.parse import parse_qsl
+from urllib.parse import parse_qsl, urlsplit
 
 import boto3
 from app import BadRequest, Cockpit, Forbidden
@@ -48,6 +55,16 @@ STATIC_DIR = os.environ.get(
 )
 COOKIE = "__Host-rudi_cockpit"
 MAX_BODY = 64 * 1024
+
+
+def _origin_of(url: str) -> str:
+    parts = urlsplit(url)
+    return f"{parts.scheme}://{parts.netloc}" if parts.scheme and parts.netloc else ""
+
+
+# The GitHub Pages copy of the page, e.g. https://meet-rudi.github.io/start-up-app/cockpit/.
+PAGES_URL = os.environ.get("COCKPIT_PAGES_URL", "")
+PAGES_ORIGIN = _origin_of(PAGES_URL)
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -106,12 +123,42 @@ def _clear_cookie() -> str:
     return f"{COOKIE}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0"
 
 
+def _headers(event: dict[str, Any]) -> dict[str, str]:
+    return {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+
+
+def _pages(event: dict[str, Any]) -> str:
+    """The GitHub Pages origin when the request comes from that copy of the page, else ""."""
+    h = _headers(event)
+    origin = h.get("origin", "")
+    if PAGES_ORIGIN and origin == PAGES_ORIGIN != "https://" + h.get("host", ""):
+        return origin
+    return ""
+
+
 def _token(event: dict[str, Any]) -> str:
+    """The session token: the cookie on the cockpit's own origin, the bearer header from Pages."""
     for c in event.get("cookies") or []:
         name, _, value = c.partition("=")
         if name.strip() == COOKIE:
             return value.strip()
-    return ""
+    scheme, _, value = _headers(event).get("authorization", "").partition(" ")
+    return value.strip() if scheme.lower() == "bearer" else ""
+
+
+def _signed_in(event: dict[str, Any], token: str) -> dict[str, Any]:
+    """A sign-in's answer: the cookie on the own origin, the token in the body for Pages only."""
+    if _pages(event):
+        return _resp(200, {"ok": True, "token": token})
+    return _resp(200, {"ok": True}, cookies=[_session_cookie(token)])
+
+
+def _cors(origin: str) -> dict[str, str]:
+    return {
+        "Access-Control-Allow-Origin": origin,
+        "Access-Control-Expose-Headers": "Content-Disposition",
+        "Vary": "Origin",
+    }
 
 
 def _static(path: str) -> dict[str, Any]:
@@ -157,25 +204,26 @@ def _body(event: dict[str, Any]) -> dict[str, Any]:
     return data
 
 
-def _same_site(event: dict[str, Any]) -> bool:
-    headers = {k.lower(): v for k, v in (event.get("headers") or {}).items()}
+def _from_page(event: dict[str, Any]) -> bool:
+    """A POST from the cockpit page: its header, JSON, and its own origin or the Pages copy's."""
+    headers = _headers(event)
     if headers.get("x-cockpit") != "1":
         return False
     if "application/json" not in headers.get("content-type", ""):
         return False
     origin = headers.get("origin", "")
     host = headers.get("host", "")
-    return not origin or origin == "https://" + host
+    return not origin or origin == "https://" + host or bool(_pages(event))
 
 
 def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
     docs = Docs(client("s3"), DATA_BUCKET)
-    host = (event.get("headers") or {}).get("host", "")
+    host = _headers(event).get("host", "")
     mailer = SesMailer(
         client("ses"),
         os.environ.get("MAIL_FROM", ""),
         os.environ.get("MAIL_FROM_NAME", ""),
-        base_url=(f"https://{host}/") if host else "",
+        base_url=PAGES_URL if _pages(event) else (f"https://{host}/" if host else ""),
     )
     accounts = Accounts(docs, mailer, admins_from_env())
     return accounts, Cockpit(docs, accounts, client, release=RELEASE)
@@ -230,17 +278,37 @@ def selfcheck() -> dict[str, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if "requestContext" not in event and event.get("selfcheck") is True:
         return selfcheck()
+    out = _route(event)
+    origin = _pages(event)
+    if origin and (event.get("rawPath") or "").startswith("/api/"):
+        out["headers"] = {**(out.get("headers") or {}), **_cors(origin)}
+    return out
+
+
+def _route(event: dict[str, Any]) -> dict[str, Any]:
     http = (event.get("requestContext") or {}).get("http") or {}
     method = http.get("method", "GET")
     path = event.get("rawPath") or "/"
     try:
+        if method == "OPTIONS":
+            if not _pages(event) or not path.startswith("/api/"):
+                return _error(403, "Refused.")
+            return {
+                "statusCode": 204,
+                "headers": {
+                    "Access-Control-Allow-Methods": "GET, POST",
+                    "Access-Control-Allow-Headers": "authorization, content-type, x-cockpit",
+                    "Access-Control-Max-Age": "600",
+                },
+                "body": "",
+            }
         if method == "GET" and (path == "/" or path.startswith("/static/")):
             return _static(path)
         if path == "/api/health":
             return _resp(200, {"ok": True, "release": RELEASE})
         if not path.startswith("/api/"):
             return _error(404, "Not found.")
-        if method == "POST" and not _same_site(event):
+        if method == "POST" and not _from_page(event):
             return _error(
                 403, "Refused: this request did not come from the cockpit page."
             )
@@ -307,7 +375,7 @@ def _auth(
             str(body.get("challenge", "")), str(body.get("code", ""))
         )
         cockpit.audit.add(acc, "auth.sign_in", target=acc["id"])
-        return _resp(200, {"ok": True}, cookies=[_session_cookie(token)])
+        return _signed_in(event, token)
     if action == "reset-start":
         challenge = accounts.start_set_password(str(body.get("email", "")))
         return _resp(200, {"challenge": challenge})
@@ -318,7 +386,7 @@ def _auth(
             str(body.get("password", "")),
         )
         cockpit.audit.add(acc, "auth.password_set", target=acc["id"])
-        return _resp(200, {"ok": True}, cookies=[_session_cookie(token)])
+        return _signed_in(event, token)
     if action == "sign-out":
         token = _token(event)
         me = accounts.session(token)

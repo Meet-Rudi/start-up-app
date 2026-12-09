@@ -761,9 +761,13 @@ class HandlerTests(unittest.TestCase):
         with open(os.path.join(self.static, "index.html"), "w") as fh:
             fh.write("<!doctype html><title>t</title>")
         handler.STATIC_DIR = self.static
+        self._pages = (handler.PAGES_URL, handler.PAGES_ORIGIN)
+        handler.PAGES_URL = "https://pages.example/start-up-app/cockpit/"
+        handler.PAGES_ORIGIN = "https://pages.example"
 
     def tearDown(self):
         handler.build = self._build
+        handler.PAGES_URL, handler.PAGES_ORIGIN = self._pages
 
     def ev(self, method, path, body=None, headers=None, cookies=None, query=""):
         h = {
@@ -846,6 +850,94 @@ class HandlerTests(unittest.TestCase):
         )
         self.assertEqual(r["headers"]["Content-Type"], "text/csv; charset=utf-8")
         self.assertIn("auth.sign_in", r["body"])
+        # On its own origin the token never appears in a body, and no CORS header is sent.
+        self.assertNotIn("Access-Control-Allow-Origin", r["headers"])
+
+    def sign_in_from(self, origin):
+        hdr = {"origin": origin}
+        r = handler.handler(
+            self.ev(
+                "POST",
+                "/api/auth/start",
+                {
+                    "email": "boss@meetrudi.example",
+                    "password": "a long enough password",
+                },
+                headers=hdr,
+            ),
+            None,
+        )
+        if r["statusCode"] != 200:
+            return r
+        chal = json.loads(r["body"])["challenge"]
+        return handler.handler(
+            self.ev(
+                "POST",
+                "/api/auth/verify",
+                {"challenge": chal, "code": self.w.mailer.last_code()},
+                headers=hdr,
+            ),
+            None,
+        )
+
+    def test_the_pages_copy_signs_in_with_a_token_and_only_it_gets_cors(self):
+        pages = "https://pages.example"
+        # Preflight: answered for the Pages origin only.
+        r = handler.handler(
+            self.ev("OPTIONS", "/api/page/overview", headers={"origin": pages}), None
+        )
+        self.assertEqual(r["statusCode"], 204)
+        self.assertEqual(r["headers"]["Access-Control-Allow-Origin"], pages)
+        self.assertIn("authorization", r["headers"]["Access-Control-Allow-Headers"])
+        self.assertNotIn("Access-Control-Allow-Credentials", r["headers"])
+        r = handler.handler(
+            self.ev(
+                "OPTIONS",
+                "/api/page/overview",
+                headers={"origin": "https://evil.example"},
+            ),
+            None,
+        )
+        self.assertEqual(r["statusCode"], 403)
+        self.assertNotIn("Access-Control-Allow-Origin", r["headers"])
+        # Sign-in from Pages: the token in the body, no cookie.
+        r = self.sign_in_from(pages)
+        body = json.loads(r["body"])
+        self.assertTrue(body["token"])
+        self.assertNotIn("cookies", r)
+        self.assertEqual(r["headers"]["Access-Control-Allow-Origin"], pages)
+        bearer = {"origin": pages, "authorization": "Bearer " + body["token"]}
+        r = handler.handler(
+            self.ev("GET", "/api/page/warroom", headers=bearer, query="t=cm"), None
+        )
+        self.assertEqual(r["statusCode"], 200)
+        r = handler.handler(
+            self.ev("GET", "/api/export", headers=bearer, query="kind=audit"), None
+        )
+        self.assertIn("attachment", r["headers"]["Content-Disposition"])
+        self.assertIn(
+            "Content-Disposition", r["headers"]["Access-Control-Expose-Headers"]
+        )
+        r = handler.handler(
+            self.ev("POST", "/api/action", {"action": "nothing"}, headers=bearer), None
+        )
+        self.assertNotIn(r["statusCode"], (401, 403))
+        # A wrong token is no session; another site still may not post.
+        r = handler.handler(
+            self.ev(
+                "GET",
+                "/api/me",
+                headers={"origin": pages, "authorization": "Bearer not-a-session"},
+            ),
+            None,
+        )
+        self.assertEqual(r["statusCode"], 401)
+        r = self.sign_in_from("https://evil.example")
+        self.assertEqual(r["statusCode"], 403)
+        # Without a Pages URL configured, nobody but the own origin is let in.
+        handler.PAGES_URL, handler.PAGES_ORIGIN = "", ""
+        r = self.sign_in_from(pages)
+        self.assertEqual(r["statusCode"], 403)
 
 
 if __name__ == "__main__":

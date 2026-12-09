@@ -149,6 +149,11 @@ COMPONENTS = {
             "MailFromName": {"from_config": "cockpit_mail_from_name"},
             # The first super-admins, comma-separated.
             "Admins": {"from_config": "cockpit_admins"},
+            # The GitHub Pages copy (the template's default when unset).
+            "PagesUrl": {"from_config": "cockpit_pages_url"},
+            # admin.meetrudi.eu: both set (USER-TODO #8) -> the custom domain is created.
+            "CustomDomain": {"from_config": "cockpit_domain"},
+            "CertificateArn": {"from_config": "cockpit_certificate_arn"},
         },
     },
     "tts": {
@@ -426,7 +431,20 @@ def main():
         print("     a verified SES sender in eu-central-1 (no verification mails without it)")
         print(">> Settings come from deploy.local.json; copy deploy.local.example.json to start.")
     elif name == "cockpit":
-        print("Cockpit     :", _stack_output("meetrudi-internal-prod-cockpit", "CockpitUrl"))
+        url = _stack_output("meetrudi-internal-prod-cockpit", "CockpitUrl")
+        admin = _stack_output("meetrudi-internal-prod-cockpit", "AdminUrl")
+        target = _stack_output("meetrudi-internal-prod-cockpit", "AdminDnsTarget")
+        print("Cockpit     :", url)
+        if admin not in ("", "None"):
+            print("Own name    :", admin)
+            print(">> GoDaddy, once (USER-TODO #8): CNAME  %s  ->  %s"
+                  % (admin.split("//")[1].split(".")[0], target))
+        else:
+            print("Own name    : not yet (USER-TODO #8: cockpit_domain + cockpit_certificate_arn)")
+        if url.startswith("https://"):
+            _run([sys.executable, "services/cockpit/build_pages.py", url])
+            print(">> site/cockpit/ rebuilt: commit it; a push to main publishes")
+            print("   https://meet-rudi.github.io/start-up-app/cockpit/")
         print(">> First sign-in: open it, choose 'First time here?' with an address listed in")
         print("   cockpit_admins (deploy.local.json); a code is e-mailed, then set your password.")
         print(">> AWS figures (CloudWatch, Cost Explorer, stacks, arena) need USER-TODO #7:")

@@ -1,6 +1,7 @@
 # Rudi platform cockpit — target state (proposal)
 
-> Status: **v1 built**, 2026-12-03, ready to deploy 2026-12-07 (`python deploy.py cockpit`);
+> Status: **v1 live**, built 2026-12-03, deployed 2026-12-08 (`python deploy.py cockpit`), at its
+> Function URL, at `admin.meetrudi.eu` once USER-TODO #8 is done, and as a copy on GitHub Pages;
 > decisions in project.md #50 and §6 below. Code: [services/cockpit](../../services/cockpit)
 > (Lambda `meetrudi-internal-prod-cockpit`) and [web/cockpit](../../web/cockpit) (the page). This
 > document stays the target state; what v1 leaves out is marked v2 or Later in §3.
@@ -291,7 +292,7 @@ account.
 | 4 | Not chosen. Invoicing previews the month and sends nothing. |
 | 5 | Not in v1: the super-admin sees money. |
 | 6 | Built as the v1 column, with money from what people enter. |
-| 7 | Sign-in: the cockpit's own accounts with an e-mailed code. Hosting: one Lambda with a Function URL in eu-central-1 (awaiting the user's confirmation, 2026-12-07). The arena keeps its own console, linked. |
+| 7 | Sign-in: the cockpit's own accounts with an e-mailed code. Hosting (user, 2026-12-09): one Lambda in eu-central-1, live at its Function URL since 2026-12-08, reached three ways. (a) The Function URL. (b) `admin.meetrudi.eu`, a regional API Gateway custom domain in front of the same Lambda (USER-TODO #8). (c) A copy of the page on GitHub Pages, `https://meet-rudi.github.io/start-up-app/cockpit/` (`services/cockpit/build_pages.py`), calling the same API. (a) and (b) keep the session in an HttpOnly cookie. The browser sends no cookie across sites, so (c) gets a token at sign-in, kept for the tab and sent as a bearer header; only that origin is let in, and the user accepted that a script in that page could read the token. The arena keeps its own console, linked. |
 
 1. **Stage moves.** Are these the right stages, moves and rules in §2, in particular four eyes for Live and offboarding, and a second person for any move with unmet criteria?
 2. **War room rights.** May platform staff read a conversation, and take it over, only with break-glass, a second person's approval, and the tenant seeing it? In an emergency, may a person approve their own access, with a review within 24 hours? And should a message from our team pass the medical-advice check before it is sent?

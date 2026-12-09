@@ -3,7 +3,7 @@
 > Things Claude cannot do with the `rudi-deployer` profile (console-only IAM, secrets, quotas,
 > vendor accounts). None blocks work today. Each item says **what it blocks**, so it gets done
 > when it starts standing in the way. Claude adds new items here instead of stopping work, and
-> ticks them only after you confirm. Last updated: 2026-12-07.
+> ticks them only after you confirm. Last updated: 2026-12-09.
 
 ## Open
 
@@ -89,6 +89,28 @@
   land on `meetrudi-lambda-runner`. The file now also has `cloudformation:ListStacks` in
   `CockpitStacks` (AWS checks it for a list of all stacks); paste the current file.
 - Tell Claude when done: Claude runs the self-check (README §10) and reports each read.
+
+### 8. Give the platform cockpit its name: admin.meetrudi.eu
+
+- **Blocks:** only the nicer address. The cockpit works at its Function URL and, once pushed to
+  `main`, on GitHub Pages (`https://meet-rudi.github.io/start-up-app/cockpit/`).
+- **How** (decision #50; meetrudi.eu's DNS is at GoDaddy, and `rudi-deployer` can neither create
+  certificates nor API Gateway's service-linked role):
+  1. AWS console, region **Europe (Frankfurt) eu-central-1**, CloudShell (the `>_` icon at the
+     top), run once:
+     `aws iam create-service-linked-role --aws-service-name ops.apigateway.amazonaws.com`
+     ("has been taken" means it already exists: fine).
+  2. Certificate Manager (still eu-central-1) → Request → *Request a public certificate* →
+     domain `admin.meetrudi.eu`, *DNS validation*, key algorithm RSA 2048 → Request.
+  3. Open the certificate. Under *Domains* it shows a CNAME name and value. At GoDaddy: My
+     Products → meetrudi.eu → DNS → Add New Record → Type **CNAME**; Name = the CNAME name
+     **without** `.meetrudi.eu.` at the end (it starts with `_` and ends with `.admin`); Value =
+     the CNAME value; TTL 1 hour → Save.
+  4. Wait until the certificate says **Issued** (usually 5–30 minutes). Send Claude its ARN
+     (`arn:aws:acm:eu-central-1:949753869755:certificate/…`).
+  5. Claude deploys and sends the target `d-….execute-api.eu-central-1.amazonaws.com`. At
+     GoDaddy add a second **CNAME**: Name `admin`, Value that target, TTL 1 hour.
+- Tell Claude when done: Claude opens `https://admin.meetrudi.eu/` and checks sign-in there.
 
 ## Later (not needed before Phase 2)
 

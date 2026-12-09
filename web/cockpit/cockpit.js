@@ -5,9 +5,16 @@
   ten concurrent runs with CM's live WhatsApp service. Actions go to /api/action and are checked,
   reasoned and audited on the server. Everything from the server is escaped before it is shown.
   The war room refreshes every 15 seconds while it is open and the tab is visible.
+
+  Two homes, one script. Served by the Lambda (Function URL or admin.meetrudi.eu), the page calls
+  its own origin and the session is an HttpOnly cookie. The copy on GitHub Pages names the API in
+  <meta name="cockpit-api">: the browser sends no cookie across sites, so the server answers the
+  sign-in with a token, kept for this tab only (sessionStorage) and sent as a bearer header.
 */
 (() => {
   "use strict";
+  // Never run inside a frame: the Lambda sends frame-ancestors 'none', GitHub Pages cannot.
+  if (window.top !== window.self) { document.documentElement.textContent = ""; return; }
 
   // ===================================================================== small helpers
   const $ = (s, r = document) => r.querySelector(s);
@@ -50,11 +57,26 @@
   const S = { me: null, perms: new Set(), index: null, route: null, data: null, poll: null, sel: null, req: 0 };
 
   // ===================================================================== API
+  const API = (($('meta[name="cockpit-api"]') || {}).content || "").replace(/\/+$/, "");
+  const CROSS = API !== "";
+  const TOKEN_KEY = "rudi-cockpit-session";
+  const token = {
+    get: () => (CROSS ? sessionStorage.getItem(TOKEN_KEY) || "" : ""),
+    set: (v) => { if (CROSS && v) sessionStorage.setItem(TOKEN_KEY, v); },
+    clear: () => { if (CROSS) sessionStorage.removeItem(TOKEN_KEY); },
+  };
+  function send(path, opts = {}) {
+    const headers = { ...(opts.headers || {}) };
+    const t = token.get();
+    if (t) headers.Authorization = `Bearer ${t}`;
+    return fetch(API + path, { credentials: CROSS ? "omit" : "same-origin", cache: "no-store", ...opts, headers });
+  }
   async function api(path, opts = {}) {
-    const res = await fetch(path, { credentials: "same-origin", cache: "no-store", ...opts });
+    const res = await send(path, opts);
     let body = {};
     try { body = await res.json(); } catch (e) { body = {}; }
     if (res.status === 401 && path.indexOf("/api/auth/") !== 0) {
+      token.clear();
       showSignin();
       throw new Error(body.error || "Please sign in.");
     }
@@ -76,6 +98,33 @@
     if (reload) await refresh();
     return out;
   }
+  // CSV exports go through fetch, so the Pages copy's bearer header goes with them.
+  async function download(kind) {
+    let res;
+    try { res = await send(`/api/export?kind=${encodeURIComponent(kind)}`); } catch (e) { toast("The export did not arrive. Try again.", true); return; }
+    if (res.status === 401) { token.clear(); showSignin(); return; }
+    if (!res.ok) {
+      let body = {};
+      try { body = await res.json(); } catch (e) { body = {}; }
+      toast(body.error || `The export failed (${res.status}).`, true);
+      return;
+    }
+    const blob = await res.blob();
+    const m = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") || "");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = m ? m[1] : `rudi-cockpit-${kind}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }
+  document.addEventListener("click", (ev) => {
+    const b = ev.target.closest("[data-export]");
+    if (!b) return;
+    ev.preventDefault();
+    download(b.dataset.export);
+  });
 
   let toastTimer = null;
   function toast(text, isError) {
@@ -126,7 +175,8 @@
     ev.preventDefault();
     const f = ev.currentTarget;
     guarded(f, async () => {
-      await post("/api/auth/verify", { challenge, code: f.code.value.trim() });
+      const out = await post("/api/auth/verify", { challenge, code: f.code.value.trim() });
+      token.set(out.token);
       f.code.value = "";
       await boot();
     });
@@ -144,7 +194,8 @@
     ev.preventDefault();
     const f = ev.currentTarget;
     guarded(f, async () => {
-      await post("/api/auth/reset-finish", { challenge, code: f.code.value.trim(), password: f.password.value });
+      const out = await post("/api/auth/reset-finish", { challenge, code: f.code.value.trim(), password: f.password.value });
+      token.set(out.token);
       f.password.value = "";
       f.code.value = "";
       await boot();
@@ -156,6 +207,7 @@
   });
   $("#signout").addEventListener("click", async () => {
     try { await post("/api/auth/sign-out", {}); } catch (e) { /* signed out anyway */ }
+    token.clear();
     S.me = null;
     showSignin();
   });
@@ -660,7 +712,7 @@
       <div class="t-wrap"><table class="t"><thead><tr>
         <th><span class="r-visually-hidden">Select</span></th><th>Tenant</th><th>Stage</th><th>Owner</th><th>Plan</th><th class="num">People</th><th>Health</th><th>Next step</th><th><span class="r-visually-hidden">Actions</span></th>
       </tr></thead><tbody></tbody></table></div><div class="t-foot"></div>`,
-      "Portfolio", can("tenants.read") ? `<a class="btn-quiet btn-quiet--small" href="/api/export?kind=tenants">${icon("i-download")}Export CSV</a>` : "");
+      "Portfolio", can("tenants.read") ? `<button type="button" class="btn-quiet btn-quiet--small" data-export="tenants">${icon("i-download")}Export CSV</button>` : "");
     const root = $(".page", main);
     const selected = new Set();
     const lv = listView(root, {
@@ -1428,7 +1480,7 @@
     main.innerHTML = pageShell(`Costs and <span class="r-under">margin.</span>`, `Cost to serve against the €${d.target} target, and margin per tenant, lowest first. Shared costs are split by active people (v1 rule).`,
       `<div class="toolbar"><label>Month <select class="r-select" id="co-month">${d.months.map((m) => `<option ${m === d.month ? "selected" : ""}>${m}</option>`).join("")}</select></label></div>
       ${stats}<div class="grid g-21 mt">${panel("By category", esc(d.month), byCat)}${panel("Costs per month", "Last six months.", barChart({ labels: d.history.map((h) => h.month), values: d.history.map((h) => h.total), fmt: eur, tipLabel: (m) => m, name: "Costs" }))}</div>
-      ${panel("Margin and budget per tenant", "Lowest margin first.", margin, `<a class="btn-quiet btn-quiet--small" href="/api/export?kind=margin">${icon("i-download")}Export CSV</a>`, "mt")}
+      ${panel("Margin and budget per tenant", "Lowest margin first.", margin, `<button type="button" class="btn-quiet btn-quiet--small" data-export="margin">${icon("i-download")}Export CSV</button>`, "mt")}
       <div class="grid g-2 mt">${panel("Cost lines", "Entered by hand from provider invoices.", lines, can("money.manage") ? `<button class="r-btn r-btn--small" type="button" data-act="add-cost">${icon("i-plus")}Add a cost line</button>` : "")}${panel("AWS", "Spend by service.", aws)}</div>
       ${notice("Live model spend per day (J3) needs metering: CM's live turns do not record tokens yet. It arrives with metering in v2; until then, record each provider's monthly invoice as a cost line.", "", "i-cpu")}`, "Money");
     const root = $(".page", main);
@@ -1477,7 +1529,7 @@
       body = `<div class="toolbar"><label class="tsearch"><span class="r-visually-hidden">Search</span>${icon("i-search")}<input class="r-input" type="search" data-q placeholder="Reason, target or tenant"></label>
           <label><span class="r-visually-hidden">Action</span><select class="r-select" data-f="action"><option value="">Every action</option>${actions.map((a) => `<option value="${esc(a)}">${esc(actionLabel(a))}</option>`).join("")}</select></label>
           <label><span class="r-visually-hidden">Person</span><select class="r-select" data-f="actor"><option value="">Everyone</option>${people.map((p) => `<option>${esc(p)}</option>`).join("")}</select></label>
-          <a class="btn-quiet btn-quiet--small" href="/api/export?kind=audit">${icon("i-download")}Export CSV</a></div>
+          <button type="button" class="btn-quiet btn-quiet--small" data-export="audit">${icon("i-download")}Export CSV</button></div>
         <div class="t-wrap"><table class="t"><thead><tr><th>When</th><th>Who</th><th>What</th><th>Tenant</th><th>Reason</th></tr></thead><tbody></tbody></table></div><div class="t-foot"></div>`;
     }
     main.innerHTML = pageShell(`Access and <span class="r-under">audit.</span>`, "Who may do what, and everything they did.", head + body, "Govern",

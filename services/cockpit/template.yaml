@@ -2,11 +2,12 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   MEET_RUDI platform cockpit (docs/platform/cockpit.md): the platform team's console for every
-  Rudi clone. One Lambda serves the page, its files and its API from the same Function URL in
-  eu-central-1, so the page makes no cross-site and no third-party request. Each page view or
-  action is one short run; nothing runs between requests. State lives as JSON under
-  platform/cockpit/ in the EU data bucket. Uses the console-made meetrudi-lambda-runner role; no
-  IAM resources here (the platform boundary does not exist yet, infra/iam/README.md §0).
+  Rudi clone. One Lambda serves the page, its files and its API from the same origin in
+  eu-central-1: its Function URL and, once its certificate exists, admin.meetrudi.eu through a
+  regional API Gateway custom domain. A copy of the page on GitHub Pages calls the same API
+  (decision #50). Each page view or action is one short run; nothing runs between requests.
+  State lives as JSON under platform/cockpit/ in the EU data bucket. Uses the console-made
+  meetrudi-lambda-runner role; no IAM resources here (infra/iam/README.md §0).
 
 Parameters:
   Release:
@@ -28,6 +29,25 @@ Parameters:
     Description: >
       Comma-separated addresses of the first super-admins. They set their password with
       "First time here?"; everyone else is invited from the cockpit.
+  PagesUrl:
+    Type: String
+    Default: "https://meet-rudi.github.io/start-up-app/cockpit/"
+    Description: >
+      The GitHub Pages copy of the page (services/cockpit/build_pages.py). Its origin alone may
+      call the API across sites, with a bearer token instead of the cookie. Empty: nobody.
+  # admin.meetrudi.eu (USER-TODO #8). Both empty: no custom domain, only the Function URL.
+  CustomDomain:
+    Type: String
+    Default: ""
+  CertificateArn:
+    Type: String
+    Default: ""
+    Description: ACM certificate for CustomDomain, issued in eu-central-1 (regional endpoint).
+
+Conditions:
+  HasDomain: !And
+    - !Not [!Equals [!Ref CustomDomain, ""]]
+    - !Not [!Equals [!Ref CertificateArn, ""]]
 
 Resources:
 
@@ -75,8 +95,9 @@ Resources:
           COCKPIT_ADMINS: !Ref Admins
           COCKPIT_DATA: /opt/cockpit_data
           COCKPIT_STATIC: /opt/static
+          COCKPIT_PAGES_URL: !Ref PagesUrl
       # Public URL; the cockpit's own sign-in (password + e-mailed code) guards every API call.
-      # No CORS: the page is served from this same origin.
+      # CORS is the handler's, for the Pages origin only, so none is configured here.
       FunctionUrlConfig:
         AuthType: NONE
       Tags:
@@ -84,7 +105,92 @@ Resources:
         service: cockpit
         cost-center: platform
 
+  # ------------------------------------------------------------------ admin.meetrudi.eu
+  # An HTTP API in front of the same function: the 2.0 payload a Function URL sends, so the
+  # handler needs no change; the Host is admin.meetrudi.eu, so the page and its cookie stay
+  # same-origin there. Regional, in eu-central-1. Its execute-api address is switched off.
+  HttpApi:
+    Type: AWS::ApiGatewayV2::Api
+    Condition: HasDomain
+    Properties:
+      Name: meetrudi-internal-prod-cockpit-api
+      ProtocolType: HTTP
+      DisableExecuteApiEndpoint: true
+      Tags:
+        env: prod
+        service: cockpit
+        cost-center: platform
+
+  HttpApiIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Condition: HasDomain
+    Properties:
+      ApiId: !Ref HttpApi
+      IntegrationType: AWS_PROXY
+      IntegrationUri: !GetAtt CockpitFunction.Arn
+      PayloadFormatVersion: "2.0"
+      TimeoutInMillis: 30000
+
+  HttpApiRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Condition: HasDomain
+    Properties:
+      ApiId: !Ref HttpApi
+      RouteKey: $default
+      Target: !Sub "integrations/${HttpApiIntegration}"
+
+  HttpApiStage:
+    Type: AWS::ApiGatewayV2::Stage
+    Condition: HasDomain
+    Properties:
+      ApiId: !Ref HttpApi
+      StageName: $default
+      AutoDeploy: true
+      DefaultRouteSettings:
+        ThrottlingBurstLimit: 50
+        ThrottlingRateLimit: 20
+
+  HttpApiInvoke:
+    Type: AWS::Lambda::Permission
+    Condition: HasDomain
+    Properties:
+      FunctionName: !Ref CockpitFunction
+      Action: lambda:InvokeFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub "arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${HttpApi}/*"
+
+  AdminDomain:
+    Type: AWS::ApiGatewayV2::DomainName
+    Condition: HasDomain
+    Properties:
+      DomainName: !Ref CustomDomain
+      DomainNameConfigurations:
+        - CertificateArn: !Ref CertificateArn
+          EndpointType: REGIONAL
+          SecurityPolicy: TLS_1_2
+      Tags:
+        env: prod
+        service: cockpit
+        cost-center: platform
+
+  AdminDomainMapping:
+    Type: AWS::ApiGatewayV2::ApiMapping
+    Condition: HasDomain
+    DependsOn: AdminDomain
+    Properties:
+      ApiId: !Ref HttpApi
+      DomainName: !Ref CustomDomain
+      Stage: !Ref HttpApiStage
+
 Outputs:
   CockpitUrl:
     Description: Open this to sign in to the platform cockpit.
     Value: !GetAtt CockpitFunctionUrl.FunctionUrl
+  AdminUrl:
+    Condition: HasDomain
+    Description: The cockpit at its own name.
+    Value: !Sub "https://${CustomDomain}/"
+  AdminDnsTarget:
+    Condition: HasDomain
+    Description: Point a CNAME for CustomDomain at this (GoDaddy, USER-TODO #8).
+    Value: !GetAtt AdminDomain.RegionalDomainName
