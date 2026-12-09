@@ -37,6 +37,20 @@
      and attach it to the user `rudi-deployer`.
 - Tell Claude when done; CLAUDE.md §7 then allows template-made platform roles.
 
+### 3. Let the deployer create tenant keys and salts (blocks Healthiest)
+
+- **Blocks:** Healthiest on WhatsApp. Its key and pseudonym salt
+  (`python deploy.py tenant-keys-healthiest`) failed on 2026-12-09 because `rudi-deployer` may
+  not create KMS keys or secrets. Without the salt the edge cannot derive anyone's pseudonym,
+  so it serves nobody.
+- **How:** Console → IAM → Policies → **Create policy** → JSON → paste
+  [`infra/iam/rudi-deployer.tenant-keys-add.json`](infra/iam/rudi-deployer.tenant-keys-add.json)
+  → name `meetrudi-deployer-tenant-keys` → **Create**. Then IAM → Users → `rudi-deployer` →
+  **Add permissions** → Attach policies directly → `meetrudi-deployer-tenant-keys` → **Add**.
+- None of it lets the deployer read a salt (`GetSecretValue`) or use a key (`Decrypt`); the key
+  policy gives use of the key to `meetrudi-lambda-runner` only.
+- Tell Claude when done; Claude then deploys the key stack and finishes the set-up.
+
 ### 4. Groq: move off the free tier
 
 - **Blocks:** call turns staying fast. The free tier gives 8,000 tokens a minute per model; a call

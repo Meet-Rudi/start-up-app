@@ -43,8 +43,21 @@ ENDPOINT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 CONTENT_SID_RE = re.compile(r"^HX[0-9a-fA-F]{32}$")
 TEMPLATE_KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._@-]{0,79}$")
 VARIABLE_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,20}$")
-# The one token a template variable may carry besides fixed text (contracts.TemplateRef).
+# The tokens a template variable may carry instead of fixed text (contracts.TemplateRef). Each
+# is a whole value, resolved at send time: the clone's persona name, or the person's goal from
+# their conversation state (personal: resolved per message, never stored in settings or logged).
 PERSONA_TOKEN = "{persona_name}"
+GOAL_TOKEN = "{goal}"
+TEMPLATE_TOKENS = (PERSONA_TOKEN, GOAL_TOKEN)
+# Template purposes, in the order a check-in tries them: the goal template first, then (when no
+# goal is known yet) one without personal variables. CM's re-engagement does the same with one
+# template and a generic phrase ("ons afgesproken doel") in place of a missing goal.
+CHECK_IN = "check_in"
+CHECK_IN_NO_GOAL = "check_in_no_goal"
+CHECK_IN_PURPOSES = (CHECK_IN, CHECK_IN_NO_GOAL)
+PURPOSES = tuple(dict.fromkeys((*TEMPLATE_PURPOSES, *CHECK_IN_PURPOSES)))
+# Purposes whose templates may not carry a personal value.
+IMPERSONAL_PURPOSES = (CHECK_IN_NO_GOAL,)
 # Languages the platform catalogue has fixed texts for: a tenant may only serve these.
 KNOWN_LOCALES = tuple(sorted(PLATFORM_STRINGS))
 SETTINGS_FILE = "settings.json"
@@ -330,9 +343,9 @@ def validate_settings(s: TenantSettings) -> list[str]:
 def _template_problems(s: TenantSettings) -> list[str]:
     problems: list[str] = []
     for purpose, per_locale in s.templates.items():
-        if purpose not in TEMPLATE_PURPOSES:
+        if purpose not in PURPOSES:
             problems.append(
-                f"template purpose {purpose!r} is not one of {', '.join(TEMPLATE_PURPOSES)}"
+                f"template purpose {purpose!r} is not one of {', '.join(PURPOSES)}"
             )
         for loc, t in per_locale.items():
             where = f"templates.{purpose}.{loc}"
@@ -347,14 +360,20 @@ def _template_problems(s: TenantSettings) -> list[str]:
             for var, value in t.variables.items():
                 if not VARIABLE_NAME_RE.match(var):
                     problems.append(f"{where}: variable name {var!r} is not plain")
-                if value != PERSONA_TOKEN and (
+                if value not in TEMPLATE_TOKENS and (
                     "{" in value
                     or "}" in value
                     or not value.strip()
                     or len(value) > 200
                 ):
                     problems.append(
-                        f"{where}: variable {var!r} must be fixed text or {PERSONA_TOKEN}"
+                        f"{where}: variable {var!r} must be fixed text or one of "
+                        + ", ".join(TEMPLATE_TOKENS)
+                    )
+                if value == GOAL_TOKEN and purpose in IMPERSONAL_PURPOSES:
+                    problems.append(
+                        f"{where}: variable {var!r} may not be {GOAL_TOKEN}: a "
+                        f"{purpose} template holds no personal value"
                     )
     return problems
 

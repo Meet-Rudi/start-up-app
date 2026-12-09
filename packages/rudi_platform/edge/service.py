@@ -59,7 +59,7 @@ from .. import naming, timeline
 from ..gateway import AllRateLimited
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
 from ..memory.state import from_flat, to_flat
-from ..privacy.deid import AliasVault, redact, scrub_inbound
+from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
 from . import admission, cadence, forget
 from .contracts import (
     CHANNEL_WHATSAPP,
@@ -83,7 +83,15 @@ from .runtime import (
     connect_database,
     reading_records,
 )
-from .settings import E164_RE, PERSONA_TOKEN, SettingsError, TenantConfig, log_event
+from .settings import (
+    CHECK_IN_PURPOSES,
+    E164_RE,
+    GOAL_TOKEN,
+    PERSONA_TOKEN,
+    SettingsError,
+    TenantConfig,
+    log_event,
+)
 
 __all__ = [
     "AdminService",
@@ -95,7 +103,7 @@ __all__ = [
     "group_id",
 ]
 
-CHECK_IN_PURPOSE = "check_in"
+GOAL_MAX_CHARS = 120  # a goal in a template variable, cut at a word boundary
 REF_MEMORY = 25  # provider refs remembered per contact, per stage
 MAX_COMMITMENT_MINUTES = 24 * 60  # CM: a promise past the window is not a check-in
 SIMULATED_PREFIXES = ("+1000", "+999")  # numbers no person has (simulate/forget only)
@@ -109,6 +117,82 @@ Clock = Callable[[], datetime.datetime]
 
 
 # ------------------------------------------------------------------------------------ helpers
+def clip(text: str, limit: int) -> str:
+    """`text` cut to at most `limit` characters at a word boundary, with "…" when cut."""
+    if len(text) <= limit:
+        return text
+    head = text[: limit - 1]
+    if not text[limit - 1].isspace() and " " in head:
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(" ,.;:-–") + "…"
+
+
+def goal_text(contact: Contact) -> str:
+    """The person's goal for a template variable, or "" when none is known yet.
+
+    goal-setting writes it to the conversation memory field `goal` (top level of the flat state,
+    kept across sessions), de-identified as the model saw it. Names come back from the contact's
+    vault (restore_outbound); a name the vault no longer holds is dropped rather than sent as a
+    placeholder. One line (WhatsApp refuses new lines and tabs in a variable), at most
+    GOAL_MAX_CHARS. Personal: never log or store what this returns."""
+    state = contact.state if isinstance(contact.state, Mapping) else {}
+    raw = state.get("goal")
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    restored = restore_outbound(AliasVault.from_dict(contact.vault), raw, fallback="")
+    return clip(" ".join(restored.split()), GOAL_MAX_CHARS)
+
+
+@dataclass(frozen=True)
+class TemplateChoice:
+    """The check-in template for one person, or why there is none ("no_template": none
+    configured for their language; "template_unresolved": none whose variables resolve)."""
+
+    template: TemplateRef | None = None
+    purpose: str = ""
+    variables: dict[str, str] = dataclasses.field(default_factory=dict)
+    reason: str = ""
+
+
+def resolve_variables(
+    template: TemplateRef, contact: Contact, persona: str | None
+) -> dict[str, str] | None:
+    """`template.variables` with its tokens filled in, or None if one resolves to nothing (an
+    empty variable is never sent). `persona` None leaves {persona_name} as it is (a check only)."""
+    out: dict[str, str] = {}
+    for var, value in template.variables.items():
+        if value == PERSONA_TOKEN:
+            filled = value if persona is None else persona
+        elif value == GOAL_TOKEN:
+            filled = goal_text(contact)
+        else:
+            filled = value
+        if not filled.strip():
+            return None
+        out[var] = filled
+    return out
+
+
+def choose_template(
+    templates: Mapping[str, Mapping[str, TemplateRef]],
+    contact: Contact,
+    locale: str,
+    persona: str | None,
+) -> TemplateChoice:
+    """The first check-in purpose (CHECK_IN_PURPOSES: the goal template, then the no-goal one)
+    with a template for `locale` whose variables all resolve."""
+    configured = False
+    for purpose in CHECK_IN_PURPOSES:
+        template = templates.get(purpose, {}).get(locale)
+        if template is None:
+            continue
+        configured = True
+        variables = resolve_variables(template, contact, persona)
+        if variables is not None:
+            return TemplateChoice(template, purpose, variables)
+    return TemplateChoice(reason="template_unresolved" if configured else "no_template")
+
+
 def group_id(our_address: str, their_address: str) -> str:
     """The FIFO group of one person's conversation with one of our numbers."""
     pair = f"{normalize_address(our_address)}|{normalize_address(their_address)}"
@@ -1029,22 +1113,21 @@ class EdgeService:
         """Outside the window: the approved template for the person's language, or nothing."""
         settings = rt.settings
         locale = contact.locale or settings.default_locale
-        template = settings.templates.get(CHECK_IN_PURPOSE, {}).get(locale)
+        choice = choose_template(
+            settings.templates, contact, locale, rt.persona_name(contact.persona_key)
+        )
+        template, variables = choice.template, choice.variables
         if template is None:
             log_event(
                 log,
-                "no_template",
+                choice.reason,
                 level=logging.WARNING,
                 tenant=rt.slug,
+                user=contact.user_id,
                 locale=_label(locale),
             )
-            result.reason = "no_template"
+            result.reason = choice.reason
             return result
-        persona = rt.persona_name(contact.persona_key)
-        variables = {
-            name: persona if value == PERSONA_TOKEN else value
-            for name, value in template.variables.items()
-        }
         turn_id = new_id(Cat.TURN)
         sent = self.channel.send_template(
             settings.sender, contact.handle, template, variables
@@ -1071,7 +1154,8 @@ class EdgeService:
             self._turn_record(
                 rt, contact, turn_id, "proactive", "replied" if sent.ok else "failed", now,
                 contact.stage or None, contact.stage or None,
-                {"check_in": kind, "template": template.template_key}, None, "",
+                {"check_in": kind, "template": template.template_key,
+                 "purpose": choice.purpose}, None, "",
             ),
         )  # fmt: skip
         if sent.ok:
@@ -1262,14 +1346,14 @@ class SchedulerService:
         if not contact.handle:
             totals["skipped"] += 1
             return
-        if not contact.in_window(now) and locale not in settings.templates.get(
-            CHECK_IN_PURPOSE, {}
-        ):
-            totals["skipped"] += 1
-            log_event(
-                log, "no_template", tenant=slug, user=user_id, locale=_label(locale)
-            )
-            return
+        if not contact.in_window(now):
+            choice = choose_template(settings.templates, contact, locale, None)
+            if choice.template is None:
+                totals["skipped"] += 1
+                log_event(
+                    log, choice.reason, tenant=slug, user=user_id, locale=_label(locale)
+                )
+                return
         since = p.since.astimezone(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
         self.sqs.send_message(
             QueueUrl=self.config.queue_url,

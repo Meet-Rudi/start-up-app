@@ -60,8 +60,9 @@ class TemplateRef:
     template_key: (
         str  # stable label stored with the message, e.g. "rudi-readdress-1@nl"
     )
-    # Twilio ContentVariables. Values are fixed texts or the token "{persona_name}"; never
-    # personal data.
+    # Twilio ContentVariables. Values are fixed texts or a token: "{persona_name}", or "{goal}"
+    # (the person's goal from the engine state, filled at send time, never stored here or
+    # logged; a check-in whose token cannot be filled is skipped). Never personal data as text.
     variables: Mapping[str, str] = field(default_factory=dict)
 
 

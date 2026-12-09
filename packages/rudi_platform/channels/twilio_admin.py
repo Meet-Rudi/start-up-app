@@ -115,15 +115,35 @@ def _whatsapp_approval(item: Mapping[str, Any]) -> dict[str, str]:
     }
 
 
+def _bodies(types: Any) -> dict[str, str]:
+    """The text of each content type that has one: its "body" (twilio/text, twilio/media,
+    quick-reply, call-to-action, list-picker, whatsapp/card, …), else its "title" (twilio/card).
+    Types without text (e.g. whatsapp/authentication) are left out."""
+    if not isinstance(types, Mapping):
+        return {}
+    out: dict[str, str] = {}
+    for kind in sorted(types):
+        spec = types[kind]
+        if isinstance(spec, Mapping):
+            text = _text(spec.get("body")) or _text(spec.get("title"))
+            if text:
+                out[str(kind)] = text
+    return out
+
+
 def _template(item: Mapping[str, Any]) -> dict[str, Any]:
     variables = item.get("variables")
     types = item.get("types")
+    bodies = _bodies(types)
     return {
         "sid": _text(item.get("sid")),
         "friendly_name": _text(item.get("friendly_name")),
         "language": _text(item.get("language")),
         "variables": dict(variables) if isinstance(variables, Mapping) else {},
         "types": sorted(types) if isinstance(types, Mapping) else [],
+        # twilio/text's body when there is one, else the first type's text; "" when none.
+        "body": bodies.get("twilio/text") or next(iter(bodies.values()), ""),
+        "bodies": bodies,
         "whatsapp": _whatsapp_approval(item),
     }
 
@@ -185,7 +205,9 @@ class TwilioAdmin:
     # ------------------------------------------------------------------------------- templates
     def list_templates(self, *, approved_only: bool = True) -> list[dict[str, Any]]:
         """Content templates: sid, friendly_name, language, variables, types (the keys of
-        Twilio's "types"), and whatsapp {name, category, status, rejection_reason}.
+        Twilio's "types"), body (the template's text with its {{n}} placeholders: twilio/text's
+        body, else another type's), bodies ({type: text} for every type with text), and
+        whatsapp {name, category, status, rejection_reason}.
         approved_only keeps those whose WhatsApp status is "approved"."""
         rows = [
             _template(item)

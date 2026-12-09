@@ -1,0 +1,35 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "TenantKeysCreate",
+      "Effect": "Allow",
+      "Action": ["kms:CreateKey", "kms:ListAliases", "secretsmanager:GetRandomPassword"],
+      "Resource": "*"
+    },
+    {
+      "Sid": "TenantKeysManage",
+      "Effect": "Allow",
+      "Action": [
+        "kms:DescribeKey", "kms:GetKeyPolicy", "kms:PutKeyPolicy", "kms:EnableKeyRotation",
+        "kms:GetKeyRotationStatus", "kms:TagResource", "kms:UntagResource",
+        "kms:ListResourceTags", "kms:UpdateKeyDescription", "kms:CreateAlias",
+        "kms:DeleteAlias", "kms:UpdateAlias"
+      ],
+      "Resource": [
+        "arn:aws:kms:eu-central-1:949753869755:key/*",
+        "arn:aws:kms:eu-central-1:949753869755:alias/meetrudi-tenant-*"
+      ]
+    },
+    {
+      "Sid": "TenantSaltsCreate",
+      "Effect": "Allow",
+      "Action": [
+        "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret",
+        "secretsmanager:UpdateSecret", "secretsmanager:TagResource",
+        "secretsmanager:UntagResource"
+      ],
+      "Resource": "arn:aws:secretsmanager:eu-central-1:949753869755:secret:meetrudi/tenant/*"
+    }
+  ]
+}

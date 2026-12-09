@@ -359,6 +359,32 @@ class BootstrapTest(unittest.TestCase):
         self.assertNotIn(SENDER, shown)
         self.assertIn(tool.mask(SENDER), shown)
 
+    def test_goal_and_no_goal_check_in_templates(self) -> None:
+        self.run_bootstrap()
+        goal_sid, intro_sid = "HX" + "6c03" * 8, "HX" + "295e" * 8
+
+        def templates(*var: str, purpose: str | None = None, sid: str = goal_sid) -> str:
+            args = argparse.Namespace(slug="healthiest", check_in=[f"nl={sid}:goal-1@nl"],
+                                      var=list(var), purpose=purpose)
+            return quiet(tool.cmd_templates, args, self.docs, self.s3)
+
+        out = templates("nl:1={goal}")
+        stored = self.s3.json(settings_key("healthiest"))["templates"]
+        self.assertEqual(stored["check_in"]["nl"]["variables"], {"1": "{goal}"})
+        self.assertIn("no goal yet", out)
+        # A no-goal template may not carry the goal; nothing is written.
+        with self.assertRaises(tool.ToolError):
+            templates("nl:1={goal}", purpose="check_in_no_goal", sid=intro_sid)
+        out = templates("nl:1=ons afgesproken doel", purpose="check_in_no_goal")
+        stored = self.s3.json(settings_key("healthiest"))["templates"]
+        self.assertEqual(stored["check_in_no_goal"]["nl"]["variables"],
+                         {"1": "ons afgesproken doel"})
+        self.assertEqual(stored["check_in"]["nl"]["variables"], {"1": "{goal}"})  # kept
+        self.assertNotIn("no goal yet", out)
+        refs = tool.parse_check_ins([f"nl={goal_sid}"], [], "healthiest", ("nl",),
+                                    "check_in_no_goal")
+        self.assertTrue(refs["nl"].template_key.startswith("check-in-no-goal-"))
+
     def test_number_of_another_tenant_stops_before_any_write(self) -> None:
         self.s3.put_json(ROUTES_KEY, {"routes": [{"channel": "whatsapp", "address": SENDER,
                                                   "tenant": "other", "clone": "rudi"}]})

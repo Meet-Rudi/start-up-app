@@ -145,16 +145,17 @@ Resources:
 
   # The runner role may use both queues: a resource policy, so the role's own (console-made)
   # policy needs no change. HTTPS only.
+  # The runner role may use the inbound queue (resource policy: no console IAM change).
+  # SQS takes one queue per policy statement, so each queue has its own policy.
   InboundQueuePolicy:
     Type: AWS::SQS::QueuePolicy
     Properties:
       Queues:
         - !Ref InboundQueue
-        - !Ref InboundDlq
       PolicyDocument:
         Version: "2012-10-17"
         Statement:
-          - Sid: RunnerRoleUsesEdgeQueues
+          - Sid: RunnerRoleUsesEdgeQueue
             Effect: Allow
             Principal:
               AWS: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
@@ -164,16 +165,42 @@ Resources:
               - sqs:DeleteMessage
               - sqs:GetQueueAttributes
               - sqs:ChangeMessageVisibility
-            Resource:
-              - !GetAtt InboundQueue.Arn
-              - !GetAtt InboundDlq.Arn
+            Resource: !GetAtt InboundQueue.Arn
           - Sid: HttpsOnly
             Effect: Deny
             Principal: "*"
             Action: "sqs:*"
-            Resource:
-              - !GetAtt InboundQueue.Arn
-              - !GetAtt InboundDlq.Arn
+            Resource: !GetAtt InboundQueue.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # The same for its dead-letter queue.
+  # SQS takes one queue per policy statement, so each queue has its own policy.
+  InboundDlqPolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref InboundDlq
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RunnerRoleUsesEdgeQueue
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - sqs:ChangeMessageVisibility
+            Resource: !GetAtt InboundDlq.Arn
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "sqs:*"
+            Resource: !GetAtt InboundDlq.Arn
             Condition:
               Bool:
                 aws:SecureTransport: "false"

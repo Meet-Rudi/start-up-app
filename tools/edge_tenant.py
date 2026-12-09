@@ -7,6 +7,7 @@ Run on the operator's machine, always with the rudi-deployer profile (any other 
     python tools/edge_tenant.py bootstrap <slug> --request <prs_…> --sender <+E.164> [--default-locale nl]
     python tools/edge_tenant.py templates <slug> --check-in <locale>=<HX…>[:<template_key>] ...
                                           [--var <locale>:<name>=<value> ...]
+                                          [--purpose check_in|check_in_no_goal]
     python tools/edge_tenant.py admission <slug> open|enrolled
     python tools/edge_tenant.py pause <slug> [--checkins-only]
     python tools/edge_tenant.py unpause <slug> [--checkins-only]
@@ -63,7 +64,12 @@ from rudi_platform.edge.contracts import (
 )
 from rudi_platform.edge.routing import ROUTES_KEY, normalize_address, parse_routes
 from rudi_platform.edge.settings import (
+    CHECK_IN,
+    CHECK_IN_NO_GOAL,
+    CHECK_IN_PURPOSES,
     E164_RE,
+    GOAL_TOKEN,
+    PERSONA_TOKEN,
     SettingsError,
     identity_from_dict,
     identity_key,
@@ -87,7 +93,6 @@ STAGE, CELL = "prod", "pool"
 DEFAULT_LOCALE = "nl"
 DEFAULT_ADMISSION = "open"
 DEFAULT_MODEL_ENDPOINTS = ("ovh-gpt-oss-120b", "ovh-gpt-oss-20b", "ovh-llama-3.3-70b")
-CHECK_IN = "check_in"
 ACTOR = {"id": "", "display_name": f"tools/edge_tenant.py ({PROFILE})"}
 CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
                  ".json": "application/json"}
@@ -233,10 +238,13 @@ def _settings_changes(old: TenantSettings | None, new: TenantSettings) -> list[s
 
 
 def parse_check_ins(
-    items: Iterable[str], variables: Iterable[str], slug: str, locales: tuple[str, ...]
+    items: Iterable[str], variables: Iterable[str], slug: str, locales: tuple[str, ...],
+    purpose: str = CHECK_IN,
 ) -> dict[str, TemplateRef]:
-    """--check-in <locale>=<HX…>[:<template_key>] and --var <locale>:<name>=<value>."""
+    """--check-in <locale>=<HX…>[:<template_key>] and --var <locale>:<name>=<value>, for one
+    template purpose (the default key names it)."""
     out: dict[str, TemplateRef] = {}
+    prefix = purpose.replace("_", "-")
     for item in items:
         locale, sep, rest = item.partition("=")
         locale = locale.strip()
@@ -249,7 +257,7 @@ def parse_check_ins(
             raise ToolError(f"--check-in names {locale!r} twice")
         sid = sid.strip()
         out[locale] = TemplateRef(
-            content_sid=sid, template_key=key.strip() or f"check-in-{sid[-8:].lower()}@{locale}"
+            content_sid=sid, template_key=key.strip() or f"{prefix}-{sid[-8:].lower()}@{locale}"
         )
     found: dict[str, dict[str, str]] = {}
     for item in variables:
@@ -479,19 +487,30 @@ def cmd_templates(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
     if not args.check_in:
         raise ToolError("give at least one --check-in <locale>=<ContentSid>[:<key>]")
 
+    purpose = args.purpose or CHECK_IN
+
     def fn(s: TenantSettings) -> TenantSettings:
-        refs = parse_check_ins(args.check_in, args.var or [], args.slug, s.locales)
+        refs = parse_check_ins(args.check_in, args.var or [], args.slug, s.locales, purpose)
         templates = {p: dict(per) for p, per in s.templates.items()}
-        templates.setdefault(CHECK_IN, {}).update(refs)
+        templates.setdefault(purpose, {}).update(refs)
         return dataclasses.replace(s, templates=templates)
 
     _old, new = change_settings(docs, args.slug, fn)
-    for loc, t in sorted(new.templates.get(CHECK_IN, {}).items()):
-        print(f"check_in@{loc}: {t.content_sid} as {t.template_key}"
-              + (f", variables {sorted(t.variables)}" if t.variables else ""))
-    missing = [loc for loc in new.locales if loc not in new.templates.get(CHECK_IN, {})]
+    for p in CHECK_IN_PURPOSES:
+        for loc, t in sorted(new.templates.get(p, {}).items()):
+            print(f"{p}@{loc}: {t.content_sid} as {t.template_key}"
+                  + (f", variables {dict(sorted(t.variables.items()))}" if t.variables else ""))
+    missing = [loc for loc in new.locales
+               if not any(loc in new.templates.get(p, {}) for p in CHECK_IN_PURPOSES)]
     if missing:
         print(f"  no check-in template yet for: {', '.join(missing)} (those check-ins are skipped)")
+    goal_only = [loc for loc, t in sorted(new.templates.get(CHECK_IN, {}).items())
+                 if GOAL_TOKEN in t.variables.values()
+                 and loc not in new.templates.get(CHECK_IN_NO_GOAL, {})]
+    if goal_only:
+        print(f"  {', '.join(goal_only)}: people with no goal yet get no check-in out of the "
+              f"window (the {CHECK_IN} template needs {GOAL_TOKEN}; no {CHECK_IN_NO_GOAL} "
+              "template)")
 
 
 def cmd_admission(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
@@ -573,7 +592,12 @@ def _parser() -> argparse.ArgumentParser:
     t.add_argument("slug")
     t.add_argument("--check-in", action="append", metavar="LOCALE=HX…[:KEY]")
     t.add_argument("--var", action="append", metavar="LOCALE:NAME=VALUE",
-                   help="a fixed text or {persona_name}; never personal data")
+                   help=f"a fixed text, {PERSONA_TOKEN} or {GOAL_TOKEN} (the person's goal, "
+                        "filled in per message; not in a check_in_no_goal template); never "
+                        "personal data itself")
+    t.add_argument("--purpose", choices=CHECK_IN_PURPOSES, default=CHECK_IN,
+                   help=f"{CHECK_IN} (default; tried first) or {CHECK_IN_NO_GOAL} (used when "
+                        f"the {CHECK_IN} template cannot be filled, e.g. no goal yet)")
     a = sub.add_parser("admission", help="open: anyone who writes; enrolled: invitation code")
     a.add_argument("slug")
     a.add_argument("mode", choices=("open", "enrolled"))

@@ -44,10 +44,14 @@ from rudi_platform.edge.language import guess_locale
 from rudi_platform.edge.routing import ROUTES_KEY, RouteTable, parse_routes
 from rudi_platform.edge.runtime import AwsClients, EdgeConfig, TenantRuntimes
 from rudi_platform.edge.service import (
+    GOAL_MAX_CHARS,
     AdminService,
     EdgeService,
     SchedulerService,
     accepts,
+    choose_template,
+    clip,
+    goal_text,
     group_id,
     mask_number,
 )
@@ -59,6 +63,7 @@ from rudi_platform.edge.settings import (
     settings_from_dict,
     settings_key,
     settings_to_dict,
+    validate_settings,
 )
 from rudi_platform.engine import DictAssetStore, TurnEngine, TurnOutcome, load_clone
 from rudi_platform.gateway import ModelGateway, StaticSecrets
@@ -903,6 +908,138 @@ def body_handle(case, body):
     return case.records.contacts[body["user_id"]].handle
 
 
+def make_contact(**fields):
+    zeros = "0" * 32
+    base = {
+        "user_id": uid(),
+        "conversation_id": "cnv_" + zeros,
+        "tenant_id": "ten_" + zeros,
+        "clone_id": "cln_" + zeros,
+        "channel": "whatsapp",
+        "handle": ALICE,
+        "locale": "en",
+        "timezone": "",
+        "created_at": iso(NOW),
+        "admitted_via": "open",
+    }
+    return Contact(**(base | fields))
+
+
+GOAL_EN = TemplateRef(HX, "rudi-reengage-goal@en", {"1": "{goal}"})
+PLAIN_EN = TemplateRef(
+    "HX" + "1" * 32, "rudi-checkin-plain@en", {"1": "{persona_name}"}
+)
+GOAL = "elke avond rond 20u vijf minuten\n rug-oefeningen\tdoen met <|Person_A|>"
+VAULT = {"mapping": {"Jan": "Person_A"}}
+
+
+class GoalTemplates(Harness):
+    """{goal} in a template variable, and the no-goal purpose after it (CM's re-engagement)."""
+
+    seed = CheckIns.seed
+
+    def due_out_of_window(self, goal=None, **templates):
+        self.configure(templates=templates)
+        contact = self.seed(vault=VAULT)
+        contact.state["goal"] = goal
+        self.records.contacts[contact.user_id] = contact
+        self.now = NOW + datetime.timedelta(days=3, hours=8)
+
+    def test_the_goal_is_restored_on_one_line_and_never_logged(self):
+        self.due_out_of_window(GOAL, check_in={"en": GOAL_EN})
+        with self.assertLogs("rudi_platform.edge.service", level="DEBUG") as logs:
+            result = self.edge.check_in(SLUG, uid())
+        self.assertEqual(result.template_key, "rudi-reengage-goal@en")
+        [sent] = self.channel.sent
+        expected = "elke avond rond 20u vijf minuten rug-oefeningen doen met Jan"
+        self.assertEqual(sent["variables"], {"1": expected})
+        logged = "\n".join(logs.output)
+        for secret in ("Jan", "rug-oefeningen", "Person_A"):
+            self.assertNotIn(secret, logged)
+        out = [m for _, m in self.records.messages if m.direction == "out"][-1]
+        self.assertEqual(out.text, "")  # the goal is not stored again
+        self.assertEqual(self.records.turns[-1][1].guard["purpose"], "check_in")
+
+    def test_without_a_goal_the_check_in_is_skipped(self):
+        self.due_out_of_window(None, check_in={"en": GOAL_EN})
+        scheduler = SchedulerService(
+            config=self.config,
+            routes=self.routes,
+            tenant_config=self.tenant_config,
+            records_for=lambda slug: self.records,
+            sqs=self.sqs,
+            clock=lambda: self.now,
+        )
+        totals = scheduler.run({})
+        self.assertEqual(
+            (totals["due"], totals["skipped"], totals["enqueued"]), (1, 1, 0)
+        )
+        result = self.edge.check_in(SLUG, uid())
+        self.assertEqual(
+            (result.outcome, result.reason), ("skipped", "template_unresolved")
+        )
+        self.assertEqual(self.channel.sent, [])
+
+    def test_without_a_goal_the_no_goal_template_is_used(self):
+        self.due_out_of_window(
+            None, check_in={"en": GOAL_EN}, check_in_no_goal={"en": PLAIN_EN}
+        )
+        result = self.edge.check_in(SLUG, uid())
+        self.assertEqual(result.template_key, "rudi-checkin-plain@en")
+        self.assertEqual(self.channel.sent[0]["variables"], {"1": "Rudi"})
+        self.assertEqual(self.records.turns[-1][1].guard["purpose"], "check_in_no_goal")
+
+    def test_choosing_and_filling_in(self):
+        both = {"check_in": {"en": GOAL_EN}, "check_in_no_goal": {"en": PLAIN_EN}}
+        with_goal = make_contact(state={"goal": GOAL}, vault=VAULT)
+        choice = choose_template(both, with_goal, "en", "Rudi")
+        self.assertEqual((choice.purpose, choice.template), ("check_in", GOAL_EN))
+        # A name the vault no longer holds is dropped, never sent as a placeholder.
+        forgotten = make_contact(state={"goal": GOAL})
+        self.assertTrue(goal_text(forgotten).endswith("doen met"))
+        for state in ({}, {"goal": None}, {"goal": "  "}, {"goal": "<|Person_B|>"}):
+            with self.subTest(state=state):
+                c = make_contact(state=state, vault=VAULT)
+                self.assertEqual(
+                    choose_template(both, c, "en", "Rudi").purpose, "check_in_no_goal"
+                )
+                self.assertEqual(
+                    choose_template(
+                        {"check_in": {"en": GOAL_EN}}, c, "en", "Rudi"
+                    ).reason,
+                    "template_unresolved",
+                )
+        self.assertEqual(
+            choose_template(both, with_goal, "nl", "Rudi").reason, "no_template"
+        )
+        long_goal = make_contact(
+            state={"goal": "elke dag " + "wandelen en fietsen " * 12}
+        )
+        text = goal_text(long_goal)
+        self.assertLessEqual(len(text), GOAL_MAX_CHARS)
+        self.assertTrue(text.endswith(("fietsen…", "wandelen…")), text)
+        self.assertEqual(clip("kort", 120), "kort")
+        self.assertEqual(clip("een twee drie", 10), "een twee…")
+
+    def test_settings_allow_the_goal_only_where_it_belongs(self):
+        ok = settings(
+            templates={
+                "check_in": {"en": GOAL_EN},
+                "check_in_no_goal": {"en": PLAIN_EN},
+            }
+        )
+        self.assertEqual(validate_settings(ok), [])
+        bad = settings(
+            templates={
+                "check_in_no_goal": {"en": GOAL_EN},
+                "reminder": {"en": PLAIN_EN},
+            }
+        )
+        joined = " ".join(validate_settings(bad))
+        self.assertIn("may not be {goal}", joined)
+        self.assertIn("'reminder'", joined)
+
+
 class CadenceRules(unittest.TestCase):
     """cadence.plan with the tenant time zone; `evening` is 19:30 in Brussels, after anyone's
     spread start (09:00 + at most 599 minutes) and before 20:00."""
@@ -912,20 +1049,7 @@ class CadenceRules(unittest.TestCase):
         self.evening = datetime.datetime(2026, 12, 10, 18, 30, tzinfo=UTC)  # Thursday
 
     def contact(self, **fields):
-        zeros = "0" * 32
-        base = {
-            "user_id": uid(),
-            "conversation_id": "cnv_" + zeros,
-            "tenant_id": "ten_" + zeros,
-            "clone_id": "cln_" + zeros,
-            "channel": "whatsapp",
-            "handle": ALICE,
-            "locale": "en",
-            "timezone": "",
-            "created_at": iso(NOW),
-            "admitted_via": "open",
-        }
-        return Contact(**(base | fields))
+        return make_contact(**fields)
 
     def ago(self, hours, at=None):
         return iso((at or self.evening) - datetime.timedelta(hours=hours))

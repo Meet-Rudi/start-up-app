@@ -508,6 +508,8 @@ class AdminTemplatesTest(unittest.TestCase):
         self.assertEqual(first["language"], "nl")
         self.assertEqual(first["variables"], {"1": "Rudi"})
         self.assertEqual(first["types"], ["twilio/text"])
+        self.assertEqual(first["body"], "Hoi, {{1}} hier.")
+        self.assertEqual(first["bodies"], {"twilio/text": "Hoi, {{1}} hier."})
         self.assertEqual(
             first["whatsapp"],
             {
@@ -517,6 +519,26 @@ class AdminTemplatesTest(unittest.TestCase):
                 "rejection_reason": "",
             },
         )
+
+    def test_text_of_other_content_types(self) -> None:
+        card = template_item("5", "approved")
+        card["types"] = {
+            "twilio/card": {"title": "Hoi {{1}}", "subtitle": "x"},
+            "whatsapp/card": {"body": "Hoi {{1}}, hoe gaat het?", "footer": "Rudi"},
+            "whatsapp/authentication": {"code_expiration_minutes": 5},
+        }
+        bare = template_item("6", "approved")
+        bare["types"] = {"whatsapp/authentication": {"code_expiration_minutes": 5}}
+        url = f"{CONTENT}?PageSize=100"
+        fake = FakeTransport({("GET", url): page("contents", [card, bare], None)})
+        with_text, without = admin(fake).list_templates()
+        self.assertEqual(
+            with_text["bodies"],
+            {"twilio/card": "Hoi {{1}}", "whatsapp/card": "Hoi {{1}}, hoe gaat het?"},
+        )
+        # No twilio/text: the first type's text.
+        self.assertEqual(with_text["body"], "Hoi {{1}}")
+        self.assertEqual((without["body"], without["bodies"]), ("", {}))
 
     def test_all_templates(self) -> None:
         rows = admin(self.fake()).list_templates(approved_only=False)
