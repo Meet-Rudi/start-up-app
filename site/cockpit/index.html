@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://kqnkytkg3cw37n7tixyj355vye0nuzyp.lambda-url.eu-central-1.on.aws; form-action 'self'; base-uri 'none'">
+<meta name="referrer" content="no-referrer">
+<meta name="cockpit-api" content="https://kqnkytkg3cw37n7tixyj355vye0nuzyp.lambda-url.eu-central-1.on.aws">
+<title>Rudi platform cockpit</title>
+<meta name="description" content="The Rudi platform team's cockpit: tenants, stages, war room, money.">
+<link rel="icon" href="static/brand/assets/favicon.png" type="image/png">
+<link rel="stylesheet" href="static/brand/rudi-brand.css?v=ec925c7">
+<link rel="stylesheet" href="static/cockpit.css?v=ec925c7">
+<!--
+  Rudi platform cockpit (services/cockpit; proposal and scope: docs/platform/cockpit.md).
+  Served with its API by meetrudi-internal-prod-cockpit in eu-central-1. No third-party
+  request: fonts, styles, script and images come from this origin (CLAUDE.md §1).
+-->
+</head>
+<body>
+
+<!-- Line icons in the Lucide style (brand §7), drawn once and reused. -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-home" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1"/><rect x="14" y="3" width="7" height="5" rx="1"/><rect x="14" y="12" width="7" height="9" rx="1"/><rect x="3" y="16" width="7" height="5" rx="1"/></symbol>
+  <symbol id="i-board" viewBox="0 0 24 24"><path d="M6 5v11"/><path d="M12 5v6"/><path d="M18 5v14"/></symbol>
+  <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z"/></symbol>
+  <symbol id="i-flask" viewBox="0 0 24 24"><path d="M10 2v7.53a2 2 0 0 1-.21.9L4.72 20.55a1 1 0 0 0 .9 1.45h12.76a1 1 0 0 0 .9-1.45l-5.07-10.12a2 2 0 0 1-.21-.9V2"/><path d="M8.5 2h7"/><path d="M7 16h10"/></symbol>
+  <symbol id="i-pulse" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></symbol>
+  <symbol id="i-euro" viewBox="0 0 24 24"><path d="M4 10h12"/><path d="M4 14h9"/><path d="M19 6a7.7 7.7 0 0 0-5.2-2A7.9 7.9 0 0 0 6 12c0 4.4 3.5 8 7.8 8 2 0 3.8-.8 5.2-2"/></symbol>
+  <symbol id="i-shield" viewBox="0 0 24 24"><path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/></symbol>
+  <symbol id="i-users" viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></symbol>
+  <symbol id="i-server" viewBox="0 0 24 24"><rect x="2" y="2" width="20" height="8" rx="2"/><rect x="2" y="14" width="20" height="8" rx="2"/><path d="M6 6h.01"/><path d="M6 18h.01"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
+  <symbol id="i-out" viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></symbol>
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+  <symbol id="i-alert" viewBox="0 0 24 24"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></symbol>
+  <symbol id="i-msg" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></symbol>
+  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><rect x="6" y="4" width="4" height="16" rx="1"/><rect x="14" y="4" width="4" height="16" rx="1"/></symbol>
+  <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></symbol>
+  <symbol id="i-file" viewBox="0 0 24 24"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 13H8"/><path d="M16 17H8"/></symbol>
+  <symbol id="i-buoy" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+  <symbol id="i-moon" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></symbol>
+  <symbol id="i-receipt" viewBox="0 0 24 24"><path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1Z"/><path d="M16 8h-6a2 2 0 1 0 0 4h4a2 2 0 1 1 0 4H8"/><path d="M12 17.5v-11"/></symbol>
+  <symbol id="i-scale" viewBox="0 0 24 24"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/><path d="M3 7h2c2 0 5-1 7-2 2 1 5 2 7 2h2"/></symbol>
+  <symbol id="i-gauge" viewBox="0 0 24 24"><path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></symbol>
+  <symbol id="i-radio" viewBox="0 0 24 24"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9"/><path d="M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5"/><circle cx="12" cy="12" r="2"/><path d="M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5"/><path d="M19.1 4.9C23 8.8 23 15.1 19.1 19"/></symbol>
+  <symbol id="i-route" viewBox="0 0 24 24"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></symbol>
+  <symbol id="i-sprout" viewBox="0 0 24 24"><path d="M7 20h10"/><path d="M10 20c5.5-2.5.8-6.4 3-10"/><path d="M9.5 9.4c1.1.8 1.8 2.2 2.3 3.7-2 .4-3.5.4-4.8-.3-1.2-.6-2.3-1.9-3-4.2 2.8-.5 4.4 0 5.5.8z"/><path d="M14.1 6a7 7 0 0 0-1.1 4c1.9-.1 3.3-.6 4.3-1.4 1-1 1.6-2.3 1.7-4.6-2.7.1-4 1-4.9 2z"/></symbol>
+  <symbol id="i-languages" viewBox="0 0 24 24"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></symbol>
+  <symbol id="i-database" viewBox="0 0 24 24"><ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/></symbol>
+  <symbol id="i-calendar" viewBox="0 0 24 24"><path d="M21 7.5V6a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h3.5"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h5"/><path d="M17.5 17.5 16 16.3V14"/><circle cx="16" cy="16" r="6"/></symbol>
+  <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20"/><path d="M2 12h20"/></symbol>
+  <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></symbol>
+  <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+  <symbol id="i-hand" viewBox="0 0 24 24"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"/><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"/><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"/><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"/></symbol>
+  <symbol id="i-snow" viewBox="0 0 24 24"><path d="M2 12h20"/><path d="M12 2v20"/><path d="m20 16-4-4 4-4"/><path d="m4 8 4 4-4 4"/><path d="m16 4-4 4-4-4"/><path d="m8 20 4-4 4 4"/></symbol>
+  <symbol id="i-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/><path d="M12 15V3"/></symbol>
+  <symbol id="i-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></symbol>
+  <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8"/><path d="M12 17v4"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="m16 18 6-6-6-6"/><path d="m8 6-6 6 6 6"/></symbol>
+  <symbol id="i-mail" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></symbol>
+  <symbol id="i-zap" viewBox="0 0 24 24"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></symbol>
+</svg>
+
+<!-- ======================================================================= SIGN IN -->
+<div class="signin" id="signin" hidden>
+  <div class="signin__grid">
+    <div>
+      <img class="signin__logo" src="static/brand/assets/rudi-logo.png" alt="rudi" width="112" height="37">
+      <p class="r-eyebrow r-eyebrow--dot">Platform cockpit</p>
+
+      <div data-step="password">
+        <h1>Welcome <span class="r-under">back.</span></h1>
+        <p class="r-lead">For the Rudi platform team only. Organisations sign in to their own cockpit.</p>
+        <form id="f-start" novalidate>
+          <div class="r-field">
+            <label class="r-label" for="si-mail">Work e-mail</label>
+            <input class="r-input" id="si-mail" name="email" type="email" autocomplete="username" required>
+          </div>
+          <div class="r-field">
+            <label class="r-label" for="si-pass">Password</label>
+            <input class="r-input" id="si-pass" name="password" type="password" autocomplete="current-password" required>
+          </div>
+          <p class="r-error" data-err hidden></p>
+          <div class="signin__row">
+            <button class="r-btn" type="submit">Continue</button>
+            <button class="link-btn" type="button" data-goto="reset">First time here, or forgot your password?</button>
+          </div>
+        </form>
+      </div>
+
+      <div data-step="code" hidden>
+        <h1>One more <span class="r-under">step.</span></h1>
+        <p class="r-lead">We e-mailed you a 6-digit code. It works once, for 10 minutes.</p>
+        <form id="f-code" novalidate>
+          <div class="r-field">
+            <label class="r-label" for="si-code">Code from the e-mail</label>
+            <input class="r-input" id="si-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" required>
+          </div>
+          <p class="r-error" data-err hidden></p>
+          <div class="signin__row">
+            <button class="r-btn" type="submit">Sign in</button>
+            <button class="link-btn" type="button" data-goto="password">Back</button>
+          </div>
+        </form>
+      </div>
+
+      <div data-step="reset" hidden>
+        <h1>Set your <span class="r-under">password.</span></h1>
+        <p class="r-lead">Enter your work e-mail. If it may use the cockpit, we e-mail you a code to choose a password.</p>
+        <form id="f-reset" novalidate>
+          <div class="r-field">
+            <label class="r-label" for="rs-mail">Work e-mail</label>
+            <input class="r-input" id="rs-mail" name="email" type="email" autocomplete="username" required>
+          </div>
+          <p class="r-error" data-err hidden></p>
+          <div class="signin__row">
+            <button class="r-btn" type="submit">E-mail me a code</button>
+            <button class="link-btn" type="button" data-goto="password">Back</button>
+          </div>
+        </form>
+      </div>
+
+      <div data-step="newpw" hidden>
+        <h1>Choose a <span class="r-under">password.</span></h1>
+        <p class="r-lead">If the address may use the cockpit, a code is on its way. It works once, for 10 minutes.</p>
+        <form id="f-newpw" novalidate>
+          <div class="r-field">
+            <label class="r-label" for="np-code">Code from the e-mail</label>
+            <input class="r-input" id="np-code" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required>
+          </div>
+          <div class="r-field">
+            <label class="r-label" for="np-pass">New password</label>
+            <p class="r-help" id="np-help">At least 12 characters. A sentence works well.</p>
+            <input class="r-input" id="np-pass" name="password" type="password" autocomplete="new-password" minlength="12" aria-describedby="np-help" required>
+          </div>
+          <p class="r-error" data-err hidden></p>
+          <div class="signin__row">
+            <button class="r-btn" type="submit">Save and sign in</button>
+            <button class="link-btn" type="button" data-goto="password">Back</button>
+          </div>
+        </form>
+      </div>
+
+      <p class="signin__foot">Every sign-in is recorded in the audit trail. You stay signed in for 30 minutes of inactivity, 12 hours at most.</p>
+    </div>
+    <div class="signin__art">
+      <div class="r-mascot"><img src="static/brand/assets/rudi-mascot.png" alt="" width="720" height="720"></div>
+    </div>
+  </div>
+</div>
+
+<!-- ======================================================================= THE COCKPIT -->
+<div class="shell" id="shell" hidden>
+  <aside class="side" aria-label="Cockpit">
+    <a class="side__brand" href="#overview"><img src="static/brand/assets/rudi-logo.png" alt="rudi" width="92" height="30"><span>Platform cockpit</span></a>
+    <nav class="side__navs" aria-label="Main">
+      <div class="nav-group">
+        <p class="nav-group__label">Portfolio</p>
+        <ul class="nav">
+          <li data-perm="tenants.read"><a href="#overview"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg>Overview</a></li>
+          <li data-perm="tenants.read"><a href="#tenants"><svg class="i" aria-hidden="true"><use href="#i-board"/></svg>Tenants<span class="count count--quiet" data-n="tenants" hidden></span></a></li>
+          <li data-perm="requests.read"><a href="#requests"><svg class="i" aria-hidden="true"><use href="#i-inbox"/></svg>Requests<span class="count" data-n="requests" hidden></span></a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group__label">Build</p>
+        <ul class="nav">
+          <li data-perm="skills.read"><a href="#factory"><svg class="i" aria-hidden="true"><use href="#i-flask"/></svg>Skill factory</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group__label">Run</p>
+        <ul class="nav">
+          <li data-perm="warroom.enter"><a href="#warroom"><svg class="i" aria-hidden="true"><use href="#i-radio"/></svg>War room</a></li>
+          <li data-perm="ops.read"><a href="#operations"><svg class="i" aria-hidden="true"><use href="#i-pulse"/></svg>Operations</a></li>
+          <li data-perm="ops.read"><a href="#channels"><svg class="i" aria-hidden="true"><use href="#i-gauge"/></svg>Channels and AI</a></li>
+        </ul>
+      </div>
+      <div class="nav-group" data-perm="money.read">
+        <p class="nav-group__label">Money</p>
+        <ul class="nav">
+          <li><a href="#billing"><svg class="i" aria-hidden="true"><use href="#i-receipt"/></svg>Revenue and billing</a></li>
+          <li><a href="#costs"><svg class="i" aria-hidden="true"><use href="#i-scale"/></svg>Costs and margin</a></li>
+        </ul>
+      </div>
+      <div class="nav-group">
+        <p class="nav-group__label">Govern</p>
+        <ul class="nav">
+          <li data-perm="compliance.read"><a href="#compliance"><svg class="i" aria-hidden="true"><use href="#i-shield"/></svg>Compliance</a></li>
+          <li data-perm="audit.read"><a href="#access"><svg class="i" aria-hidden="true"><use href="#i-users"/></svg>Access and audit</a></li>
+          <li data-perm="platform.read"><a href="#platform"><svg class="i" aria-hidden="true"><use href="#i-server"/></svg>Platform<span class="count" data-n="todos" hidden></span></a></li>
+        </ul>
+      </div>
+    </nav>
+    <div class="side__foot">
+      <p>Rudi platform · prod · eu-central-1</p>
+      <p data-release></p>
+    </div>
+  </aside>
+
+  <div>
+    <header class="top">
+      <div class="search" id="gsearch">
+        <label class="r-visually-hidden" for="gs-in">Search tenants, requests, ids and pages</label>
+        <svg class="i" aria-hidden="true"><use href="#i-search"/></svg>
+        <input class="r-input" id="gs-in" type="search" role="combobox" aria-expanded="false" aria-controls="gs-list" aria-autocomplete="list"
+          autocomplete="off" placeholder="Search tenants, requests, ids, pages">
+        <kbd class="kbd" aria-hidden="true">/</kbd>
+        <div class="search__results" id="gs-list" role="listbox" aria-label="Search results" hidden></div>
+      </div>
+      <div class="top__right">
+        <span class="env" title="Stage and region">prod · eu-central-1</span>
+        <a class="icon-btn" href="#operations" aria-label="Operations" data-perm="ops.read"><svg class="i" aria-hidden="true"><use href="#i-bell"/></svg></a>
+        <span class="me"><span class="avatar" aria-hidden="true" data-me-initials></span><span><b data-me-name></b><br><span data-me-role></span></span></span>
+        <button class="btn-quiet btn-quiet--small" type="button" id="signout"><svg class="i" aria-hidden="true"><use href="#i-out"/></svg>Sign out</button>
+      </div>
+    </header>
+    <main id="main" tabindex="-1"></main>
+  </div>
+</div>
+
+<!-- ======================================================================= DIALOGS -->
+<dialog class="r-dialog" id="dlg-stage" aria-labelledby="sm-h">
+  <form method="dialog" id="sm-form" novalidate>
+    <p class="r-eyebrow" id="sm-eyebrow">Move stage</p>
+    <h2 id="sm-h">Move stage</h2>
+    <p class="r-lead" id="sm-lead"></p>
+    <fieldset class="r-field" style="border:0;padding:0;margin:0">
+      <legend class="r-label">Move to</legend>
+      <div class="r-choices" id="sm-targets"></div>
+    </fieldset>
+    <div class="sm-box" id="sm-crit-box" hidden>
+      <p class="r-eyebrow">Criteria for the target</p>
+      <ul class="checks" id="sm-checks"></ul>
+    </div>
+    <div class="sm-box" id="sm-effect-box" hidden>
+      <p class="r-eyebrow">What will happen</p>
+      <p id="sm-effect"></p>
+      <p class="r-small" id="sm-four" hidden></p>
+    </div>
+    <div class="r-field" style="margin-top:18px">
+      <label class="r-label" for="sm-reason">Reason <span class="r-optional" id="sm-reason-opt">(optional)</span></label>
+      <textarea class="r-textarea" id="sm-reason" rows="3"></textarea>
+    </div>
+    <label class="r-check"><input type="checkbox" id="sm-notify"> Tell the tenant's admin (once their cockpit exists)</label>
+    <p class="r-error" id="sm-err" hidden></p>
+    <div class="dialog__actions">
+      <button class="r-btn" type="submit" id="sm-go" value="go">Move</button>
+      <button class="link-btn" type="submit" value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog class="r-dialog" id="dlg-form" aria-labelledby="fm-h">
+  <form method="dialog" id="fm-form" novalidate>
+    <p class="r-eyebrow" id="fm-eyebrow"></p>
+    <h2 id="fm-h"></h2>
+    <p class="r-lead" id="fm-lead"></p>
+    <div id="fm-fields"></div>
+    <p class="r-error" id="fm-err" hidden></p>
+    <div class="dialog__actions">
+      <button class="r-btn" type="submit" id="fm-ok" value="go">Save</button>
+      <button class="link-btn" type="submit" value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- A function that is not enabled yet (war-room break-glass, take-over, writing): the server
+     refuses it and audits the attempt; this says so. -->
+<dialog class="r-dialog" id="dlg-locked" aria-labelledby="lk-h">
+  <form method="dialog">
+    <p class="r-eyebrow r-eyebrow--dot">Not enabled</p>
+    <h2 id="lk-h"></h2>
+    <p class="r-lead" id="lk-lead"></p>
+    <p class="r-small r-muted" id="lk-note"></p>
+    <div class="dialog__actions">
+      <button class="r-btn" type="submit" value="ok">OK</button>
+    </div>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<script src="static/cockpit.js?v=ec925c7"></script>
+</body>
+</html>
