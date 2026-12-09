@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="connect-src 'none'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+<meta name="robots" content="noindex">
+<title>Healthiest onboarding checklist · Rudi</title>
+<link rel="icon" href="../../web/brand/assets/favicon.png">
+<link rel="stylesheet" href="../../web/brand/rudi-brand.css">
+<style>
+  /* Page CSS on top of the brand (docs/design/rudi-brand.md): tokens only, no new colours. */
+  html { scroll-behavior: smooth; scroll-padding-top: 110px; }
+  @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }
+  code { font-size: 0.86em; background: var(--stone); border-radius: 6px; padding: 1px 6px; overflow-wrap: anywhere; }
+  .r-band--petrol code { background: rgba(248, 245, 236, 0.14); color: var(--ivory); }
+  .hero { padding-block: clamp(40px, 6vw, 72px) clamp(32px, 4vw, 48px); }
+  .hero .r-lead { max-width: 640px; margin-top: 20px; }
+  .facts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; }
+  .facts .r-pill { background: var(--paper); }
+  .r-cards { margin-top: 40px; }
+  .r-card { min-height: 0; }
+  .r-card h3 { font-size: 24px; line-height: 1.22; }
+  .sec-head { max-width: 760px; margin-bottom: 32px; }
+  .sec-head .r-lead { max-width: 640px; margin-top: 16px; }
+  .find li { display: block; padding-left: 38px; position: relative; }
+  .find li::before { position: absolute; left: 0; top: 18px; }
+  .find b { display: block; margin-bottom: 4px; font-family: var(--font-display); font-weight: 500; font-size: 19px; }
+  .ref { display: block; margin-top: 6px; font-size: 13px; color: var(--ink-muted); }
+  .r-band--petrol .ref { color: var(--ivory); opacity: 0.8; }
+  /* Tags */
+  .tag { display: inline-flex; align-items: center; min-height: 24px; padding: 2px 10px; border-radius: 999px; font: 600 12px/1.4 var(--font-body); white-space: nowrap; }
+  .tag--ready { background: var(--card-sage); }
+  .tag--config { background: var(--stone); }
+  .tag--build { background: var(--card-apricot); }
+  .tag--decide { background: var(--butter); }
+  .tag--owner { background: var(--paper); border: 1px solid var(--pill-outline); font-weight: 500; }
+  .tag--start { background: var(--petrol); color: var(--ivory); }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 18px; font-size: 13px; color: var(--ink-muted); }
+  .legend span.tag { margin-right: 4px; }
+  /* Requirements table */
+  .t-wrap { overflow-x: auto; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--paper); }
+  table.req { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.5; min-width: 860px; }
+  table.req th { text-align: left; font: 700 11px/1.6 var(--font-body); letter-spacing: 0.15em; text-transform: uppercase; padding: 16px 18px; border-bottom: 1px solid var(--hairline); }
+  table.req td { vertical-align: top; padding: 14px 18px; border-top: 1px solid var(--hairline); }
+  table.req td:first-child { font-weight: 600; width: 22%; }
+  table.req td:last-child { width: 1%; }
+  table.req tr.grp td { background: var(--wash); font: 700 11px/1.6 var(--font-body); letter-spacing: 0.15em; text-transform: uppercase; padding: 10px 18px; }
+  .tally { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 20px; }
+  /* Routes and decisions */
+  .two { display: grid; gap: 24px; }
+  @media (min-width: 900px) { .two { grid-template-columns: 1fr 1fr; } }
+  .two h3 { font-size: 24px; margin-bottom: 12px; }
+  .pc { margin: 16px 0 0; padding: 0; list-style: none; font-size: 15px; }
+  .pc li { padding: 8px 0 8px 26px; position: relative; border-top: 1px solid var(--hairline); }
+  .pc li::before { position: absolute; left: 2px; top: 8px; font-weight: 700; }
+  .pc--for li::before { content: "+"; }
+  .pc--against li::before { content: "\2212"; }
+  .pc h4 { font-size: 15px; margin-top: 18px; }
+  .note { margin-top: 28px; padding: 22px 26px; border-radius: 18px 18px 18px 3px; background: var(--paper); border-left: 6px solid var(--butter); max-width: 900px; }
+  .note p + p { margin-top: 10px; }
+  ol.decide { margin: 0; padding: 0; list-style: none; counter-reset: d; display: grid; gap: 16px; }
+  @media (min-width: 900px) { ol.decide { grid-template-columns: 1fr 1fr; } }
+  ol.decide li { counter-increment: d; padding: 22px 24px 22px 70px; position: relative; background: var(--paper); border: 1px solid var(--hairline); border-radius: var(--radius-panel); }
+  ol.decide li::before { content: counter(d, decimal-leading-zero); position: absolute; left: 22px; top: 20px; width: 34px; height: 34px; border-radius: 50%; background: var(--butter); display: grid; place-items: center; font: 600 13px/1 var(--font-body); }
+  ol.decide b { display: block; font-family: var(--font-display); font-weight: 500; font-size: 19px; margin-bottom: 6px; }
+  /* Checklist */
+  .progress-box { position: sticky; top: 90px; z-index: 5; background: var(--wash); padding: 14px 0; border-bottom: 1px solid var(--hairline); margin-bottom: 28px; }
+  .progress-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+  .progress-row .r-progress { flex: 1 1 240px; }
+  .progress-row output { font-weight: 600; font-size: 14px; min-width: 150px; }
+  .link-btn { background: none; border: 0; padding: 0 0 2px; border-bottom: 1px solid currentColor; color: inherit; font: 400 14px/1.4 var(--font-body); cursor: pointer; min-height: 0; }
+  .phase { margin-top: 44px; }
+  .phase__head { display: flex; gap: 18px; align-items: flex-start; margin-bottom: 8px; }
+  .phase__head .r-icon-badge { flex: none; }
+  .phase__letter { flex: none; width: 48px; height: 48px; border-radius: 50%; background: var(--butter); display: grid; place-items: center; font: 500 21px/1 var(--font-display); }
+  .phase__head h3 { font-size: clamp(24px, 2.4vw, 30px); line-height: 1.2; }
+  .phase__head p { margin-top: 6px; color: var(--ink-muted); max-width: 720px; }
+  .phase__count { font-size: 13px; color: var(--ink-muted); white-space: nowrap; margin-left: auto; padding-top: 14px; }
+  ul.tasks { list-style: none; margin: 18px 0 0; padding: 0; border: 1px solid var(--hairline); border-radius: var(--radius-panel); background: var(--paper); }
+  .task { display: grid; grid-template-columns: 28px 1fr; gap: 14px; padding: 18px 22px; border-top: 1px solid var(--hairline); }
+  .task:first-child { border-top: 0; }
+  .task input { width: 22px; height: 22px; margin: 3px 0 0; accent-color: var(--petrol); cursor: pointer; }
+  .task label { font-weight: 600; cursor: pointer; }
+  .task .id { font-weight: 400; color: var(--ink-muted); margin-right: 6px; }
+  .task .tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+  .task p { margin-top: 8px; font-size: 15px; line-height: 1.6; }
+  /* Sub-lists carry the butter leaf, as the brand's topic lists do. */
+  .task ul { margin: 6px 0 0; padding: 0; list-style: none; font-size: 15px; line-height: 1.6; }
+  .task ul li { position: relative; padding: 2px 0 2px 24px; }
+  .task ul li::before { content: ""; position: absolute; left: 0; top: 9px; width: 14px; height: 11px; background: var(--butter); -webkit-mask: var(--leaf) center / contain no-repeat; mask: var(--leaf) center / contain no-repeat; --leaf: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 56 44'%3E%3Cpath d='M26 2C32 2 40 8 47 14C53 19 53 24 47 29C40 35 32 41 26 41C20 41 12 35 5 29C-1 24-1 19 5 14C12 8 20 2 26 2Z'/%3E%3C/svg%3E"); }
+  .task:has(input:checked) label { text-decoration: line-through; text-decoration-thickness: 1px; }
+  .task:has(input:checked) { background: var(--wash); }
+  .task:has(input:checked) p, .task:has(input:checked) .ref { opacity: 0.7; }
+  /* Petrol band list */
+  .r-panel--dark .r-leaf-list li, .say li { display: block; padding-left: 38px; position: relative; }
+  .r-panel--dark .r-leaf-list li::before, .say li::before { position: absolute; left: 0; top: 18px; }
+  .r-panel--dark b { display: block; margin-bottom: 4px; font-family: var(--font-display); font-weight: 500; font-size: 18px; }
+  .say { columns: 1; }
+  @media (min-width: 900px) { .say { columns: 2; column-gap: 48px; } }
+  .say li { break-inside: avoid; }
+  .r-footer p + p { margin-top: 6px; }
+  @media print {
+    .r-header, .progress-box .link-btn { display: none; }
+    .progress-box { position: static; }
+    .r-band { padding-block: 24px; }
+    .task, .phase { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+
+<header class="r-header">
+  <div class="r-container r-header__bar">
+    <span class="r-header__logo"><img src="../../web/brand/assets/rudi-logo.png" alt="Rudi"></span>
+    <nav class="r-header__nav" aria-label="On this page">
+      <a href="#status">Status</a>
+      <a href="#asked">Their request</a>
+      <a href="#routes">Routes</a>
+      <a href="#decisions">Decisions</a>
+      <a href="#checklist">Checklist</a>
+      <a href="#console">Only you</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+
+<!-- ============================================================ HERO -->
+<section class="r-container hero" aria-labelledby="top-h">
+  <p class="r-eyebrow r-eyebrow--dot">Tenant onboarding · internal · 9 December 2026</p>
+  <h1 class="r-display" id="top-h">Healthiest, from request <span class="r-under">to Rudi.</span></h1>
+  <p class="r-lead">Healthiest, a Belgian clinic, asked for its own Rudi on 26 November. This page lists everything that has to happen before Rudi can serve them the way they asked, in order, with who does it and what exists today.</p>
+  <div class="facts">
+    <span class="r-pill">Request <code>prs_j3xw…xvxq</code></span>
+    <span class="r-pill">Clinic · Belgium</span>
+    <span class="r-pill">25 people, year programme</span>
+    <span class="r-pill">English · Dutch</span>
+    <span class="r-pill">WhatsApp on a Rudi number</span>
+    <span class="r-pill">Calls 09:00–20:00</span>
+    <span class="r-pill">Start: as soon as possible</span>
+  </div>
+
+  <div class="r-cards">
+    <article class="r-card">
+      <span class="r-card__num">01</span>
+      <h3>13 days without an answer.</h3>
+      <p>The request is complete and in the cockpit, with no owner, review or fit check. They asked to start as soon as possible and agreed to be contacted.</p>
+    </article>
+    <article class="r-card r-card--sage">
+      <span class="r-card__num">02</span>
+      <h3>One tenant, wired by name.</h3>
+      <p>Every live path loads CM by name: one sender, one salt, one store. The roadmap puts tenant #2 in Phase 3, after the Phase 2 adapters, scheduler and console.</p>
+    </article>
+    <article class="r-card r-card--apricot">
+      <span class="r-card__num">03</span>
+      <h3>2 of their 25 needs are ready.</h3>
+      <p>7 are settings, 14 need building and 2 need your decision first. The coaching core works today. Their plans, alerts and team cockpit don't exist yet.</p>
+    </article>
+  </div>
+</section>
+
+<!-- ============================================================ STATUS -->
+<section class="r-band r-band--wash" id="status" aria-labelledby="status-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">01 · Where things stand</p>
+      <h2 class="r-title" id="status-h">What exists <span class="r-under">today.</span></h2>
+      <p class="r-lead">Read from the code on <code>feat/platform-phase0</code> (commit 3e66c11) and the live AWS account on 9 December.</p>
+    </div>
+    <ul class="r-leaf-list find">
+      <li><b>The request waits in the cockpit.</b>Sent 26 November at 10:29 UTC, all eight steps complete. The cockpit (live since 8 December) has no review, owner or fit check for it, and no tenant record.
+        <span class="ref"><code>platform/prospects/complete/prs_j3xw….complete.json</code> · <code>platform/cockpit/registry/</code> holds only <code>tenants.json</code> (CM, Smart Running, Sapiens)</span></li>
+      <li><b>The platform serves one tenant.</b>Both live engines load CM by name. Every user id is made with one global salt, every reply goes out from one sender, and the pause switches are read from CM's folder. The number a message reached is recorded but never read.
+        <span class="ref"><code>services/whatsapp/src/chat_engine.py:81</code> · <code>services/call/src/platform_call.py:99</code> · <code>processor.py:197</code> · <code>provider.py:26, 103</code> · <code>controls.py:34</code> · blueprint §13 (tenant #2 = Phase 3)</span></li>
+      <li><b>“Create tenant” makes a record, not a set-up.</b>It adds a <code>ten_</code> entry and moves it to Shaping. No key, salt or <code>tenants/{slug}/</code> folder is made; that waits for the PlanetScale registry. The registry, and draft → staging → live publishing, run only in memory. No service reads or writes PlanetScale rows yet.
+        <span class="ref"><code>services/cockpit/src/registry.py:98, 469</code> · <code>packages/rudi_platform/registry/store.py:15</code> · <code>memory.py:60</code></span></li>
+      <li><b>Rudi's number is ready; CM's code still uses the sandbox.</b>Rudi's own WhatsApp number (Meet Rudi BV, Belgian) is registered and online in Twilio, and generic re-addressing templates are approved, so Rudi can write first outside the 24-hour window. CM's code (<code>meetrudi-wa-processor</code>) still sends from Twilio's sandbox, and CM's legacy template list is empty only because CM's runner was never given the template ids.
+        <span class="ref"><code>config/wa_templates.json</code> in the data bucket · <code>services/whatsapp/src/reengage.py:171</code> · decision #51</span></li>
+      <li><b>Anyone who writes is served.</b><code>DEFAULT_CONSENT_STATE: granted</code> gives every new number consent, and nothing reads the CM consent form's records. The consent text template names Meet Rudi as controller and doesn't mention phone calls.
+        <span class="ref"><code>services/whatsapp/template.yaml:216</code> · <code>services/registration</code> · <code>docs/consent-text.md</code></span></li>
+      <li><b>Calls reach testers only.</b>Calls are placed only for registered testers, and there are no inbound calls. Quiet hours (21:30–06:30, Brussels) are one setting for the whole service. Dutch uses the Flemish ElevenLabs voice and English a Google voice; Deepgram transcribes. All three go through Twilio ConversationRelay.
+        <span class="ref"><code>services/whatsapp/src/tester_call_runner.py</code> · <code>services/call/template.yaml:161</code> · <code>services/call/src/relay.py:71</code></span></li>
+      <li><b>Oversight: platform staff, CM only, no text.</b>In the war room, platform staff can pause one person, hand a person to the team or confirm an opt-out, but only for CM. Reading and taking over a conversation are locked stubs (cockpit question 2 is open). There is no tenant cockpit and no tenant sign-in.
+        <span class="ref"><code>services/cockpit/src/live.py:35</code> · <code>app.py:108</code> · <code>docs/platform/cockpit.md</code> §6</span></li>
+      <li><b>One alert exists, and it goes to us.</b>The objection gate (wrong number, stop, hostile) freezes the contact and e-mails Rudi support. Crisis signposting and medical refusal are rules in the prompt only and alert nobody. Nothing detects “asks for a person”.
+        <span class="ref"><code>services/whatsapp/src/alerts.py:82</code> · <code>runtime_escalations</code> table exists, but nothing writes to it</span></li>
+      <li><b>The upload link the form promised doesn't exist.</b>The form says “We send you a secure upload link after this request”. There is no upload of any kind; knowledge upload is planned for Phase 3.
+        <span class="ref"><code>services/prospect-intake/src/questionnaire.json:287</code> · blueprint §13</span></li>
+      <li><b>No tenant DPA template.</b>The legal records frame Meet Rudi as the controller for CM, and the DPIA is CM's. The cockpit's sub-processor list has open items: Groq (US) is first in the live AI cascade, Twilio and Meta are marked “check”, and the PlanetScale DPA is unconfirmed. The voice vendors are missing from it.
+        <span class="ref"><code>gdpr-matters/records/</code> · <code>services/cockpit/src/app.py:47</code> · <code>docs/dpia-answers.md</code> (empty)</span></li>
+      <li><b>Their extra wishes are planned, not built.</b><code>document-intake</code> (a prototype exists outside this repo), <code>schedule-intake</code> and <code>human-handover</code> are planned catalogue entries. An appointment summary has no entry. Memory keeps the goal and the latest commitment only, so there is no record of what someone already tried.
+        <span class="ref"><code>services/training-arena/seed/skills/rudi-skills.yaml:871–937</code> · <code>packages/rudi_platform/memory/state.py:37</code></span></li>
+    </ul>
+  </div>
+</section>
+
+<!-- ============================================================ REQUEST VS TODAY -->
+<section class="r-band" id="asked" aria-labelledby="asked-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">02 · Their request against today</p>
+      <h2 class="r-title" id="asked-h">What they asked, <span class="r-under">line by line.</span></h2>
+      <p class="r-lead">Each answer from their eight form steps, what the platform does today, and what it takes.</p>
+      <div class="legend">
+        <span><span class="tag tag--ready">Ready</span>works today</span>
+        <span><span class="tag tag--config">Settings</span>configuration, no new behaviour</span>
+        <span><span class="tag tag--build">Build</span>code or a new skill</span>
+        <span><span class="tag tag--decide">Decide</span>a choice comes first</span>
+      </div>
+    </div>
+
+    <div class="t-wrap">
+      <table class="req">
+        <thead><tr><th scope="col">They asked</th><th scope="col">Today</th><th scope="col">What it takes</th><th scope="col">Status</th></tr></thead>
+        <tbody>
+          <tr class="grp"><td colspan="4">Programme and channels</td></tr>
+          <tr><td>25 adults in a year programme</td><td>Fits the shared (pool) cell. Adults only is within acceptable use.</td><td>“No minors” in the DPA. Raise the account's Lambda concurrency (10 today, shared by every service) before go-live.</td><td><span class="tag tag--ready">Ready</span></td></tr>
+          <tr><td>English and Dutch</td><td>The catalogue has complete Dutch, language mirroring works for any language, and Dutch calls use the Flemish voice.</td><td>Nothing beyond the clone's locales.</td><td><span class="tag tag--ready">Ready</span></td></tr>
+          <tr><td>WhatsApp on a Rudi number</td><td>Every message goes to CM, whose code still sends from Twilio's sandbox. Rudi's own number (Meet Rudi BV) is registered and online.</td><td>Rudi's own number on the new edge stack, and routing from that number to their tenant.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Calls, 09:00–20:00</td><td>Calls go to testers only, and quiet hours are one setting for the whole service.</td><td>Calls for enrolled participants, a call window per tenant, and consent that covers calls.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr class="grp"><td colspan="4">Skills and persona</td></tr>
+          <tr><td>Goal setting, check-in follow-up, commitments, explain what Rudi is</td><td>The skill packages exist and have no diabetes wording. CM's diabetes content sits in <code>cm.py</code> overrides and its guidance file. <code>learn-about-rudi</code> hard-codes WhatsApp and CM's quiet hours.</td><td>A Healthiest clone with its own purpose, guidance and texts about Rudi.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>Keep his promises</td><td><code>check-in-promise</code> exists, on WhatsApp only, and always promises within 24 hours.</td><td>Fine on WhatsApp. On calls, the next contact follows the cadence.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>Speak each person's language</td><td>It exists as <code>language-mirroring-and-i18n</code>; the form sends <code>language-mirroring</code>, which matches no package.</td><td>Map the slug and fix the form.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>Named “Rudi”: energy 3, directness 2, structure 3 (of 5)</td><td>The OCEAN persona exists, but nothing maps the form's sliders to it. Their answers are the form's defaults.</td><td>Choose the OCEAN scores, starting from CM's persona, and check the tone with them.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>Check in 2–3 times a week</td><td>No cadence setting exists. CM's legacy runner nudges when the 24-hour window ends and has no template ids set. Generic re-addressing templates are approved in Twilio.</td><td>A cadence and quiet hours per tenant (the new scheduler stack), with the approved templates' ids set per language.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr class="grp"><td colspan="4">What they wrote in “something Rudi can't do yet”</td></tr>
+          <tr><td>Coach from each participant's own plan</td><td>Guidance documents exist per clone, not per person. There is no plan store and no intake.</td><td>Bring back <code>document-intake</code>. A plan-intake skill that keeps actions, weekly priorities, simpler versions and the next appointment, never test values. The plan goes into each person's memory.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Remember what they've already tried</td><td>Memory keeps the goal and the latest commitment, with 20 turns of history.</td><td>A per-person record of past priorities and how each went.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Try the simpler version, restart after missed days</td><td><code>check-in-follow-up</code> already asks what got in the way and helps restart.</td><td>Override wording that uses the plan's simpler versions, then an arena batch.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>A summary before the next appointment</td><td>Nothing; there is no catalogue entry.</td><td>A new skill, <code>appointment-prep-summary</code>. It needs each person's appointment dates.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Questions on results or plan changes go to their team</td><td><code>medical-advice-refusal</code> deflects in the reply. No hand-over and no alert follow.</td><td><code>human-handover</code> (planned) plus an alert to their team.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr class="grp"><td colspan="4">Their team in control</td></tr>
+          <tr><td>Read conversations</td><td>The platform war room shows no text, reading is a locked stub, and there is no tenant cockpit.</td><td>Their own cockpit with accounts, participant consent with a visible notice, and DPA wording.</td><td><span class="tag tag--decide">Decide</span></td></tr>
+          <tr><td>Correct or overrule Rudi</td><td>Nothing.</td><td>Choose between approval before a reply is sent and a flag after it is sent that teaches Rudi.</td><td><span class="tag tag--decide">Decide</span></td></tr>
+          <tr><td>Pause Rudi for one person</td><td>Platform staff can do it in the war room, for CM only.</td><td>Open the war room to Healthiest now; the same action goes in their own cockpit later.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>Send a message through Rudi</td><td>Takeover is locked. The legacy console is CM only, one person at a time, inside the window.</td><td>A message to one person or a group, signed by their team, inside the window; a template outside it.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Alerts on safety, a request for a person, a medical question or unhappiness, in the cockpit and by e-mail, in extended hours</td><td>One alert exists, the objection gate, and it goes to Rudi support.</td><td>Four triggers routed per tenant, e-mail without conversation text, and the reply times their hours allow, told to participants.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Seven cockpit views: active, check-ins, goals, attention, topics, safety, usage</td><td>None for tenants. The platform war room shows CM's counts.</td><td>Per-tenant counts. Topics are themes across people, never one person's words.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>A monthly report by e-mail</td><td>Nothing.</td><td>A report from the same counts, compiled by hand for the first months.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>2–5 people: a lead and staff</td><td>Tenant roles exist as data (<code>tenant-admin</code>, <code>tenant-operator</code>), but no service uses them and there is no tenant sign-in.</td><td>A tenant sign-in (reuse the cockpit's) with lead and staff roles.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr class="grp"><td colspan="4">Set-up and contract</td></tr>
+          <tr><td>They have material to share</td><td>The promised upload link doesn't exist.</td><td>For now, a short-lived upload link into their tenant folder. Knowledge upload follows in Phase 3.</td><td><span class="tag tag--build">Build</span></td></tr>
+          <tr><td>Rudi supplies the AI</td><td>CM's cascade starts with Groq (US, an open Prime Directive item), then OVH (EU).</td><td>Decided 9 December: EU-only (OVH), no Groq, which fixes an EU-only sub-processor list.</td><td><span class="tag tag--config">Settings</span></td></tr>
+          <tr><td>They'll sign a DPA, and data stays in the EU</td><td>There is no tenant DPA template. Our records frame us as CM's controller.</td><td>A processor DPA template; signed before any participant data arrives.</td><td><span class="tag tag--build">Build</span></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="tally">
+      <span class="tag tag--ready">2 ready</span>
+      <span class="tag tag--config">7 settings</span>
+      <span class="tag tag--build">14 build</span>
+      <span class="tag tag--decide">2 decide</span>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ ROUTES -->
+<section class="r-band r-band--wash" id="routes" aria-labelledby="routes-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">03 · Two ways there</p>
+      <h2 class="r-title" id="routes-h">Build for them now, or <span class="r-under">finish Phase 2 first.</span></h2>
+      <p class="r-lead">The roadmap expects tenant #2 after the console exists. Healthiest arrived first. Both routes keep CM running at every step (the coexistence rule).</p>
+    </div>
+    <div class="two">
+      <section class="r-panel" aria-labelledby="ra-h">
+        <p class="r-eyebrow">Route A</p>
+        <h3 id="ra-h">Healthiest drives the next build.</h3>
+        <p>Build the slice tenant #2 needs now, in the platform's shape: a clone module like <code>cm.py</code>, routing from number to tenant, a tenant folder and salt, and per-tenant settings. Our team does the oversight work by hand for the first weeks.</p>
+        <h4>For</h4>
+        <ul class="pc pc--for">
+          <li>Closest to “as soon as possible”.</li>
+          <li>Most pieces are on the Phase 2 or 3 list anyway, so little is thrown away if built in the platform's shape.</li>
+          <li>A real tenant decides what their cockpit needs first.</li>
+        </ul>
+        <h4>Against</h4>
+        <ul class="pc pc--against">
+          <li>It builds on <code>services/whatsapp</code> and <code>services/call</code>, which are meant to be replaced, so some work is done twice.</li>
+          <li>Each change touches CM's live path (the parity tests guard it).</li>
+          <li>Reading, correcting and dashboards come late or by hand: not yet everything they asked for.</li>
+          <li>Engineering time goes to a 25-person pilot on the €0 Pilot plan.</li>
+        </ul>
+      </section>
+      <section class="r-panel" aria-labelledby="rb-h">
+        <p class="r-eyebrow">Route B</p>
+        <h3 id="rb-h">Finish Phase 2, then onboard as designed.</h3>
+        <p>Build the edge adapters, the scheduler, the PlanetScale stores and the basic console first. Healthiest then becomes tenant #2 through the console in Phase 3, “from existing skills, no deploy”, with the new skills minted.</p>
+        <h4>For</h4>
+        <ul class="pc pc--for">
+          <li>Nothing is built twice.</li>
+          <li>CM's live path changes once, deliberately.</li>
+          <li>The blueprint's demo criteria (§13) are met on the way.</li>
+        </ul>
+        <h4>Against</h4>
+        <ul class="pc pc--against">
+          <li>No Healthiest participant talks to Rudi until adapters, scheduler, stores and console all exist.</li>
+          <li>Their wishes (plans, summary, hand-over) still need minting on top.</li>
+          <li>They asked for as soon as possible and have already waited 13 days.</li>
+          <li>The console gets built without a tenant using it.</li>
+        </ul>
+      </section>
+    </div>
+    <div class="note">
+      <p><b>Recommendation.</b> Start phases A–C below now, whichever route you pick. They need no code and take calendar time: the call, the DPA, consent, the questionnaire, their material and templates.</p>
+      <p>Choose the build route after the first call, once you know whether Healthiest accepts a start with pause, alerts and a hand-made monthly report, with reading and correcting coming later. If they accept, Route A fits. If reading and correcting conversations from day one is a must, their cockpit becomes the critical path in both routes, which narrows the gap between them.</p>
+      <p><b>Chosen on 9 December.</b> A third way, close to Route A without its main drawback: <b>new edge stacks</b> serve Healthiest, built in the platform's shape and reusing CM's code, while <b>CM is parked</b> on its own stacks, so nothing on CM's live path changes. Data is written to S3 and mirrored to PlanetScale, and S3 carries on if PlanetScale stumbles. Decision #51, <code>docs/platform/edge.md</code>.</p>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ DECISIONS -->
+<section class="r-band" id="decisions" aria-labelledby="dec-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">04 · Decisions</p>
+      <h2 class="r-title" id="dec-h">Six choices <span class="r-under">come first.</span></h2>
+      <p class="r-lead">Each one changes what gets built or what the contract says. Record each decision in project.md §11.</p>
+    </div>
+    <ol class="decide">
+      <li><b>Build route and start date.</b><em>Route decided 9 December:</em> new edge stacks, Healthiest first, CM parked (section 03, decision #51). Still open: the start date you promise Healthiest. Promise it after the call, not before.</li>
+      <li><b>Who reads participants' conversations.</b>Healthiest's team reads as controller, in their own cockpit, with participant consent and a visible notice. Our staff read only through break-glass. That second part is cockpit question 2, still open.</li>
+      <li><b>What “correct or overrule Rudi” means.</b>Either approval before a reply is sent (slower replies, only if someone is on duty), or a flag after it is sent that teaches Rudi. They chose “we follow along and step in”, not “we approve”, which points to the flag.</li>
+      <li><b>Which AI serves a clinic.</b><em>Decided 9 December:</em> EU-only. OVH serves gpt-oss-120b, then gpt-oss-20b, then Llama 3.3 70B, with no Groq, so the sub-processor list in their DPA stays EU-only (decision #51).</li>
+      <li><b>How each plan reaches Rudi.</b>Options: per-person documents from Healthiest (health data under the DPA; keep only actions, never test values), a structured form their staff fill in, or the participant tells Rudi in the chat. Appointment dates arrive the same way.</li>
+      <li><b>Price.</b>The cockpit's placeholder plans: Pilot €0 for up to 50 people, plus setup €1,500 once, calls €0.12 a minute, WhatsApp at Meta's fee + 10%, and minting a new skill from €2,500. Decide also whether Dutch counts as an extra language (€150 a month).</li>
+    </ol>
+  </div>
+</section>
+
+<!-- ============================================================ CHECKLIST -->
+<section class="r-band r-band--wash" id="checklist" aria-labelledby="cl-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">05 · The checklist</p>
+      <h2 class="r-title" id="cl-h">Step by step, <span class="r-under">request to live.</span></h2>
+      <p class="r-lead">Tick as you go: ticks stay in this browser only. <span class="tag tag--start">Minimum to start</span> marks what the first participant's first message needs. The rest completes what they asked for.</p>
+      <div class="legend">
+        <span><span class="tag tag--owner">Team</span>a person on the Rudi team</span>
+        <span><span class="tag tag--owner">Engineering</span>code, with Claude Code</span>
+        <span><span class="tag tag--owner">You · console</span>accounts, signatures, AWS console</span>
+        <span><span class="tag tag--owner">Healthiest</span>their side</span>
+      </div>
+    </div>
+
+    <div class="progress-box">
+      <div class="progress-row">
+        <div class="r-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-labelledby="cl-out" id="cl-track"><span class="r-progress__bar" id="cl-bar"></span></div>
+        <output id="cl-out">0 of 0 done</output>
+        <button class="link-btn" type="button" id="cl-clear">Clear ticks</button>
+      </div>
+    </div>
+
+    <!-- ---------------------------------------------------------- A -->
+    <div class="phase" data-phase="A">
+      <div class="phase__head">
+        <span class="phase__letter" aria-hidden="true">A</span>
+        <div><h3>Answer and qualify.</h3><p>This week. No code.</p></div>
+        <span class="phase__count" data-count="A"></span>
+      </div>
+      <ul class="tasks">
+        <li class="task"><input type="checkbox" id="A1"><div><label for="A1"><span class="id">A1</span>Review the request in the cockpit.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--ready">Exists</span><span class="tag tag--owner">Team</span></div>
+          <p>Open Requests and then <code>prs_j3xw…</code>. Set an owner, set the status to “Reviewed” and fill in the five fit-check points: acceptable use, medical boundary, consent for oversight, channels and languages, contract readiness.</p></div></li>
+        <li class="task"><input type="checkbox" id="A2"><div><label for="A2"><span class="id">A2</span>Answer Healthiest and plan a call.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Team</span></div>
+          <p>They agreed to be contacted. Tell them what is ready and what will be built (section 07). Set the request to “Talking” with the call date.</p></div></li>
+        <li class="task"><input type="checkbox" id="A3"><div><label for="A3"><span class="id">A3</span>Settle the open points on the call.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Team</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>Agenda:</p>
+          <ul>
+            <li>They are controller and we are processor.</li>
+            <li>How plans and appointment dates reach Rudi.</li>
+            <li>Who speaks Dutch and who English.</li>
+            <li>Who receives alerts, and in which hours.</li>
+            <li>What “correct Rudi” means to them.</li>
+            <li>Whether starting with pause, alerts and a hand-made report, and adding reading and correcting later, works for them.</li>
+            <li>How they recruit participants and collect consent.</li>
+          </ul></div></li>
+        <li class="task"><input type="checkbox" id="A4"><div><label for="A4"><span class="id">A4</span>Make decisions 1–6 and tell Healthiest the start date.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--decide">Decide</span><span class="tag tag--owner">Team</span></div>
+          <p>Section 04. Record each one in <code>project.md</code> §11.</p></div></li>
+        <li class="task"><input type="checkbox" id="A5"><div><label for="A5"><span class="id">A5</span>Create the tenant in the cockpit, slug <code>healthiest</code>.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--ready">Exists</span><span class="tag tag--owner">Team</span></div>
+          <p>The slug is fixed for ever and becomes the folder <code>tenants/healthiest/</code>. This moves Healthiest to Shaping. Today it only writes a record; D1 makes the real things.</p></div></li>
+        <li class="task"><input type="checkbox" id="A6"><div><label for="A6"><span class="id">A6</span>Record the plan and contract in the cockpit.</label>
+          <div class="tags"><span class="tag tag--ready">Exists</span><span class="tag tag--owner">Team</span></div>
+          <p>Record the plan version, pilot start and end, and billing contact. Set the DPA status to “sent” once it goes out and to “signed” when it comes back.</p></div></li>
+      </ul>
+    </div>
+
+    <!-- ---------------------------------------------------------- B -->
+    <div class="phase" data-phase="B">
+      <div class="phase__head">
+        <span class="phase__letter" aria-hidden="true">B</span>
+        <div><h3>Contract and privacy.</h3><p>Before any participant's data reaches us. Runs in parallel with C.</p></div>
+        <span class="phase__count" data-count="B"></span>
+      </div>
+      <ul class="tasks">
+        <li class="task"><input type="checkbox" id="B1"><div><label for="B1"><span class="id">B1</span>Write the tenant DPA template.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Team</span></div>
+          <p>None exists. It must cover:</p>
+          <ul>
+            <li>Healthiest is controller and Rudi is processor (decision #24).</li>
+            <li>Purpose and data classes: health data, plans, chats, call audio.</li>
+            <li>No minors, and EU residency.</li>
+            <li>The sub-processors (B2).</li>
+            <li>Our support staff read only under break-glass (cockpit.md §5).</li>
+            <li>Erasure, retention and breach notice.</li>
+          </ul>
+          <span class="ref">Reuse: <code>gdpr-matters/records/03-processors-and-transfers.md</code> (its Art. 28 checklist; the register itself is out of date)</span></div></li>
+        <li class="task"><input type="checkbox" id="B2"><div><label for="B2"><span class="id">B2</span>Settle the sub-processor list for a clinic.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--decide">Decide</span><span class="tag tag--owner">Team</span></div>
+          <p>Start from the cockpit's list:</p>
+          <ul>
+            <li>AWS and OVH: EU.</li>
+            <li>Groq: not used for Healthiest (decision 4: EU-only).</li>
+            <li>Twilio and Meta: region and DPA still marked “check”.</li>
+            <li>PlanetScale: confirmed by you, 9 December; Healthiest's records are mirrored there.</li>
+          </ul>
+          <p>Add the call vendors the list leaves out: ElevenLabs (Dutch voice), Google (English voice) and Deepgram (transcription), all through Twilio ConversationRelay.</p>
+          <span class="ref"><code>services/cockpit/src/app.py:47</code> · <code>services/call/src/relay.py:71</code></span></div></li>
+        <li class="task"><input type="checkbox" id="B3"><div><label for="B3"><span class="id">B3</span>Give Healthiest what they need for their DPIA.</label>
+          <div class="tags"><span class="tag tag--owner">Team</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>As controller, they run it. We describe the processing: flows, stores, vendors, de-identification, retention. <code>gdpr-matters/records/06</code> is CM's DPIA and a good starting point.</p></div></li>
+        <li class="task"><input type="checkbox" id="B4"><div><label for="B4"><span class="id">B4</span>Write the participant consent and notice, in English and Dutch.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Team</span></div>
+          <p>Adapt <code>docs/consent-text.md</code>:</p>
+          <ul>
+            <li>Fill in Healthiest.</li>
+            <li>Turn Meet Rudi from controller into processor.</li>
+            <li>Add phone calls, which aren't covered today.</li>
+            <li>Add that their team reads chats and gets alerts.</li>
+            <li>Add the plan documents.</li>
+            <li>Add the AI disclosure.</li>
+          </ul></div></li>
+        <li class="task"><input type="checkbox" id="B5"><div><label for="B5"><span class="id">B5</span>Sign the DPA and the pilot agreement.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">You · console</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>Then record the DPA as “signed” in the cockpit. No move to Training before it is.</p></div></li>
+        <li class="task"><input type="checkbox" id="B6"><div><label for="B6"><span class="id">B6</span>Confirm acceptable use in writing.</label>
+          <div class="tags"><span class="tag tag--owner">Healthiest</span></div>
+          <p>Adults only. Follow-through, not treatment. Rudi never reads or explains test results. Their form already agreed to the scope; put it in the agreement.</p></div></li>
+      </ul>
+    </div>
+
+    <!-- ---------------------------------------------------------- C -->
+    <div class="phase" data-phase="C">
+      <div class="phase__head">
+        <span class="phase__letter" aria-hidden="true">C</span>
+        <div><h3>Shape the clone.</h3><p>Stage “Shaping” in the cockpit. Mostly content, little code.</p></div>
+        <span class="phase__count" data-count="C"></span>
+      </div>
+      <ul class="tasks">
+        <li class="task"><input type="checkbox" id="C1"><div><label for="C1"><span class="id">C1</span>Send a partner questionnaire in English and Dutch.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Team</span></div>
+          <p>Create <code>skill-inputs/uc-03-healthiest/questions-for-healthiest.yaml</code> and build it with <code>build_questionnaire.py</code>, as for Smart Running and Sapiens. Ask:</p>
+          <ul>
+            <li>What a plan looks like.</li>
+            <li>Their weekly priorities and the simpler version of each.</li>
+            <li>How often appointments happen.</li>
+            <li>What goes back to their team, and how.</li>
+            <li>Words to use and avoid.</li>
+            <li>A few example weeks.</li>
+          </ul>
+          <span class="ref"><code>skill-inputs/README.md</code> · synthetic examples only, no real participants</span></div></li>
+        <li class="task"><input type="checkbox" id="C2"><div><label for="C2"><span class="id">C2</span>Receive their material safely.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build · small</span><span class="tag tag--owner">Engineering</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>The form promised an upload link that doesn't exist. Until it does, send a short-lived S3 upload link (presigned PUT) into <code>tenants/healthiest/material/</code> in the EU data bucket. Programme material only; no participant data in this step.</p></div></li>
+        <li class="task"><input type="checkbox" id="C3"><div><label for="C3"><span class="id">C3</span>Match skills and vet the new capabilities.</label>
+          <div class="tags"><span class="tag tag--decide">Decide</span><span class="tag tag--owner">Team</span></div>
+          <p>Use the table in section 02. Check the new capabilities against acceptable use. Proposed catalogue entries:</p>
+          <ul>
+            <li><code>appointment-prep-summary</code>: new.</li>
+            <li>Plan intake: a broader <code>schedule-intake</code>.</li>
+            <li><code>document-intake</code> and <code>human-handover</code>: already planned.</li>
+          </ul>
+          <p>A person approves new entries; the arena never does.</p>
+          <span class="ref"><code>services/training-arena/seed/skills/rudi-skills.yaml</code></span></div></li>
+        <li class="task"><input type="checkbox" id="C4"><div><label for="C4"><span class="id">C4</span>Write the skill brief for plan follow-through.</label>
+          <div class="tags"><span class="tag tag--build">Build</span><span class="tag tag--owner">Team</span></div>
+          <p>A <code>rudi-skill-brief@1</code> for “follow-through on a personal plan between appointments”, with scenarios from C1. Write each missing capability as a feature request against its catalogue entry.</p>
+          <span class="ref"><code>docs/skill-brief-format.md</code></span></div></li>
+        <li class="task"><input type="checkbox" id="C5"><div><label for="C5"><span class="id">C5</span>Set the clone's settings.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--config">Settings</span><span class="tag tag--owner">Team</span></div>
+          <ul>
+            <li>Persona “Rudi”: OCEAN scores from their sliders, starting near CM's (O59 C71 E57 A60 N19).</li>
+            <li>Languages: English and Dutch.</li>
+            <li>Cadence: 2–3 times a week.</li>
+            <li>Calls: 09:00–20:00, with quiet hours.</li>
+            <li>The Belgian crisis helpline, as for CM.</li>
+            <li>Guidance: their programme material instead of the diabetes guide.</li>
+          </ul>
+          <p>Leave out CM v1's quirks: include <code>acceptable-use</code>, disclose the AI in every call, use one guidance document.</p></div></li>
+        <li class="task"><input type="checkbox" id="C6"><div><label for="C6"><span class="id">C6</span>Fix the form's skill slug.</label>
+          <div class="tags"><span class="tag tag--config">Settings</span><span class="tag tag--owner">Engineering</span></div>
+          <p>The form sends <code>language-mirroring</code>; the package is <code>language-mirroring-and-i18n</code>. Map or rename it so later requests match.</p>
+          <span class="ref"><code>services/prospect-intake/src/questionnaire.json:144</code> · <code>packages/rudi_skills/language_mirroring_and_i18n/skill.json:3</code></span></div></li>
+      </ul>
+    </div>
+
+    <!-- ---------------------------------------------------------- D -->
+    <div class="phase" data-phase="D">
+      <div class="phase__head">
+        <span class="phase__letter" aria-hidden="true">D</span>
+        <div><h3>Build tenant #2 into the platform.</h3><p>In the order that unblocks. CM keeps serving at every step.</p></div>
+        <span class="phase__count" data-count="D"></span>
+      </div>
+      <ul class="tasks">
+        <li class="task"><input type="checkbox" id="D1"><div><label for="D1"><span class="id">D1</span>Give the tenant its identity.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span><span class="tag tag--owner">You · console</span></div>
+          <p>Nothing creates these today:</p>
+          <ul>
+            <li>The <code>ten_</code> id, taken from the cockpit record.</li>
+            <li>A pseudonym salt of its own, in Secrets Manager under <code>meetrudi/tenant/prod/…</code>.</li>
+            <li>A KMS key, <code>alias/meetrudi-tenant-prod-ten_…</code>.</li>
+            <li>The folder <code>tenants/healthiest/</code>.</li>
+          </ul>
+          <span class="ref"><code>packages/rudi_platform/naming.py:163</code> · <code>ids.py:176</code></span></div></li>
+        <li class="task"><input type="checkbox" id="D2"><div><label for="D2"><span class="id">D2</span>Write the clone module <code>packages/rudi_tenants/healthiest.py</code>.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Like <code>cm.py</code>: purpose, locales, overrides, composition, journey, assets, personas and <code>seed()</code>. Publish draft → staging → live through <code>registry/publishing.py</code>, in memory until the PlanetScale <code>RegistryStore</code> exists.</p></div></li>
+        <li class="task"><input type="checkbox" id="D3"><div><label for="D3"><span class="id">D3</span>Route each message by the number it reached.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <ul>
+            <li>On the new edge stack <code>meetrudi-tenant-prod-pool-edge-whatsapp</code>, not in CM's services.</li>
+            <li>Map our number to tenant and clone: <code>platform/edge/routes.json</code> now, <code>registry_endpoints</code> and <code>endpoint_by_address</code> later.</li>
+            <li>Each tenant gets its own settings: sender, languages, admission, cadence, templates and models.</li>
+          </ul>
+          <p>CM is parked: its services stay as they are, and its parity tests must stay green.</p></div></li>
+        <li class="task"><input type="checkbox" id="D4"><div><label for="D4"><span class="id">D4</span>Store Healthiest's data in its own folder.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Conversations go under <code>tenants/healthiest/…</code> with Healthiest's own salt, not CM's flat <code>conversations/{uid}/</code> layout. Guidance assets are read from the same folder. Keys are built with <code>naming.tenant_s3_key</code>. Every record is mirrored to PlanetScale's runtime tables (dual write); S3 stays the record if PlanetScale fails.</p></div></li>
+        <li class="task"><input type="checkbox" id="D5"><div><label for="D5"><span class="id">D5</span>Point Rudi's WhatsApp number at the new edge.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Reuse Rudi's own number (Meet Rudi BV, same Twilio account): point its incoming-message webhook at the edge stack's webhook through Twilio's API. CM's code keeps the sandbox. When CM comes back, it needs its own number or routing by enrolment, since one number routes to one tenant.</p></div></li>
+        <li class="task"><input type="checkbox" id="D6"><div><label for="D6"><span class="id">D6</span>Set the approved re-addressing templates.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build · small</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Generic re-addressing templates are already approved in Twilio. List them through the Content API and set the English and Dutch ones in Healthiest's settings. Submit a new one only for a language that has none.</p></div></li>
+        <li class="task"><input type="checkbox" id="D7"><div><label for="D7"><span class="id">D7</span>Serve enrolled participants only.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Rudi answers only Healthiest's enrolled numbers whose consent is recorded. Today <code>DEFAULT_CONSENT_STATE: granted</code> serves anyone. Each participant gets an invitation code in a click-to-chat link, so they write first and open the window. Decided 9 December: open while testing, enrolled only at go-live.</p></div></li>
+        <li class="task"><input type="checkbox" id="D8"><div><label for="D8"><span class="id">D8</span>Check in 2–3 times a week, by tenant.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>A rhythm and quiet hours per tenant, in the new scheduler stack <code>meetrudi-tenant-prod-pool-scheduler</code>. CM's constants in <code>services/whatsapp/src/store.py:44–50</code> stay as they are.</p></div></li>
+        <li class="task"><input type="checkbox" id="D9"><div><label for="D9"><span class="id">D9</span>Place calls to participants.</label>
+          <div class="tags"><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Scheduled calls for enrolled participants, inside the tenant's window of 09:00–20:00, with consent that covers calls. Today only <code>tester_call_runner</code> places calls. Dutch uses the Flemish voice and English <code>en-US</code>.</p></div></li>
+        <li class="task"><input type="checkbox" id="D10"><div><label for="D10"><span class="id">D10</span>Coach from each person's plan.</label>
+          <div class="tags"><span class="tag tag--build">Build · mint</span><span class="tag tag--owner">Engineering</span></div>
+          <ul>
+            <li>Bring <code>document-intake</code> back into the repo.</li>
+            <li>Build a plan-intake skill that keeps actions, weekly priorities, simpler versions and the next appointment, never test values.</li>
+            <li>Put the plan in each person's memory, de-identified before any model reads it.</li>
+          </ul></div></li>
+        <li class="task"><input type="checkbox" id="D11"><div><label for="D11"><span class="id">D11</span>Remember what was tried.</label>
+          <div class="tags"><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>A per-person record of past priorities and how each went. Today only the latest commitment survives a new session.</p>
+          <span class="ref"><code>packages/rudi_platform/engine/turn.py:330</code></span></div></li>
+        <li class="task"><input type="checkbox" id="D12"><div><label for="D12"><span class="id">D12</span>Build the appointment prep summary.</label>
+          <div class="tags"><span class="tag tag--build">Build · mint</span><span class="tag tag--owner">Engineering</span></div>
+          <p>A new skill. Before each appointment, Rudi helps the participant list what worked, what was hard and what they want to ask. The participant decides what to bring. It needs the dates from D10.</p></div></li>
+        <li class="task"><input type="checkbox" id="D13"><div><label for="D13"><span class="id">D13</span>Alert their team and hand back.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start · safety alert</span><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <ul>
+            <li>Detect safety, “asks for a person”, a medical question and unhappiness.</li>
+            <li>Record each as an escalation.</li>
+            <li>E-mail Healthiest's alert address with the kind and a pseudonym, never conversation text.</li>
+            <li>Have Rudi tell the person who follows up, and when.</li>
+          </ul>
+          <p>This builds <code>human-handover</code>. The form promises the safety alert is always on.</p></div></li>
+        <li class="task"><input type="checkbox" id="D14"><div><label for="D14"><span class="id">D14</span>Build their team's cockpit.</label>
+          <div class="tags"><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <ul>
+            <li>Sign-in for 2–5 people with lead and staff roles.</li>
+            <li>Pause one person.</li>
+            <li>Read conversations (decision 2).</li>
+            <li>Send a message through Rudi inside the window, signed by their team.</li>
+            <li>Flag or correct a reply (decision 3).</li>
+          </ul>
+          <p>Until then, our team acts for them in the platform war room, opened to <code>healthiest</code> in <code>LIVE_SERVICES</code>.</p></div></li>
+        <li class="task"><input type="checkbox" id="D15"><div><label for="D15"><span class="id">D15</span>Build their figures and the monthly report.</label>
+          <div class="tags"><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Per-tenant counts for the seven views they chose. Topics are themes across people, never one person's words. The monthly e-mail is compiled by hand at first.</p></div></li>
+        <li class="task"><input type="checkbox" id="D16"><div><label for="D16"><span class="id">D16</span>Track cost and usage per tenant.</label>
+          <div class="tags"><span class="tag tag--config">Settings</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Gateway usage tags carry the tenant. Set a monthly budget in the cockpit and watch cost per active person against €13.</p></div></li>
+        <li class="task"><input type="checkbox" id="D17"><div><label for="D17"><span class="id">D17</span>Handle erasure and retention for Healthiest.</label>
+          <div class="tags"><span class="tag tag--build">Build</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Erase one participant across the tenant folder, memory and plan documents. Set retention to fit a year-long programme and the DPA.</p></div></li>
+      </ul>
+    </div>
+
+    <!-- ---------------------------------------------------------- E -->
+    <div class="phase" data-phase="E">
+      <div class="phase__head">
+        <span class="phase__letter" aria-hidden="true">E</span>
+        <div><h3>Prove it.</h3><p>Stages “Training” and “Staging” in the cockpit.</p></div>
+        <span class="phase__count" data-count="E"></span>
+      </div>
+      <ul class="tasks">
+        <li class="task"><input type="checkbox" id="E1"><div><label for="E1"><span class="id">E1</span>Run arena batches on the Healthiest clone.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--build">Build · small</span><span class="tag tag--owner">Team</span></div>
+          <p>In English and Dutch, with synthetic participants from their programme. New skills pass their release gates. The arena door must be able to target <code>healthiest</code>; today it defaults to <code>cm/rudi@live</code>.</p>
+          <span class="ref"><code>packages/rudi_platform/engine/door.py:81</code></span></div></li>
+        <li class="task"><input type="checkbox" id="E2"><div><label for="E2"><span class="id">E2</span>Simulate conversations and calls through the deployed stack.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Engineering</span></div>
+          <p>Run <code>services/whatsapp/rudi_sim_chat.py</code> and <code>services/call/rudi_sim_call.py</code> in English and Dutch, through every journey stage. Do recorded voice checks on the new number.</p></div></li>
+        <li class="task"><input type="checkbox" id="E3"><div><label for="E3"><span class="id">E3</span>Prove CM still works.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Engineering</span></div>
+          <p><code>packages/rudi_platform/tests/test_engine_parity.py</code> and <code>test_voice_parity.py</code> stay green, and CM's live traffic is unchanged after each deploy.</p></div></li>
+        <li class="task"><input type="checkbox" id="E4"><div><label for="E4"><span class="id">E4</span>Let their staff test on staging.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Team</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>Move Shaping → Training → Staging in the cockpit. Tester registration today takes Belgian mobiles and is not tied to a tenant, so tie it to one first.</p></div></li>
+        <li class="task"><input type="checkbox" id="E5"><div><label for="E5"><span class="id">E5</span>Get Healthiest's acceptance and a second approval.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Healthiest</span><span class="tag tag--owner">Team</span></div>
+          <p>Staging → Live needs four eyes: a second person on the platform team approves.</p></div></li>
+      </ul>
+    </div>
+
+    <!-- ---------------------------------------------------------- F -->
+    <div class="phase" data-phase="F">
+      <div class="phase__head">
+        <span class="phase__letter" aria-hidden="true">F</span>
+        <div><h3>Go live and run.</h3><p>Stage “Live”.</p></div>
+        <span class="phase__count" data-count="F"></span>
+      </div>
+      <ul class="tasks">
+        <li class="task"><input type="checkbox" id="F1"><div><label for="F1"><span class="id">F1</span>Raise the Lambda concurrency quota.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">You · console</span></div>
+          <p>It is 10 for the whole account today, shared by every service (USER-TODO #1).</p></div></li>
+        <li class="task"><input type="checkbox" id="F2"><div><label for="F2"><span class="id">F2</span>Healthiest invites the participants.</label>
+          <div class="tags"><span class="tag tag--start">Minimum to start</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>Consent first, then the click-to-chat link. Each participant's first message opens the 24-hour window.</p></div></li>
+        <li class="task"><input type="checkbox" id="F3"><div><label for="F3"><span class="id">F3</span>Watch the first two weeks closely.</label>
+          <div class="tags"><span class="tag tag--owner">Team</span></div>
+          <p>Watch the war room, alerts, failed turns and cost per person. Hold a weekly call with their lead.</p></div></li>
+        <li class="task"><input type="checkbox" id="F4"><div><label for="F4"><span class="id">F4</span>Send the monthly report and bill by the contract.</label>
+          <div class="tags"><span class="tag tag--owner">Team</span></div>
+          <p>Invoicing in the cockpit is a preview only; invoices go out by hand.</p></div></li>
+        <li class="task"><input type="checkbox" id="F5"><div><label for="F5"><span class="id">F5</span>Review the pilot with Healthiest.</label>
+          <div class="tags"><span class="tag tag--owner">Team</span><span class="tag tag--owner">Healthiest</span></div>
+          <p>Look at the results together. Convert or extend the pilot, and update the contract in the cockpit.</p></div></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ ONLY YOU -->
+<section class="r-band r-band--petrol" id="console" aria-labelledby="con-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">06 · Only you</p>
+      <h2 class="r-title" id="con-h">Accounts, signatures and the console.</h2>
+      <p class="r-lead">The <code>rudi-deployer</code> profile can't do these. They belong in <code>USER-TODO.md</code>. The sender, the templates and the PlanetScale DPA are no longer on this list: Rudi's number and the templates exist, and you confirmed PlanetScale on 9 December.</p>
+    </div>
+    <div class="r-panel r-panel--dark">
+      <ul class="r-leaf-list">
+        <li><b>AWS: the tenant's key and salt, only if the deployer is refused.</b>The <code>meetrudi-tenant-prod-pool-keys-healthiest</code> stack creates both; the deployer never reads the salt. <span class="ref">D1</span></li>
+        <li><b>AWS: Lambda concurrency, 10 → 1,000.</b>USER-TODO #1. <span class="ref">F1</span></li>
+        <li><b>Signatures.</b>The DPA and the pilot agreement with Healthiest. <span class="ref">B5</span></li>
+      </ul>
+    </div>
+  </div>
+</section>
+
+<!-- ============================================================ WHAT TO TELL THEM -->
+<section class="r-band r-band--butter" id="tell" aria-labelledby="tell-h">
+  <div class="r-container">
+    <div class="sec-head">
+      <p class="r-eyebrow r-eyebrow--dot">07 · What to tell Healthiest now</p>
+      <h2 class="r-title" id="tell-h">An honest first answer.</h2>
+    </div>
+    <ul class="r-leaf-list say">
+      <li>Thank you, and your request is complete. We have read every answer.</li>
+      <li>Ready today: Rudi on WhatsApp and phone calls, in English and Dutch. He sets goals, checks in, turns intentions into commitments, keeps his promises and is honest about being an AI.</li>
+      <li>We build for your programme: coaching from each participant's own plan, the summary before an appointment, alerts and hand-back to your team, and your team's cockpit with figures and a monthly report.</li>
+      <li>Next: a call to settle a few points, then the data processing agreement and how your participants give consent.</li>
+      <li>We send a secure link for your programme material once the call has taken place. Please leave out anything about individual participants.</li>
+      <li>We give you a start date after the call, one we can keep.</li>
+    </ul>
+  </div>
+</section>
+
+</main>
+
+<footer class="r-footer">
+  <div class="r-container r-footer__bar">
+    <div>
+      <img src="../../web/brand/assets/rudi-logo.png" alt="Rudi">
+      <p>Internal working document for the Rudi team. Not for Healthiest as it stands.</p>
+      <p>The contact's name and details are not on this page; they are in the cockpit, under request <code>prs_j3xw…xvxq</code>.</p>
+      <p>Facts as of 9 December 2026: code at commit 3e66c11, the live AWS account in eu-central-1.</p>
+    </div>
+    <nav aria-label="Sources">
+      <span>docs/platform/blueprint.md</span>
+      <span>docs/platform/cockpit.md</span>
+      <span>project.md §11–12</span>
+      <span>USER-TODO.md</span>
+    </nav>
+  </div>
+</footer>
+
+<script>
+  // Ticks are kept in this browser only (localStorage). Nothing is sent anywhere.
+  (function () {
+    var KEY = "rudi-onboarding-healthiest-v1";
+    var boxes = Array.prototype.slice.call(document.querySelectorAll(".task input[type=checkbox]"));
+    var saved = {};
+    try { saved = JSON.parse(localStorage.getItem(KEY) || "{}"); } catch (e) { saved = {}; }
+    boxes.forEach(function (b) { b.checked = !!saved[b.id]; });
+
+    function update() {
+      var done = 0, state = {};
+      boxes.forEach(function (b) { if (b.checked) { done += 1; state[b.id] = true; } });
+      try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) { /* private mode */ }
+      var pct = boxes.length ? Math.round((done / boxes.length) * 100) : 0;
+      document.getElementById("cl-bar").style.width = pct + "%";
+      document.getElementById("cl-track").setAttribute("aria-valuenow", String(pct));
+      document.getElementById("cl-out").textContent = done + " of " + boxes.length + " done · " + pct + "%";
+      document.querySelectorAll("[data-count]").forEach(function (el) {
+        var ph = el.getAttribute("data-count");
+        var inPhase = boxes.filter(function (b) { return b.id.charAt(0) === ph; });
+        var d = inPhase.filter(function (b) { return b.checked; }).length;
+        el.textContent = d + " of " + inPhase.length + " done";
+      });
+    }
+    boxes.forEach(function (b) { b.addEventListener("change", update); });
+    document.getElementById("cl-clear").addEventListener("click", function () {
+      boxes.forEach(function (b) { b.checked = false; });
+      update();
+    });
+    update();
+  })();
+</script>
+</body>
+</html>

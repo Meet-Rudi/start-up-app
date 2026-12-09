@@ -37,13 +37,6 @@
      and attach it to the user `rudi-deployer`.
 - Tell Claude when done; CLAUDE.md §7 then allows template-made platform roles.
 
-### 3. PlanetScale: confirm the DPA is signed
-
-- **Blocks:** storing any tenant's data in `meet-rudi-backbone` (Prime Directive §0.1/§0.3).
-- **How:** check that PlanetScale's DPA (with the 2021 SCCs) is signed for the organisation that
-  owns `meet-rudi-backbone` (decision #30). Another project (OrgAI) also uses PlanetScale: make
-  sure it is MEET_RUDI's organisation that is covered.
-
 ### 4. Groq: move off the free tier
 
 - **Blocks:** call turns staying fast. The free tier gives 8,000 tokens a minute per model; a call
@@ -131,6 +124,9 @@
 
 ## Done
 
+- **PlanetScale prerequisites, DPA included (was #3), 2026-12-09.** The user confirmed that every
+  PlanetScale prerequisite is met, so the edge mirrors tenant data into `meet-rudi-backbone`
+  (decision #51).
 - **PlanetScale schema (was #3), 2026-11-15.** Migrations 0001–0004 applied in the console on
   `meet-rudi-backbone` (Vitess, eu-central-1), each with its `meta_migrations` record. Claude's
   `plan` through the runner: 37 tables, 4 applied, nothing pending or unfinished, no drift.

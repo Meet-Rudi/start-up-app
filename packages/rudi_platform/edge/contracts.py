@@ -1,0 +1,293 @@
+"""
+MEET_RUDI platform — the edge's shared records and ports (docs/platform/edge.md).
+
+What the WhatsApp edge, the scheduler, the tenant stores and the channel adapter pass between
+them. Records hold ids, labels and times. The only personal fields are Contact.handle,
+Contact.state, Contact.vault and MessageRecord.text: they stay in the tenant's S3 folder (SSE-KMS
+under the tenant key) and reach PlanetScale only encrypted (CLAUDE.md §0, §5). Never log them.
+
+Times are ISO-8601 strings in UTC with an explicit offset (`2026-12-09T10:15:00+00:00`), as
+produced by `iso()`; an empty string means "never".
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import datetime
+from collections.abc import Iterator, Mapping
+from dataclasses import dataclass, field
+from typing import Any, Protocol
+
+CHANNEL_WHATSAPP = "whatsapp"
+WINDOW = datetime.timedelta(
+    hours=24
+)  # WhatsApp's customer-service window (CLAUDE.md §3)
+
+ADMISSIONS = ("open", "enrolled")
+ADMITTED_VIA = ("open", "code", "operator")
+CONTACT_STATUSES = ("active", "stopped", "frozen", "blocked")
+TEMPLATE_PURPOSES = ("check_in",)
+
+
+def iso(at: datetime.datetime) -> str:
+    """The one spelling of a time in edge records."""
+    if at.tzinfo is None:
+        raise ValueError("edge times are timezone-aware")
+    return at.astimezone(datetime.UTC).isoformat(timespec="seconds")
+
+
+def parse_iso(value: str) -> datetime.datetime | None:
+    return datetime.datetime.fromisoformat(value) if value else None
+
+
+# ------------------------------------------------------------------------- routing and settings
+@dataclass(frozen=True)
+class Route:
+    """One of our addresses and who answers on it (platform/edge/routes.json)."""
+
+    channel: str  # "whatsapp"
+    address: str  # our number in E.164, without the "whatsapp:" prefix
+    tenant_slug: str
+    clone_slug: str
+
+
+@dataclass(frozen=True)
+class TemplateRef:
+    """An approved out-of-window template (Twilio Content API)."""
+
+    content_sid: str  # Twilio ContentSid, HX…
+    template_key: (
+        str  # stable label stored with the message, e.g. "rudi-readdress-1@nl"
+    )
+    # Twilio ContentVariables. Values are fixed texts or the token "{persona_name}"; never
+    # personal data.
+    variables: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Cadence:
+    per_week_min: int = 2
+    per_week_max: int = 3
+    min_gap_hours: int = 48
+    hours: tuple[str, str] = ("09:00", "20:00")  # local time, tenant time zone
+    commitment_followups: bool = True
+
+
+@dataclass(frozen=True)
+class TenantSettings:
+    """tenants/{slug}/config/settings.json, written by tools/edge_tenant.py."""
+
+    tenant_slug: str
+    clone_slug: str
+    locales: tuple[str, ...]
+    default_locale: str
+    timezone: str  # IANA, e.g. Europe/Brussels
+    admission: str  # one of ADMISSIONS
+    sender: str  # our WhatsApp address, E.164 (config only, never in code or git)
+    model_endpoints: tuple[
+        str, ...
+    ]  # allow-list in cascade order (names in config/ai_endpoints.json)
+    templates: Mapping[str, Mapping[str, TemplateRef]]  # purpose -> locale -> template
+    cadence: Cadence = Cadence()
+    paused: bool = False  # no replies and no check-ins (messages are still recorded)
+    checkins_paused: bool = False
+    alert_email: str = ""  # the tenant's alert address (checkpoint 2)
+
+
+@dataclass(frozen=True)
+class TenantIdentity:
+    """tenants/{slug}/config/identity.json, minted once by tools/edge_tenant.py bootstrap."""
+
+    tenant_id: str  # ten_…, the id of the tenant's cockpit record
+    clone_id: str  # cln_…
+    version_id: str  # cvr_… of the clone version being served
+    content_hash: str  # rudi_tenants.content_hash(slug) when version_id was minted
+
+
+# --------------------------------------------------------------------------- conversation records
+@dataclass
+class Contact:
+    """One person's conversation with one clone on one channel: the record (S3)."""
+
+    user_id: str  # usr_… = pseudonym_id(tenant salt, "whatsapp", E.164, scope=clone_id)
+    conversation_id: str  # cnv_…, minted when the contact is created
+    tenant_id: str
+    clone_id: str
+    channel: str
+    handle: str  # E.164 — personal
+    locale: str
+    timezone: str
+    created_at: str
+    status: str = "active"  # one of CONTACT_STATUSES
+    admitted_via: str = ""  # "" = not admitted; else one of ADMITTED_VIA
+    persona_key: str = ""
+    state: dict[str, Any] = field(
+        default_factory=dict
+    )  # engine state, flat form (to_flat)
+    vault: dict[str, Any] = field(
+        default_factory=dict
+    )  # AliasVault.to_dict() — personal
+    clone_version_id: str = ""  # last served by
+    stage: str = ""  # journey stage after the last turn
+    session_number: int = 0
+    last_inbound_at: str = ""
+    last_outbound_at: str = ""
+    proactive_sent: list[str] = field(
+        default_factory=list
+    )  # check-in times, last 35 days
+    next_checkin_at: str = ""
+    commitment_at: str = ""  # when Rudi promised to follow up
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    def window_open_until(self) -> datetime.datetime | None:
+        last = parse_iso(self.last_inbound_at)
+        return last + WINDOW if last else None
+
+    def in_window(self, at: datetime.datetime) -> bool:
+        until = self.window_open_until()
+        return until is not None and at < until
+
+
+@dataclass(frozen=True)
+class MessageRecord:
+    id: str  # msg_…
+    conversation_id: str
+    direction: str  # in | out
+    author: str  # end_user | clone | operator | system
+    text: str  # the real text (names restored) — personal
+    created_at: str
+    turn_id: str | None = None
+    template_key: str | None = None  # set when an out-of-window template was sent
+    provider_ref: str | None = None  # Twilio MessageSid
+    delivery: str = "stored"  # stored | queued | sent | delivered | read | failed
+    media: tuple[
+        Mapping[str, str], ...
+    ] = ()  # ({"kind": …, "s3_key": …}), keys under tenants/{slug}/
+
+
+@dataclass(frozen=True)
+class TurnRecord:
+    id: str  # trn_…
+    conversation_id: str
+    clone_version_id: str
+    kind: str  # inbound | proactive
+    outcome: str  # replied | blocked | failed | halted | skipped
+    started_at: str
+    finished_at: str
+    stage_before: str | None = None
+    stage_after: str | None = None
+    skills: tuple[str, ...] = ()  # slug@x.y.z
+    guard: Mapping[str, Any] = field(default_factory=dict)  # labels only
+    latency_ms: int | None = None
+    model: str = ""  # endpoint name that answered
+
+
+@dataclass(frozen=True)
+class ConsentRecord:
+    id: str  # cns_…
+    user_id: str
+    clone_id: str
+    purpose: str  # e.g. "health-data"
+    is_granted: bool
+    recorded_via: str  # form | chat | api | operator | migration
+    recorded_at: str
+    form_version: str | None = None
+
+
+@dataclass(frozen=True)
+class InvitationCode:
+    """tenants/{slug}/enrolment/codes/{code}.json — no personal data."""
+
+    code: (
+        str  # 8 Crockford base32 characters, upper case; written to people as XXXX-XXXX
+    )
+    created_at: str
+    status: str = "open"  # open | used | revoked
+    locale: str = ""  # the participant's language, if the tenant knows it
+    form_version: str = ""  # the tenant's consent form that preceded the code
+    used_by: str = ""  # usr_…
+    used_at: str = ""
+
+
+# ------------------------------------------------------------------------------------------ ports
+class RecordStore(Protocol):
+    """The tenant's conversation records. TenantS3Records is the record; DualWrite wraps it."""
+
+    def get_contact(self, user_id: str) -> Contact | None: ...
+
+    def create_contact(self, contact: Contact) -> None:
+        """Create; raises FileExistsError if the contact exists already."""
+
+    def put_contact(self, contact: Contact) -> None: ...
+
+    def add_message(self, contact: Contact, message: MessageRecord) -> None: ...
+
+    def add_turn(self, contact: Contact, turn: TurnRecord) -> None: ...
+
+    def add_consent(self, contact: Contact, consent: ConsentRecord) -> None: ...
+
+    def user_ids(self) -> Iterator[str]: ...
+
+    def get_code(self, code: str) -> InvitationCode | None: ...
+
+    def use_code(self, code: str, user_id: str, at: str) -> bool:
+        """Mark an open code used by `user_id`; False if it is not open."""
+
+    def put_code(self, code: InvitationCode) -> None: ...
+
+    def last_unadmitted_notice(self, user_id: str) -> str: ...
+
+    def set_unadmitted_notice(self, user_id: str, at: str) -> None: ...
+
+
+class Mirror(Protocol):
+    """Write-only copy of the records in PlanetScale (dual write). May raise; DualWrite catches."""
+
+    def contact(self, contact: Contact) -> None: ...
+
+    def message(self, contact: Contact, message: MessageRecord) -> None: ...
+
+    def turn(self, contact: Contact, turn: TurnRecord) -> None: ...
+
+    def consent(self, contact: Contact, consent: ConsentRecord) -> None: ...
+
+
+@dataclass(frozen=True)
+class Inbound:
+    """One normalised inbound message from a channel."""
+
+    provider_ref: str  # Twilio MessageSid
+    channel: str
+    from_handle: str  # their number, E.164 — personal
+    to_address: str  # our number, E.164
+    kind: str  # text | image | audio | video | document | location | other
+    text: str  # personal
+    received_at: str
+    media: tuple[Mapping[str, str], ...] = ()  # ({"content_type": …, "url": …})
+
+
+@dataclass(frozen=True)
+class SendResult:
+    ok: bool
+    provider_ref: str = ""
+    error: str = ""  # an error kind or Twilio error code, never content
+
+
+class WhatsAppChannel(Protocol):
+    """Twilio today, Meta's Cloud API later (CLAUDE.md §2). One account, many senders."""
+
+    def verify(self, url: str, params: Mapping[str, str], signature: str) -> bool: ...
+
+    def normalize(self, params: Mapping[str, str]) -> Inbound | None:
+        """None for status callbacks and anything that is not an inbound message."""
+
+    def send_text(self, sender: str, to_handle: str, body: str) -> SendResult: ...
+
+    def send_template(
+        self,
+        sender: str,
+        to_handle: str,
+        template: TemplateRef,
+        variables: Mapping[str, str] | None = None,
+    ) -> SendResult: ...

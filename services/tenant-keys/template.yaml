@@ -1,0 +1,95 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  MEET_RUDI tenant keys (docs/platform/edge.md §2-§4, CLAUDE.md §0c): one stack per tenant,
+  meetrudi-tenant-{stage}-pool-keys-{slug}. The tenant's own KMS key encrypts its conversation
+  records in S3 (SSE-KMS) and the personal columns it mirrors to PlanetScale (AWS Encryption
+  SDK); its pseudonym salt turns a phone number into the same usr_ id every time. The key
+  policy lets the console-made meetrudi-lambda-runner role use the key, so no IAM change is
+  needed. The key and the salt are kept even if this stack is deleted: losing the key loses the
+  records, and losing the salt changes every person's id. Deploy with
+  `python deploy.py tenant-keys-<slug>` (the tenant id is read from the data bucket).
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, prod]
+  TenantSlug:
+    Type: String
+    AllowedPattern: "^[a-z0-9]+(-[a-z0-9]+)*$"
+    MaxLength: 40
+  TenantId:
+    Type: String
+    Description: The tenant's ten_ id (its cockpit record), fixed for ever.
+    AllowedPattern: "^ten_[0-9a-hjkmnp-tv-z]{32}$"
+
+Resources:
+
+  TenantKey:
+    Type: AWS::KMS::Key
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Description: !Sub "Rudi tenant ${TenantSlug} (${TenantId}): conversation records and personal columns"
+      KeySpec: SYMMETRIC_DEFAULT
+      KeyUsage: ENCRYPT_DECRYPT
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: "2012-10-17"
+        Statement:
+          # The account administers the key, through IAM (the AWS default for a new key).
+          - Sid: AccountAdministers
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:root"
+            Action: "kms:*"
+            Resource: "*"
+          # The edge's functions encrypt and decrypt with it: S3 SSE-KMS and the Encryption SDK.
+          - Sid: RunnerRoleUsesKey
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+            Action:
+              - kms:Encrypt
+              - kms:Decrypt
+              - kms:GenerateDataKey*
+              - kms:DescribeKey
+            Resource: "*"
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: tenant-keys}
+        - {Key: cost-center, Value: !Sub "tenant-${TenantSlug}"}
+        - {Key: tenant, Value: !Ref TenantId}
+
+  TenantKeyAlias:
+    Type: AWS::KMS::Alias
+    Properties:
+      AliasName: !Sub "alias/meetrudi-tenant-${Stage}-${TenantId}"
+      TargetKeyId: !Ref TenantKey
+
+  # 64 letters and digits, made by Secrets Manager: nobody ever sees or types it.
+  PseudonymSalt:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      Name: !Sub "meetrudi/tenant/${Stage}/${TenantId}/pseudonym-salt"
+      Description: !Sub "Rudi tenant ${TenantSlug}: pseudonym salt (usr_ ids). Never rotate or delete."
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+        IncludeSpace: false
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: tenant-keys}
+        - {Key: cost-center, Value: !Sub "tenant-${TenantSlug}"}
+        - {Key: tenant, Value: !Ref TenantId}
+
+Outputs:
+  KeyArn:
+    Value: !GetAtt TenantKey.Arn
+  KeyAlias:
+    Value: !Ref TenantKeyAlias
+  SaltSecretName:
+    Description: The secret's name only; its value is never an output.
+    Value: !Sub "meetrudi/tenant/${Stage}/${TenantId}/pseudonym-salt"

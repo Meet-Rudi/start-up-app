@@ -6,6 +6,11 @@ same rules as db/migrations/0001 (tenant isolation as contexts, unique constrain
 the rules the PlanetScale store keeps in code because Vitess has no triggers (fixed tenant slug,
 immutable published versions, append-only audit), so code written against it behaves the same
 on PlanetScale. Where the two could differ, the contract tests in tests/test_registry.py decide.
+
+Tenants, clones and clone versions may be created with an id minted elsewhere (`tenant_id=`,
+`clone_id=`, `version_id=`): a tenant edge seeds its clone from code at every start and must
+serve the same ids each time (docs/platform/edge.md, TenantIdentity). The id must be of the
+right category and not in use, as a primary key would insist.
 """
 
 from __future__ import annotations
@@ -19,7 +24,7 @@ from typing import Any
 
 from ..access.catalogue import SEED_ROLES, Role, Scope
 from ..access.policy import AccessError, validate_role
-from ..ids import Cat, is_id, new_id
+from ..ids import Cat, is_id, new_id, require
 from ..naming import CELL_RE
 from ..persona.ocean import PersonaError, validate_ocean
 from ..skills.manifest import CHANNELS, SkillManifest
@@ -55,6 +60,16 @@ def _slug(value: str, what: str) -> str:
             f"{what} must be lowercase words joined by '-', got {value!r}"
         )
     return value
+
+
+def _given_id(value: str | None, cat: Cat) -> str | None:
+    """An id the caller minted elsewhere, checked for its category; None: mint one here."""
+    if value is None:
+        return None
+    try:
+        return require(value, cat)
+    except ValueError as e:
+        raise InvalidValue(str(e)) from None
 
 
 class InMemoryRegistryStore:
@@ -114,16 +129,27 @@ class InMemoryRegistryStore:
         self._cells[cell.id] = cell
         return cell
 
-    def create_tenant(self, ctx: Context, slug: str, name: str, cell_id: str) -> Tenant:
+    def create_tenant(
+        self,
+        ctx: Context,
+        slug: str,
+        name: str,
+        cell_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> Tenant:
         self._platform(ctx)
         _slug(slug, "tenant slug")
+        given = _given_id(tenant_id, Cat.TENANT)
         if not name.strip():
             raise InvalidValue("tenant needs a name")
         if cell_id not in self._cells:
             raise NotFound(f"cell {cell_id}")
         if any(t.slug == slug for t in self._tenants.values()):
             raise Conflict(f"tenant {slug} exists")
-        tenant = Tenant(new_id(Cat.TENANT), slug, name.strip(), cell_id)
+        if given in self._tenants:
+            raise Conflict("this tenant id is already in use")
+        tenant = Tenant(given or new_id(Cat.TENANT), slug, name.strip(), cell_id)
         self._tenants[tenant.id] = tenant
         return copy.deepcopy(tenant)
 
@@ -143,12 +169,20 @@ class InMemoryRegistryStore:
 
     # ---------------------------------------------------------------------- clones, versions
     def create_clone(
-        self, ctx: Context, tenant_id: str, slug: str, name: str, purpose: str
+        self,
+        ctx: Context,
+        tenant_id: str,
+        slug: str,
+        name: str,
+        purpose: str,
+        *,
+        clone_id: str | None = None,
     ) -> Clone:
         self._may_write(ctx, tenant_id)
         if tenant_id not in self._tenants:
             raise NotFound(f"tenant {tenant_id}")
         _slug(slug, "clone slug")
+        given = _given_id(clone_id, Cat.CLONE)
         purpose = (purpose or "").strip()
         if not 10 <= len(purpose) <= 500:
             raise InvalidValue(
@@ -160,7 +194,11 @@ class InMemoryRegistryStore:
             c.tenant_id == tenant_id and c.slug == slug for c in self._clones.values()
         ):
             raise Conflict(f"clone {slug} exists in this tenant")
-        clone = Clone(new_id(Cat.CLONE), tenant_id, slug, name.strip(), purpose)
+        if given in self._clones:  # never say whose: it may be another tenant's
+            raise Conflict("this clone id is already in use")
+        clone = Clone(
+            given or new_id(Cat.CLONE), tenant_id, slug, name.strip(), purpose
+        )
         self._clones[clone.id] = clone
         return clone
 
@@ -181,17 +219,22 @@ class InMemoryRegistryStore:
         clone_id: str,
         from_version_id: str | None = None,
         created_by: str | None = None,
+        *,
+        version_id: str | None = None,
     ) -> CloneVersion:
         clone = self.get_clone(ctx, clone_id)
+        given = _given_id(version_id, Cat.CLONE_VERSION)
         source = self.get_version(ctx, from_version_id) if from_version_id else None
         if source is not None and source.clone_id != clone_id:
             raise InvalidValue("a draft copies a version of the same clone")
+        if given in self._versions:
+            raise Conflict("this clone version id is already in use")
         number = 1 + max(
             (v.number for v in self._versions.values() if v.clone_id == clone_id),
             default=0,
         )
         version = CloneVersion(
-            id=new_id(Cat.CLONE_VERSION),
+            id=given or new_id(Cat.CLONE_VERSION),
             tenant_id=clone.tenant_id,
             clone_id=clone_id,
             number=number,

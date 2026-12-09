@@ -15,6 +15,13 @@ Components:
                                           runner (then: python db/migrate.py plan)
     prospect-intake -> stack meetrudi-internal-prod-prospect-intake : the adoption request
                                           form's endpoint; rebuilds web/adoption-request's page
+    tenant-keys-<slug> -> stack meetrudi-tenant-prod-pool-keys-<slug> : a tenant's KMS key and
+                                          pseudonym salt (its ten_ id is read from the bucket)
+    edge-whatsapp -> stack meetrudi-tenant-prod-pool-edge-whatsapp : the tenant edge's webhook,
+                                          queue, processor, admin and layer
+    edge-scheduler -> stack meetrudi-tenant-prod-pool-scheduler : the edge's check-ins (deploy
+                                          after every edge-whatsapp deploy: same layer version)
+                    (setup order: services/edge-whatsapp/README.md)
 
 Runs `sam build` (where needed) + `sam deploy` with every flag pre-filled. No manual steps.
 Deploy `base` once before `ask-ai`.
@@ -195,7 +202,65 @@ COMPONENTS = {
         # No seed_dir: the bench deliberately reads the SAME prompt/context assets that
         # rudi-chat and whatsapp already seed, so there is one source of truth for Rudi's words.
     },
+    # The tenant edge (docs/platform/edge.md, decision #51): WhatsApp and check-ins for every
+    # tenant on it, from its own clone, store and settings. CM is not on it. Setup order and the
+    # operator tool: services/edge-whatsapp/README.md. build_layer.py assembles the edge layer
+    # (platform core, skills, tenants with their content, PyMySQL, the AWS Encryption SDK).
+    "edge-whatsapp": {
+        "stack": "meetrudi-tenant-prod-pool-edge-whatsapp",
+        "template": "services/edge-whatsapp/template.yaml",
+        "build": True,
+        "prebuild": "services/edge-whatsapp/build_layer.py",
+        "params": {
+            "Release": {"from_git": True},
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
+            # The SES sender the runner role may send as, as CM's processor alerts.
+            "AlertMailFrom": {"from_config": "tester_mail_from"},
+            "AlertMailTo": {"from_config": "tester_support_email"},
+        },
+    },
+    # Check-ins every 30 minutes. Runs the layer version edge-whatsapp deployed last, so deploy
+    # it after every edge-whatsapp deploy.
+    "edge-scheduler": {
+        "stack": "meetrudi-tenant-prod-pool-scheduler",
+        "template": "services/edge-scheduler/template.yaml",
+        "build": True,
+        "params": {
+            "Release": {"from_git": True},
+            "EdgeLayerArn": {
+                "from_stack": ("meetrudi-tenant-prod-pool-edge-whatsapp", "EdgeLayerArn"),
+                "required": "deploy edge-whatsapp first: python deploy.py edge-whatsapp",
+            },
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
+            "AlertMailFrom": {"from_config": "tester_mail_from"},
+            "AlertMailTo": {"from_config": "tester_support_email"},
+        },
+    },
 }
+
+# Tenants served by the edge: each gets `python deploy.py tenant-keys-<slug>`, its KMS key and
+# pseudonym salt (services/tenant-keys). Add a slug when its module in packages/rudi_tenants
+# joins the edge. The ten_ id comes from the tenant's identity.json (tools/edge_tenant.py
+# bootstrap), else its cockpit record; it never changes, nor do the key and salt it names.
+EDGE_TENANTS = ("healthiest",)
+for _slug in EDGE_TENANTS:
+    COMPONENTS["tenant-keys-" + _slug] = {
+        "stack": "meetrudi-tenant-prod-pool-keys-" + _slug,
+        "template": "services/tenant-keys/template.yaml",
+        "build": False,  # plain CloudFormation, nothing to build
+        "params": {
+            "TenantSlug": {"value": _slug},
+            "TenantId": {
+                "from_tenant": _slug,
+                "required": "run python tools/edge_tenant.py bootstrap %s first "
+                            "(services/edge-whatsapp/README.md)" % _slug,
+            },
+        },
+    }
 
 
 # Deployment settings that must NOT live in source: phone numbers, sender addresses, the join
@@ -289,6 +354,39 @@ def _git_release():
     return head + ("-dirty" if dirty else "")
 
 
+def _bucket_json(bucket, key):
+    """A JSON object from the data bucket, or None when it is missing or unreadable."""
+    r = subprocess.run([_exe("aws"), "s3", "cp", "s3://%s/%s" % (bucket, key), "-",
+                        "--region", REGION, "--profile", PROFILE, "--only-show-errors"],
+                       cwd=ROOT, capture_output=True)
+    if r.returncode != 0:
+        return None
+    try:
+        data = json.loads(r.stdout.decode("utf-8"))
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _tenant_id(slug):
+    """A tenant's ten_ id: tenants/{slug}/config/identity.json (tools/edge_tenant.py bootstrap),
+    else the tenant's cockpit record. "" when neither has it; aborts when the two disagree."""
+    bucket = _stack_output("meetrudi-base", "DataBucketName") or "meetrudi-ai-data-%s" % ACCOUNT_ID
+    identity = _bucket_json(bucket, "tenants/%s/config/identity.json" % slug) or {}
+    registry = _bucket_json(bucket, "platform/cockpit/registry/tenants.json") or {}
+    record = next((t for t in registry.get("tenants", []) if t.get("slug") == slug), {})
+    from_identity, from_record = identity.get("tenant_id", ""), record.get("id", "")
+    if from_identity and from_record and from_identity != from_record:
+        print("!! %s: identity.json says %s, the cockpit record %s. Nothing deployed."
+              % (slug, from_identity, from_record))
+        sys.exit(2)
+    value = from_identity or from_record
+    if value:
+        print("   (tenant %s: %s, from %s)"
+              % (slug, value, "identity.json" if from_identity else "the cockpit record"))
+    return value
+
+
 def _parameter_overrides(comp):
     """Resolve this component's CloudFormation parameters.
 
@@ -308,9 +406,21 @@ def _parameter_overrides(comp):
             stack, output = source["from_stack"]
             value = _stack_output(stack, output)
             if value in ("", "None"):
+                if source.get("required"):
+                    print("!! %s: %s has no %s output — %s. Nothing deployed."
+                          % (key, stack, output, source["required"]))
+                    sys.exit(2)
                 print("   (%s: %s has no %s output yet — using the template default)"
                       % (key, stack, output))
                 continue
+        elif "value" in source:
+            value = str(source["value"])
+        elif "from_tenant" in source:
+            value = _tenant_id(source["from_tenant"])
+            if not value:
+                print("!! %s: no tenant id for %r in the data bucket — %s. Nothing deployed."
+                      % (key, source["from_tenant"], source.get("required", "")))
+                sys.exit(2)
         elif source.get("from_git"):
             value = _git_release()
             if not value:
@@ -504,6 +614,21 @@ def main():
             _run([sys.executable, "web/adoption-request/build.py", "--api", url])
         print(">> Optional, console-only: infra/iam/meetrudi-lambda-runner.prospects-add.json lets")
         print("   the function delete a partial once the request is sent (USER-TODO #5).")
+    elif name == "edge-whatsapp":
+        print("Webhook URL :", _stack_output(comp["stack"], "WebhookUrl"))
+        print("Queue       :", _stack_output(comp["stack"], "InboundQueueUrl"))
+        print("Admin       :", _stack_output(comp["stack"], "AdminFunctionName"))
+        print("Layer       :", _stack_output(comp["stack"], "EdgeLayerArn"))
+        print(">> Now: python deploy.py edge-scheduler   (check-ins run this same layer version)")
+        print(">> A sender reaches the edge only once its webhook points here: admin")
+        print("   set_sender_webhook, see services/edge-whatsapp/README.md.")
+    elif name == "edge-scheduler":
+        print("Function    :", _stack_output(comp["stack"], "FunctionName"))
+        print(">> Runs at :00 and :30 (UTC); each tenant's own hours and pauses apply in code.")
+    elif name.startswith("tenant-keys-"):
+        print("Key alias   :", _stack_output(comp["stack"], "KeyAlias"))
+        print("Salt secret :", _stack_output(comp["stack"], "SaltSecretName"), "(name only)")
+        print(">> Kept even if the stack is deleted: losing the salt changes every person's id.")
     elif name == "registration":
         url = _stack_output("meetrudi-registration", "ConsentIntakeUrl")
         print("Consent intake URL:", url)

@@ -67,8 +67,16 @@ class InvalidValue(RegistryError, ValueError):
 class RegistryStore(Protocol):
     # --- platform: cells, tenants -----------------------------------------------------------
     def create_cell(self, ctx: Context, slug: str, kind: str) -> Cell: ...
+    # tenant_id / clone_id / version_id: an id minted elsewhere (a tenant edge seeding the same
+    # ids at every start); checked for its category and refused (Conflict) when in use.
     def create_tenant(
-        self, ctx: Context, slug: str, name: str, cell_id: str
+        self,
+        ctx: Context,
+        slug: str,
+        name: str,
+        cell_id: str,
+        *,
+        tenant_id: str | None = None,
     ) -> Tenant: ...
     def get_tenant(self, ctx: Context, tenant_id: str) -> Tenant: ...
     def set_tenant_status(
@@ -77,7 +85,14 @@ class RegistryStore(Protocol):
 
     # --- clones and versions ----------------------------------------------------------------
     def create_clone(
-        self, ctx: Context, tenant_id: str, slug: str, name: str, purpose: str
+        self,
+        ctx: Context,
+        tenant_id: str,
+        slug: str,
+        name: str,
+        purpose: str,
+        *,
+        clone_id: str | None = None,
     ) -> Clone: ...
     def get_clone(self, ctx: Context, clone_id: str) -> Clone: ...
     def list_clones(self, ctx: Context, tenant_id: str) -> list[Clone]: ...
@@ -87,6 +102,8 @@ class RegistryStore(Protocol):
         clone_id: str,
         from_version_id: str | None = None,
         created_by: str | None = None,
+        *,
+        version_id: str | None = None,
     ) -> CloneVersion: ...
     def get_version(self, ctx: Context, version_id: str) -> CloneVersion: ...
     def list_versions(self, ctx: Context, clone_id: str) -> list[CloneVersion]: ...

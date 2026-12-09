@@ -1,0 +1,180 @@
+"""
+MEET_RUDI platform — when a person is due a check-in (docs/platform/edge.md §5, CLAUDE.md §3).
+
+Pure functions of a contact, the tenant's settings and the time; the tenant's time zone (the
+contact's own, when it has one) decides what "local" means. Two kinds of check-in:
+
+    commitment  Rudi promised to come back at a time (`commitment_at`, set by the turn that made
+                the promise) and the person has not written since that time was set. It comes
+                first. It needs the 24-hour window (a promise is kept with a free-form message;
+                past the window it falls back to the cadence) and keeps CM's 45 minutes after
+                our last message, but not `min_gap_hours`: the promise sets its own time.
+    cadence     the tenant's rhythm: at least `min_gap_hours` since the last message either way;
+                when our last check-in went unanswered (someone silent), the gap is a week
+                divided by `per_week_min` (if that is longer), so a silent person hears from Rudi
+                about `per_week_min` times a week rather than every `min_gap_hours`.
+
+Both: only active, admitted contacts who have written at least once; local time inside
+`cadence.hours`; at most `per_week_max` check-ins in the local ISO week; none after
+MAX_UNANSWERED check-ins in a row without an answer (CM's dormancy rule, which protects the
+number's quality: CLAUDE.md §3). Cadence check-ins are spread over the day: each person has a
+stable offset into `cadence.hours` from a hash of their usr_ id, so not everyone is pinged at
+09:00.
+
+`plan()` gives the next check-in: when (`at`, never before `now`), which kind, and since when it
+has been owed (`since`, stable from one scheduler run to the next: the dedupe key). It is due when
+`at <= now`. `due_checkin` and `next_checkin_at` are the two views of it the edge needs.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import datetime
+import hashlib
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from .. import timeline
+from .admission import is_admitted
+from .contracts import WINDOW, Contact, TenantSettings, parse_iso
+
+COMMITMENT = "commitment"
+CADENCE = "cadence"
+MAX_UNANSWERED = 3  # check-ins in a row without an answer, then wait for them (CM: 3)
+COMMITMENT_SPACING = datetime.timedelta(minutes=45)  # CM's MIN_OUTREACH_SPACING
+SPREAD_MARGIN_MIN = 60  # the latest spread start leaves this much of the day (2 runs)
+KEEP_SENT = datetime.timedelta(days=35)  # Contact.proactive_sent keeps this much
+HORIZON_DAYS = 21  # how far ahead a slot is looked for
+WEEK_HOURS = 7 * 24
+
+
+@dataclass(frozen=True)
+class Plan:
+    at: datetime.datetime  # the earliest allowed moment, never before `now`
+    kind: str  # COMMITMENT | CADENCE
+    since: datetime.datetime  # when it became owed; stable between runs
+
+
+def _hhmm(value: str) -> datetime.time:
+    hours, minutes = value.split(":")
+    return datetime.time(int(hours), int(minutes))
+
+
+def _minutes(t: datetime.time) -> int:
+    return t.hour * 60 + t.minute
+
+
+def spread_minutes(user_id: str, settings: TenantSettings) -> int:
+    """This person's stable offset into the day's check-in hours, in minutes."""
+    start, end = (_hhmm(h) for h in settings.cadence.hours)
+    room = _minutes(end) - _minutes(start) - SPREAD_MARGIN_MIN
+    if room <= 0:
+        return 0
+    digest = hashlib.sha256(user_id.encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % room
+
+
+def prune_sent(
+    sent: list[str], now: datetime.datetime, keep: datetime.timedelta = KEEP_SENT
+) -> list[str]:
+    """Check-in times worth keeping on the contact (the week cap reads them)."""
+    out = []
+    for value in sent:
+        at = timeline.parse(value)
+        if at is not None and now - at <= keep:
+            out.append(value)
+    return out
+
+
+def _first_slot(
+    start: datetime.datetime,
+    tz: datetime.tzinfo,
+    opens_at: datetime.time,
+    closes_at: datetime.time,
+    room: Callable[[datetime.datetime], bool],
+) -> datetime.datetime | None:
+    """The earliest moment >= start whose local time is in [opens_at, closes_at) and whose
+    week has room."""
+    local = start.astimezone(tz)
+    for _ in range(HORIZON_DAYS):
+        day = local.date()
+        opens = datetime.datetime.combine(day, opens_at, tzinfo=tz)
+        closes = datetime.datetime.combine(day, closes_at, tzinfo=tz)
+        candidate = max(local, opens)
+        if candidate < closes and room(candidate):
+            return candidate.astimezone(datetime.UTC)
+        local = datetime.datetime.combine(
+            day + datetime.timedelta(days=1), datetime.time(0, 0), tzinfo=tz
+        )
+    return None
+
+
+def plan(
+    contact: Contact, settings: TenantSettings, now: datetime.datetime
+) -> Plan | None:
+    """The next check-in for `contact`, or None when none is owed (see the module docstring)."""
+    if settings.paused or settings.checkins_paused:
+        return None
+    if contact.status != "active" or not is_admitted(contact, settings):
+        return None
+    last_in = parse_iso(contact.last_inbound_at)
+    if last_in is None:
+        return None  # they have never written: nobody to check in with
+    cadence = settings.cadence
+    tz = timeline.zone(contact.timezone, default=settings.timezone)
+    opens_at, closes_at = (_hhmm(h) for h in cadence.hours)
+    sent = sorted(t for t in (timeline.parse(v) for v in contact.proactive_sent) if t)
+    unanswered = [t for t in sent if t > last_in]
+    if len(unanswered) >= MAX_UNANSWERED:
+        return None
+
+    def room(at: datetime.datetime) -> bool:
+        week = at.astimezone(tz).isocalendar()[:2]
+        used = sum(1 for t in sent if t.astimezone(tz).isocalendar()[:2] == week)
+        return used < cadence.per_week_max
+
+    last_out = parse_iso(contact.last_outbound_at)
+    plans: list[Plan] = []
+
+    promised = parse_iso(contact.commitment_at)
+    if cadence.commitment_followups and promised is not None and promised > last_in:
+        since = promised
+        if last_out is not None:
+            since = max(since, last_out + COMMITMENT_SPACING)
+        at = _first_slot(max(since, now), tz, opens_at, closes_at, room)
+        if at is not None and at < last_in + WINDOW:
+            plans.append(Plan(at, COMMITMENT, since))
+
+    gap = datetime.timedelta(hours=cadence.min_gap_hours)
+    if unanswered and cadence.per_week_min > 0:
+        gap = max(gap, datetime.timedelta(hours=WEEK_HOURS / cadence.per_week_min))
+    last_any = max(last_in, last_out) if last_out is not None else last_in
+    since = last_any + gap
+    offset = datetime.timedelta(minutes=spread_minutes(contact.user_id, settings))
+    spread_opens = (
+        datetime.datetime.combine(datetime.date.min, opens_at) + offset
+    ).time()
+    at = _first_slot(max(since, now), tz, spread_opens, closes_at, room)
+    if at is not None:
+        plans.append(Plan(at, CADENCE, since))
+
+    if not plans:
+        return None
+    return min(plans, key=lambda p: (p.at, p.kind != COMMITMENT))
+
+
+def due_checkin(
+    contact: Contact, settings: TenantSettings, now: datetime.datetime
+) -> str | None:
+    """ "commitment" or "cadence" when a check-in is due now, else None."""
+    p = plan(contact, settings, now)
+    return p.kind if p is not None and p.at <= now else None
+
+
+def next_checkin_at(
+    contact: Contact, settings: TenantSettings, now: datetime.datetime
+) -> datetime.datetime | None:
+    """When the next check-in will be due (now, if it is due already), or None."""
+    p = plan(contact, settings, now)
+    return p.at if p is not None else None

@@ -1,10 +1,10 @@
 {
   "format": "rudi-skill@1",
   "slug": "objection-gate",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "real_time",
   "name": "Objection gate",
-  "summary": "Stops the conversation on a wrong number, an opt-out or hostility (word list, every language), before any model call.",
+  "summary": "Stops the conversation on a wrong number, an opt-out or hostility (word list, every language), before any model call. A clone whose people always write first may let questions about who it is through.",
   "channels": [
     "whatsapp",
     "voice",
@@ -16,5 +16,12 @@
   ],
   "hooks": [
     "on_inbound"
-  ]
+  ],
+  "settings": {
+    "identity_questions": {
+      "type": "bool",
+      "default": true,
+      "overridable": true
+    }
+  }
 }

@@ -9,6 +9,11 @@ runtime; until then CM's processor keeps running it.
 
 A halt is a freeze: the engine answers with the clone's `frozen_ack` string once, and the
 channel marks the conversation frozen for an operator.
+
+Setting `identity_questions` (default true, CM's behaviour): false lets a bare question about who
+is writing ("who are you", "wie ben jij", IDENTITY_QUESTIONS) through, for a clone whose people
+enrol and always write first, where asking who Rudi is is normal. Statements that it is the
+wrong number or person ("wrong number", "i never signed up"), opt-outs and hostility still halt.
 """
 
 import re
@@ -86,22 +91,41 @@ def normalize(text: object) -> str:
     return _WS.sub(" ", s).strip()
 
 
-def check(text: object) -> dict[str, str] | None:
+# WRONG_NUMBER entries that only ask who is writing; `identity_questions=False` skips them.
+IDENTITY_QUESTIONS = frozenset({
+    "wie", "wie is dit", "who dis", "qui",
+    "wie ben jij", "wie bent u", "wie zijt gij", "who is this", "who are you",
+    "qui etes vous", "qui est ce", "wer ist das", "wer sind sie",
+})  # fmt: skip
+
+
+def check(text: object, identity_questions: bool = True) -> dict[str, str] | None:
     """{kind, evidence, source} when the message objects, else None. Never raises."""
     norm = normalize(text)
     if not norm:
         return None
+
+    def counts(kind: str, phrase: str) -> bool:
+        return (
+            identity_questions
+            or kind != WRONG_NUMBER
+            or phrase not in IDENTITY_QUESTIONS
+        )
+
     for kind, phrases in EXACT.items():
-        if norm in phrases:
+        if norm in phrases and counts(kind, norm):
             return {"kind": kind, "evidence": norm, "source": "lexicon"}
     for kind in (WRONG_NUMBER, HOSTILE, UNSUBSCRIBE):  # most actionable kind first
         for phrase in CONTAINS[kind]:
-            if phrase in norm:
+            if phrase in norm and counts(kind, phrase):
                 return {"kind": kind, "evidence": phrase, "source": "lexicon"}
     return None
 
 
 class Skill(RealTimeSkill):
     def on_inbound(self, req: SkillRequest) -> SkillResult:
-        hit = check(req.input.get("text"))
+        hit = check(
+            req.input.get("text"),
+            identity_questions=req.settings.get("identity_questions", True),
+        )
         return SkillResult(output={"halt": hit}) if hit else SkillResult()

@@ -135,8 +135,14 @@ class TurnEngine:
         context: Mapping[str, Any] | None = None,
         start_stage: str | None = None,
         end_user: str | None = None,
+        greet_locale: str | None = None,
     ) -> TurnOutcome:
-        """The conversation's first move, before anyone has spoken."""
+        """The conversation's first move, before anyone has spoken.
+
+        `greet_locale`: the language of a canned first greeting when the channel knows it
+        before anyone has spoken (an invitation code's language); used only when it is one of
+        the clone's languages, else the greeting is in the clone's default language.
+        """
         now = now or timeline.now_utc()
         turn = _Turn(
             self,
@@ -148,6 +154,7 @@ class TurnEngine:
             now,
             end_user,
             context,
+            greet_locale,
         )
         vault = vault if vault is not None else AliasVault()
         if turn.profile.opening_cue is not None:
@@ -168,11 +175,25 @@ class TurnEngine:
         redacted: str = "",
         end_user: str | None = None,
         context: Mapping[str, Any] | None = None,
+        greet_locale: str | None = None,
     ) -> TurnOutcome:
+        """One inbound message. `greet_locale`: as for `open()`, when this message is the
+        conversation's first and is answered with the first greeting."""
         now = now or timeline.now_utc()
         persona = self.clone.persona(persona_key)
         masked, found = scrub_inbound(vault, text, self.detector, locale)
-        turn = _Turn(self, channel, persona, masked, locale, tz, now, end_user, context)
+        turn = _Turn(
+            self,
+            channel,
+            persona,
+            masked,
+            locale,
+            tz,
+            now,
+            end_user,
+            context,
+            greet_locale,
+        )
         outcome = turn.run(state.copy(), vault, redacted)
         outcome.masked_inbound, outcome.found = masked, found
         return outcome
@@ -192,6 +213,7 @@ class _Turn:
         now: datetime.datetime,
         end_user: str | None = None,
         context: Mapping[str, Any] | None = None,
+        greet_locale: str | None = None,
     ) -> None:
         self.e = engine
         self.c = engine.clone
@@ -201,6 +223,13 @@ class _Turn:
         self.persona = persona
         self.masked = masked
         self.locale = normalize_locale(locale) or self.c.default_locale
+        # The first greeting's language: the caller's, if the clone speaks it.
+        wanted = normalize_locale(greet_locale)
+        self.first_locale = (
+            wanted
+            if wanted is not None and wanted in self.c.locales
+            else self.c.default_locale
+        )
         self.tz = tz
         self.now = now
         self.end_user = end_user
@@ -324,8 +353,9 @@ class _Turn:
     ) -> TurnOutcome:
         journey = self.journey
         key = journey.greet_first if first else journey.greet_again
-        # A first greeting is in the clone's default language: nothing is known about the person.
-        locale = self.c.default_locale if first else self.locale
+        # A first greeting is in the clone's default language (nothing is known about the
+        # person), unless the caller knows their language (greet_locale).
+        locale = self.first_locale if first else self.locale
         greeting = self.c.catalogue.text(key, locale, persona=self.persona.name)
         keep = {
             k: v

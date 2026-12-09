@@ -1,0 +1,644 @@
+#!/usr/bin/env python3
+"""
+MEET_RUDI tenant edge: the operator's tool (docs/platform/edge.md, services/edge-whatsapp/README.md).
+
+Run on the operator's machine, always with the rudi-deployer profile (any other is refused):
+
+    python tools/edge_tenant.py bootstrap <slug> --request <prs_…> --sender <+E.164> [--default-locale nl]
+    python tools/edge_tenant.py templates <slug> --check-in <locale>=<HX…>[:<template_key>] ...
+                                          [--var <locale>:<name>=<value> ...]
+    python tools/edge_tenant.py admission <slug> open|enrolled
+    python tools/edge_tenant.py pause <slug> [--checkins-only]
+    python tools/edge_tenant.py unpause <slug> [--checkins-only]
+    python tools/edge_tenant.py show <slug>
+
+bootstrap, idempotent (a rerun changes only what changed):
+  a. the cockpit has the tenant: if no cockpit record has the slug, it is created from the sent
+     request through the cockpit's own code (Registry.create_from_request, its ETag-guarded S3
+     store, the review marked converted and the audit event), as the cockpit's "create tenant"
+     button does. The request itself (platform/prospects/) is only read, never written;
+  b. tenants/{slug}/config/identity.json: tenant_id is the cockpit record's id; clone_id and
+     version_id are minted once and kept; a changed content hash gets a new version_id;
+  c. the tenant's content files (packages/rudi_tenants/content/{slug}/) go to its ASSETS keys;
+  d. tenants/{slug}/config/settings.json: languages, time zone, clone and check-in hours from the
+     tenant's module; the rest keeps what is there (defaults on the first run) unless a flag
+     changes it;
+  e. platform/edge/routes.json: whatsapp/<sender> -> the tenant and its clone. An address routed
+     to another tenant is refused.
+
+Every config write is guarded by the object's ETag (two operators at once: one wins, the other
+is retried on the fresh copy), and settings are validated before they are written. Nothing here
+reads a secret. Our number is masked in all output (+3249…806); nothing personal is printed.
+"""
+
+from __future__ import annotations
+
+import argparse
+import dataclasses
+import json
+import os
+import sys
+from collections.abc import Callable, Iterable, Mapping
+from types import ModuleType
+from typing import Any
+
+ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+# audit, prospects (read-only here), registry and s3docs (the ETag-guarded document store) are
+# the cockpit's own modules, so a tenant is created exactly as the cockpit creates one.
+for _path in (os.path.join(ROOT, "services", "cockpit", "src"), os.path.join(ROOT, "packages")):
+    if _path not in sys.path:
+        sys.path.insert(0, _path)
+
+import rudi_tenants
+from audit import Audit
+from prospects import Prospects
+from registry import Registry, RegistryError
+from rudi_platform.edge.contracts import (
+    CHANNEL_WHATSAPP,
+    Cadence,
+    Route,
+    TemplateRef,
+    TenantIdentity,
+    TenantSettings,
+)
+from rudi_platform.edge.routing import ROUTES_KEY, normalize_address, parse_routes
+from rudi_platform.edge.settings import (
+    E164_RE,
+    SettingsError,
+    identity_from_dict,
+    identity_key,
+    identity_to_dict,
+    settings_from_dict,
+    settings_key,
+    settings_to_dict,
+    validate_settings,
+)
+from rudi_platform.ids import Cat, is_id, new_id
+from rudi_platform.naming import TENANT_SLUG_RE
+from s3docs import Conflict, Docs
+
+PROFILE = "rudi-deployer"
+REGION = "eu-central-1"
+ACCOUNT_ID = "949753869755"  # MEET_RUDI; the tool stops if the profile resolves anywhere else
+BUCKET = f"meetrudi-ai-data-{ACCOUNT_ID}"
+STAGE, CELL = "prod", "pool"
+
+# First-run defaults (edge.md §3). A rerun keeps what settings.json holds.
+DEFAULT_LOCALE = "nl"
+DEFAULT_ADMISSION = "open"
+DEFAULT_MODEL_ENDPOINTS = ("ovh-gpt-oss-120b", "ovh-gpt-oss-20b", "ovh-llama-3.3-70b")
+CHECK_IN = "check_in"
+ACTOR = {"id": "", "display_name": f"tools/edge_tenant.py ({PROFILE})"}
+CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
+                 ".json": "application/json"}
+
+
+class ToolError(Exception):
+    """A refusal: printed as one line, nothing written by the step that raised it."""
+
+
+# ------------------------------------------------------------------------------------- masking
+def mask(address: str) -> str:
+    """Our number as it may be printed: +3249…806 (country and prefix, the last three)."""
+    value = normalize_address(address or "")
+    if len(value) <= 8:
+        return value[:2] + "…" if value else ""
+    return value[:5] + "…" + value[-3:]
+
+
+def masked_settings(data: Mapping[str, Any]) -> dict[str, Any]:
+    out = dict(data)
+    if out.get("sender"):
+        out["sender"] = mask(str(out["sender"]))
+    return out
+
+
+# -------------------------------------------------------------------------------- pure: identity
+def mint_identity(
+    existing: Mapping[str, Any] | None, tenant_id: str, content_hash: str
+) -> tuple[TenantIdentity, list[str]]:
+    """identity.json's next content, and what changed. Ids are minted once and kept; a changed
+    content hash keeps the clone and mints a new clone version."""
+    if not is_id(tenant_id, Cat.TENANT):
+        raise ToolError(f"{tenant_id!r} is not a tenant id")
+    if not existing:
+        ident = TenantIdentity(
+            tenant_id=tenant_id,
+            clone_id=new_id(Cat.CLONE),
+            version_id=new_id(Cat.CLONE_VERSION),
+            content_hash=content_hash,
+        )
+        return ident, [f"identity minted: clone {ident.clone_id}, version {ident.version_id}"]
+    try:
+        old = identity_from_dict(existing)
+    except SettingsError as e:
+        raise ToolError(f"identity.json cannot be used ({e}); fix it by hand first") from e
+    if old.tenant_id != tenant_id:
+        raise ToolError(
+            f"identity.json names tenant {old.tenant_id}, the cockpit record is {tenant_id}: "
+            "a tenant's id never changes, so nothing was written"
+        )
+    if old.content_hash == content_hash:
+        return old, []
+    ident = dataclasses.replace(
+        old, version_id=new_id(Cat.CLONE_VERSION), content_hash=content_hash
+    )
+    return ident, [
+        f"content changed: new clone version {ident.version_id} (was {old.version_id})"
+    ]
+
+
+# -------------------------------------------------------------------------------- pure: settings
+def _module_values(mod: ModuleType, slug: str) -> dict[str, Any]:
+    """What settings.json takes from the tenant's module every time (the module is reviewed code)."""
+    locales = tuple(getattr(mod, "LOCALES", ()) or ())
+    if not locales:
+        raise ToolError(f"{slug}: its module has no LOCALES")
+    hours = tuple(getattr(mod, "CHECK_IN_HOURS", ()) or ())
+    return {
+        "clone_slug": str(getattr(mod, "CLONE_SLUG", "") or ""),
+        "locales": locales,
+        "timezone": str(getattr(mod, "TIMEZONE", "") or ""),
+        "hours": hours if len(hours) == 2 else None,
+    }
+
+
+def build_settings(
+    existing: Mapping[str, Any] | None,
+    mod: ModuleType,
+    slug: str,
+    sender: str,
+    default_locale: str | None = None,
+) -> tuple[TenantSettings, list[str]]:
+    """settings.json's next content for bootstrap, and what changed.
+
+    From the module, every run: clone slug, languages, time zone, check-in hours (they must match
+    what the clone promises). The sender from --sender. Everything else: what is there, else the
+    defaults; --default-locale changes the default language."""
+    from_module = _module_values(mod, slug)
+    if existing:
+        try:
+            old = settings_from_dict(existing)
+        except SettingsError as e:
+            raise ToolError(f"settings.json cannot be used ({e}); fix it by hand first") from e
+    else:
+        old = None
+    locales = from_module["locales"]
+    if default_locale:
+        locale = default_locale
+    elif old is not None and old.default_locale in locales:
+        locale = old.default_locale
+    else:
+        locale = getattr(mod, "DEFAULT_LOCALE", "") or (
+            DEFAULT_LOCALE if DEFAULT_LOCALE in locales else locales[0]
+        )
+    cadence = old.cadence if old is not None else Cadence()
+    if from_module["hours"]:
+        cadence = dataclasses.replace(cadence, hours=from_module["hours"])
+    new = TenantSettings(
+        tenant_slug=slug,
+        clone_slug=from_module["clone_slug"],
+        locales=locales,
+        default_locale=locale,
+        timezone=from_module["timezone"],
+        admission=old.admission if old is not None else DEFAULT_ADMISSION,
+        sender=sender,
+        model_endpoints=old.model_endpoints if old is not None else DEFAULT_MODEL_ENDPOINTS,
+        templates={
+            p: {loc: t for loc, t in per.items() if loc in locales}
+            for p, per in (old.templates if old is not None else {}).items()
+        },
+        cadence=cadence,
+        paused=old.paused if old is not None else False,
+        checkins_paused=old.checkins_paused if old is not None else False,
+        alert_email=old.alert_email if old is not None else "",
+    )
+    return new, _settings_changes(old, new)
+
+
+def _settings_changes(old: TenantSettings | None, new: TenantSettings) -> list[str]:
+    if old is None:
+        return ["settings written (first run: defaults)"]
+    changes = []
+    for f in dataclasses.fields(TenantSettings):
+        before, after = getattr(old, f.name), getattr(new, f.name)
+        if before != after:
+            if f.name == "sender":
+                changes.append(f"sender: {mask(before)} -> {mask(after)}")
+            elif f.name == "templates":
+                changes.append("templates: languages no longer served were dropped")
+            else:
+                changes.append(f"{f.name}: {before!r} -> {after!r}")
+    return changes
+
+
+def parse_check_ins(
+    items: Iterable[str], variables: Iterable[str], slug: str, locales: tuple[str, ...]
+) -> dict[str, TemplateRef]:
+    """--check-in <locale>=<HX…>[:<template_key>] and --var <locale>:<name>=<value>."""
+    out: dict[str, TemplateRef] = {}
+    for item in items:
+        locale, sep, rest = item.partition("=")
+        locale = locale.strip()
+        if not sep or not rest:
+            raise ToolError(f"--check-in {item!r}: expected <locale>=<ContentSid>[:<key>]")
+        sid, _sep, key = rest.partition(":")
+        if locale not in locales:
+            raise ToolError(f"--check-in {locale!r}: {slug} serves {', '.join(locales)}")
+        if locale in out:
+            raise ToolError(f"--check-in names {locale!r} twice")
+        sid = sid.strip()
+        out[locale] = TemplateRef(
+            content_sid=sid, template_key=key.strip() or f"check-in-{sid[-8:].lower()}@{locale}"
+        )
+    found: dict[str, dict[str, str]] = {}
+    for item in variables:
+        head, sep, value = item.partition("=")
+        locale, sep2, name = head.partition(":")
+        if not sep or not sep2:
+            raise ToolError(f"--var {item!r}: expected <locale>:<name>=<value>")
+        if locale not in out:
+            raise ToolError(f"--var {item!r}: give --check-in {locale}=… in the same command")
+        found.setdefault(locale, {})[name] = value
+    return {
+        loc: dataclasses.replace(t, variables=found.get(loc, {})) for loc, t in out.items()
+    }
+
+
+# --------------------------------------------------------------------------------- pure: routes
+def set_route(
+    doc: dict[str, Any], address: str, slug: str, clone_slug: str, previous: str = ""
+) -> list[str]:
+    """Route whatsapp/<address> to the tenant, in routes.json's document (changed in place).
+
+    Refuses an address routed to another tenant. `previous`: the tenant's old sender, whose
+    route is removed when the sender changes."""
+    routes = list(parse_routes(doc)) if doc.get("routes") else []
+    address = normalize_address(address)
+    previous = normalize_address(previous)
+    current = next(
+        (r for r in routes if (r.channel, r.address) == (CHANNEL_WHATSAPP, address)), None
+    )
+    if current is not None and current.tenant_slug != slug:
+        raise ToolError(
+            f"{mask(address)} is already routed to tenant {current.tenant_slug!r}; "
+            "nothing was written"
+        )
+    changes: list[str] = []
+    kept: list[Route] = []
+    for r in routes:
+        if (r.channel, r.address) == (CHANNEL_WHATSAPP, address):
+            continue  # written again below
+        if previous and r == Route(CHANNEL_WHATSAPP, previous, slug, r.clone_slug):
+            changes.append(f"route removed: whatsapp/{mask(r.address)} (the old sender)")
+            continue
+        kept.append(r)
+    if current is None or current.clone_slug != clone_slug:
+        changes.append(f"route: whatsapp/{mask(address)} -> {slug}/{clone_slug}")
+    kept.append(Route(CHANNEL_WHATSAPP, address, slug, clone_slug))
+    doc["routes"] = [
+        {"channel": r.channel, "address": r.address, "tenant": r.tenant_slug,
+         "clone": r.clone_slug}
+        for r in kept
+    ]
+    parse_routes(doc)  # what is written must read back
+    return changes
+
+
+# ------------------------------------------------------------------------------ guarded writes
+def change_settings(
+    docs: Docs, slug: str, fn: Callable[[TenantSettings], TenantSettings]
+) -> tuple[TenantSettings, TenantSettings]:
+    """Read settings.json, apply `fn`, validate, write over the version read (ETag)."""
+    box: dict[str, TenantSettings] = {}
+
+    def change(doc: dict[str, Any]) -> None:
+        if not doc:
+            raise ToolError(f"{slug} has no settings.json yet: run bootstrap first")
+        try:
+            old = settings_from_dict(doc)
+        except SettingsError as e:
+            raise ToolError(f"settings.json cannot be used ({e})") from e
+        new = fn(old)
+        problems = validate_settings(new)
+        if problems:
+            raise ToolError("refused, the settings would not be usable: " + "; ".join(problems))
+        doc.clear()
+        doc.update(settings_to_dict(new))
+        box["old"], box["new"] = old, new
+
+    docs.update(settings_key(slug), change, dict)
+    return box["old"], box["new"]
+
+
+def write_identity(docs: Docs, slug: str, tenant_id: str, content_hash: str
+                   ) -> tuple[TenantIdentity, list[str]]:
+    box: dict[str, Any] = {}
+
+    def change(doc: dict[str, Any]) -> None:
+        ident, notes = mint_identity(doc or None, tenant_id, content_hash)
+        doc.clear()
+        doc.update(identity_to_dict(ident))
+        box["ident"], box["notes"] = ident, notes
+
+    docs.update(identity_key(slug), change, dict)
+    return box["ident"], box["notes"]
+
+
+def write_settings(docs: Docs, slug: str, mod: ModuleType, sender: str,
+                   default_locale: str | None) -> tuple[TenantSettings, str, list[str]]:
+    """Bootstrap's settings; returns (settings, the previous sender or "", changes)."""
+    box: dict[str, Any] = {}
+
+    def change(doc: dict[str, Any]) -> None:
+        previous = str(doc.get("sender") or "") if doc else ""
+        new, changes = build_settings(doc or None, mod, slug, sender, default_locale)
+        problems = validate_settings(new)
+        if problems:
+            raise ToolError("refused, the settings would not be usable: " + "; ".join(problems))
+        doc.clear()
+        doc.update(settings_to_dict(new))
+        box.update(settings=new, previous=previous, changes=changes)
+
+    docs.update(settings_key(slug), change, dict)
+    return box["settings"], box["previous"], box["changes"]
+
+
+def write_route(docs: Docs, address: str, slug: str, clone_slug: str, previous: str = ""
+                ) -> list[str]:
+    box: dict[str, list[str]] = {}
+
+    def change(doc: dict[str, Any]) -> None:
+        box["changes"] = set_route(doc, address, slug, clone_slug, previous)
+
+    docs.update(ROUTES_KEY, change, lambda: {"routes": []})
+    return box["changes"]
+
+
+def ensure_cockpit_tenant(docs: Docs, slug: str, request_id: str) -> tuple[dict[str, Any], bool]:
+    """The tenant's cockpit record, created from the sent request when there is none (the
+    cockpit's own code path). Returns (record, created)."""
+    registry = Registry(docs)
+    record = next((t for t in registry.tenants() if t["slug"] == slug), None)
+    if record is not None:
+        if record.get("request_id") not in ("", request_id):
+            raise ToolError(
+                f"the cockpit's {slug!r} was created from request {record['request_id']}, "
+                f"not {request_id}; nothing was written"
+            )
+        return record, False
+    prospects = Prospects(docs)
+    rec = prospects.load(request_id)
+    if rec is None:
+        raise ToolError(f"no request {request_id} in platform/prospects/")
+    if rec.get("state") != "complete":
+        raise ToolError(f"request {request_id} was never sent; only a sent request becomes a tenant")
+    try:
+        record = registry.create_from_request(
+            ACTOR, prospects.summary(rec), slug, "",
+            "Tenant edge bootstrap (tools/edge_tenant.py)",
+        )
+    except RegistryError as e:
+        raise ToolError(f"the cockpit refused: {e.message}") from e
+    registry.review(request_id, ACTOR["id"], status="converted")
+    Audit(docs).add(
+        ACTOR, "stage.move", tenant_id=record["id"], target=record["id"],
+        reason="Tenant edge bootstrap (tools/edge_tenant.py)",
+        decision={"from": 1, "to": 2, "kind": "fwd", "request": request_id, "slug": slug},
+    )
+    return record, True
+
+
+def upload_assets(s3: Any, bucket: str, slug: str, mod: ModuleType) -> list[str]:
+    """The tenant's content files to its ASSETS keys (text with LF line endings, as hashed)."""
+    files = getattr(mod, "ASSET_FILES", {}) or {}
+    keys = getattr(mod, "ASSETS", {}) or {}
+    folder = rudi_tenants.content_dir(slug)
+    done = []
+    for name, file_name in sorted(files.items()):
+        key = keys.get(name)
+        if not key or not str(key).startswith(f"tenants/{slug}/"):
+            raise ToolError(f"{slug}: asset {name} has no key under tenants/{slug}/")
+        path = os.path.join(folder, file_name)
+        with open(path, "rb") as fh:
+            body = fh.read()
+        ext = os.path.splitext(file_name)[1].lower()
+        if ext in CONTENT_TYPES:
+            body = body.replace(b"\r\n", b"\n")
+        s3.put_object(Bucket=bucket, Key=key, Body=body,
+                      ContentType=CONTENT_TYPES.get(ext, "application/octet-stream"))
+        done.append(f"asset {name}: {key} ({len(body)} bytes)")
+    return done
+
+
+# ------------------------------------------------------------------------------------ commands
+def _edge_module(slug: str) -> ModuleType:
+    if not TENANT_SLUG_RE.match(slug or ""):
+        raise ToolError(f"{slug!r} is not a tenant slug")
+    if slug not in rudi_tenants.SLUGS:
+        raise ToolError(f"no tenant {slug!r} in packages/rudi_tenants ({', '.join(rudi_tenants.SLUGS)})")
+    if slug in getattr(rudi_tenants, "PARKED", ()):
+        raise ToolError(f"{slug!r} is parked: it is served by its own services, not the edge")
+    return rudi_tenants.module(slug)
+
+
+def cmd_bootstrap(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    mod = _edge_module(args.slug)
+    sender = normalize_address(args.sender)
+    if not E164_RE.match(sender):
+        raise ToolError("--sender must be our WhatsApp number in E.164 form (+…)")
+    if not is_id(args.request, Cat.PROSPECT):
+        raise ToolError("--request must be a request id (prs_…)")
+    # Refuse a number routed to another tenant before anything is written (the guarded route
+    # write checks again, for an operator who routes it meanwhile).
+    set_route(docs.read(ROUTES_KEY, {"routes": []}), sender, args.slug,
+              str(getattr(mod, "CLONE_SLUG", "") or ""))
+    record, created = ensure_cockpit_tenant(docs, args.slug, args.request)
+    print(f"cockpit: {args.slug} = {record['id']}"
+          + (" (created in Shaping from the request)" if created else " (exists)"))
+    ident, notes = write_identity(docs, args.slug, record["id"], rudi_tenants.content_hash(args.slug))
+    print(f"identity: tenant {ident.tenant_id}, clone {ident.clone_id}, version {ident.version_id}")
+    for n in notes:
+        print("  " + n)
+    for line in upload_assets(s3, BUCKET, args.slug, mod):
+        print("  " + line)
+    settings, previous, changes = write_settings(docs, args.slug, mod, sender, args.default_locale)
+    print(f"settings: {settings_key(args.slug)}")
+    for c in changes:
+        print("  " + c)
+    route_changes = write_route(docs, sender, args.slug, settings.clone_slug,
+                                previous if previous and previous != sender else "")
+    for c in route_changes or [f"route: whatsapp/{mask(sender)} unchanged"]:
+        print("  " + c)
+    print(f"Done. Next: python deploy.py tenant-keys-{args.slug} (if not yet), then the "
+          "README's steps.")
+
+
+def cmd_templates(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    if not args.check_in:
+        raise ToolError("give at least one --check-in <locale>=<ContentSid>[:<key>]")
+
+    def fn(s: TenantSettings) -> TenantSettings:
+        refs = parse_check_ins(args.check_in, args.var or [], args.slug, s.locales)
+        templates = {p: dict(per) for p, per in s.templates.items()}
+        templates.setdefault(CHECK_IN, {}).update(refs)
+        return dataclasses.replace(s, templates=templates)
+
+    _old, new = change_settings(docs, args.slug, fn)
+    for loc, t in sorted(new.templates.get(CHECK_IN, {}).items()):
+        print(f"check_in@{loc}: {t.content_sid} as {t.template_key}"
+              + (f", variables {sorted(t.variables)}" if t.variables else ""))
+    missing = [loc for loc in new.locales if loc not in new.templates.get(CHECK_IN, {})]
+    if missing:
+        print(f"  no check-in template yet for: {', '.join(missing)} (those check-ins are skipped)")
+
+
+def cmd_admission(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    old, new = change_settings(
+        docs, args.slug, lambda s: dataclasses.replace(s, admission=args.mode)
+    )
+    print(f"admission: {old.admission} -> {new.admission}")
+    if args.mode == "enrolled":
+        print("  people admitted while it was open need an invitation code from now on")
+
+
+def cmd_pause(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    on = args.command == "pause"
+
+    def fn(s: TenantSettings) -> TenantSettings:
+        if args.checkins_only:
+            return dataclasses.replace(s, checkins_paused=on)
+        if on:
+            return dataclasses.replace(s, paused=True)
+        return dataclasses.replace(s, paused=False, checkins_paused=False)
+
+    _old, new = change_settings(docs, args.slug, fn)
+    print(f"paused: {new.paused}, check-ins paused: {new.checkins_paused} "
+          "(reaches the next message within a minute)")
+
+
+def cmd_show(args: argparse.Namespace, docs: Docs, s3: Any, cfn: Any = None) -> None:
+    slug = args.slug
+    _edge_module(slug)
+    record = next((t for t in docs.read("platform/cockpit/registry/tenants.json",
+                                        {"tenants": []}).get("tenants", [])
+                   if t.get("slug") == slug), None)
+    print("cockpit  :", f"{record['id']}, stage {record.get('stage')}" if record else "no record")
+    ident = docs.read(identity_key(slug))
+    current = rudi_tenants.content_hash(slug)
+    print("identity :", json.dumps(ident, indent=2) if ident else "none (run bootstrap)")
+    if ident and ident.get("content_hash") != current:
+        print("           the content changed since this version was minted: rerun bootstrap")
+    settings = docs.read(settings_key(slug))
+    print("settings :", json.dumps(masked_settings(settings), indent=2, ensure_ascii=False)
+          if settings else "none (run bootstrap)")
+    if settings:
+        try:
+            settings_from_dict(settings)
+        except SettingsError as e:
+            print("           NOT USABLE:", "; ".join(e.problems))
+    routes = docs.read(ROUTES_KEY, {"routes": []}).get("routes", [])
+    mine = [r for r in routes if r.get("tenant") == slug]
+    for r in mine:
+        print(f"route    : {r.get('channel')}/{mask(str(r.get('address')))} -> "
+              f"{r.get('tenant')}/{r.get('clone')}")
+    if not mine:
+        print("route    : none")
+    if cfn is not None:
+        stack = f"meetrudi-tenant-{STAGE}-{CELL}-keys-{slug}"
+        try:
+            status = cfn.describe_stacks(StackName=stack)["Stacks"][0]["StackStatus"]
+        except Exception:  # noqa: BLE001 - a missing stack is an answer, not an error
+            status = f"not deployed (python deploy.py tenant-keys-{slug})"
+        print(f"keys     : {stack}: {status}")
+
+
+# ----------------------------------------------------------------------------------------- main
+def _parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="python tools/edge_tenant.py",
+        description="Set up and run a tenant on the tenant edge (services/edge-whatsapp/README.md).",
+    )
+    p.add_argument("--profile", default=PROFILE, help=f"AWS profile; only {PROFILE} is accepted")
+    sub = p.add_subparsers(dest="command", required=True)
+    b = sub.add_parser("bootstrap", help="cockpit record, identity, assets, settings, route")
+    b.add_argument("slug")
+    b.add_argument("--request", required=True, help="the tenant's sent request, prs_…")
+    b.add_argument("--sender", required=True, help="our WhatsApp number for it, +E.164")
+    b.add_argument("--default-locale", help="the language for people whose language is unknown")
+    t = sub.add_parser("templates", help="approved out-of-window check-in templates")
+    t.add_argument("slug")
+    t.add_argument("--check-in", action="append", metavar="LOCALE=HX…[:KEY]")
+    t.add_argument("--var", action="append", metavar="LOCALE:NAME=VALUE",
+                   help="a fixed text or {persona_name}; never personal data")
+    a = sub.add_parser("admission", help="open: anyone who writes; enrolled: invitation code")
+    a.add_argument("slug")
+    a.add_argument("mode", choices=("open", "enrolled"))
+    for name, text in (("pause", "no replies and no check-ins (or check-ins only)"),
+                       ("unpause", "replies and check-ins again (or check-ins only)")):
+        x = sub.add_parser(name, help=text)
+        x.add_argument("slug")
+        x.add_argument("--checkins-only", action="store_true")
+    s = sub.add_parser("show", help="identity, settings and route (our number masked)")
+    s.add_argument("slug")
+    return p
+
+
+def _session(profile: str) -> Any:
+    if profile != PROFILE:
+        raise ToolError(f"only the {PROFILE} profile may run this tool (got {profile!r})")
+    import boto3
+
+    session = boto3.Session(profile_name=PROFILE, region_name=REGION)
+    account = session.client("sts").get_caller_identity()["Account"]
+    if account != ACCOUNT_ID:
+        raise ToolError(f"profile {PROFILE} resolves to account {account}, not MEET_RUDI's")
+    return session
+
+
+def _guarded(s3: Any) -> None:
+    """Refuse to write with a boto3 that cannot send S3's If-Match (the store would fall back to
+    plain writes and could overwrite another operator's change)."""
+    members = s3.meta.service_model.operation_model("PutObject").input_shape.members
+    if "IfMatch" not in members or "IfNoneMatch" not in members:
+        raise ToolError("this boto3 cannot make ETag-guarded writes; update it first: "
+                        "python -m pip install --upgrade boto3")
+
+
+COMMANDS = {"bootstrap": cmd_bootstrap, "templates": cmd_templates, "admission": cmd_admission,
+            "pause": cmd_pause, "unpause": cmd_pause}
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    try:
+        session = _session(args.profile)
+        s3 = session.client("s3")
+        docs = Docs(s3, BUCKET)
+        if args.command == "show":
+            cmd_show(args, docs, s3, session.client("cloudformation"))
+        else:
+            _guarded(s3)
+            COMMANDS[args.command](args, docs, s3)
+    except ToolError as e:
+        print(f"!! {e}")
+        return 2
+    except SettingsError as e:
+        print("!! a config file in the bucket cannot be used: " + "; ".join(e.problems))
+        return 2
+    except Conflict:
+        print("!! someone else kept changing the same file; nothing more was written. Run the "
+              "same command again.")
+        return 2
+    except Exception as e:  # noqa: BLE001 - one line, the error kind and AWS's code only
+        code = str((getattr(e, "response", None) or {}).get("Error", {}).get("Code", ""))
+        print(f"!! failed: {type(e).__name__}{' ' + code if code else ''}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

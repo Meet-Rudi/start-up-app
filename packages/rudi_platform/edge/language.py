@@ -1,0 +1,38 @@
+"""
+MEET_RUDI platform — a first guess at a new contact's language, from their first message.
+
+The clone's first greeting is canned, so it must be in some language before the model has seen
+anything. The edge uses, in order: the invitation code's language, this guess, the clone's
+default. The guess counts a few very common Dutch and English words and gives up on a tie;
+it only ever picks one of the tenant's own languages. The model's `lang` signal takes over from
+the second turn on.
+
+Standard library only.
+"""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Iterable
+
+STOPWORDS = {
+    "nl": frozenset(
+        {"ik", "je", "jij", "het", "een", "niet", "wat", "hallo", "dag", "goedemorgen",
+         "graag", "dank"}
+    ),
+    "en": frozenset(
+        {"i", "you", "the", "a", "not", "what", "hello", "hi", "thanks", "please", "morning"}
+    ),
+}  # fmt: skip
+_WORD_RE = re.compile(r"[^\W\d_]+", re.UNICODE)
+
+
+def guess_locale(text: str, locales: Iterable[str]) -> str | None:
+    """ "nl" or "en" when one clearly leads in `text` and the tenant serves it; else None."""
+    words = [w.lower() for w in _WORD_RE.findall(text or "")]
+    counts = {loc: sum(w in vocab for w in words) for loc, vocab in STOPWORDS.items()}
+    ranked = sorted(counts.items(), key=lambda kv: kv[1], reverse=True)
+    (best, top), (_, second) = ranked[0], ranked[1]
+    if top == 0 or top == second:
+        return None
+    return best if best in set(locales) else None

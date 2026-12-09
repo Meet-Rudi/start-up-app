@@ -3,7 +3,8 @@ MEET_RUDI platform — the strings we author ourselves, in every clone's languag
 
 The model writes its replies in the person's language; this catalogue holds only the fixed,
 non-model messages: the first greeting, welcome-back, media acknowledgement, error and rest
-notes, the keep-warm nudge, the frozen-thread acknowledgement, the leak-guard redirect.
+notes, the keep-warm nudge, the frozen-thread acknowledgement, the leak-guard redirect, and the
+tenant edge's notice to a number that is not admitted and its "text only" note.
 
 Ported from services/whatsapp/src/i18n.py on 2026-10-29 with one change: the persona's name is
 the `{persona}` placeholder instead of a hard-coded "Rudi", so a white-label clone greets as
@@ -72,6 +73,16 @@ SPECS: dict[str, StringSpec] = {
             frozenset({"persona"}),
             "Replaces a reply the leak guard blocked",
         ),
+        StringSpec(
+            "not_admitted",
+            frozenset({"persona"}),
+            "Edge: a number that is not admitted (no invitation code); at most once a day",
+        ),
+        StringSpec(
+            "text_only",
+            frozenset({"persona"}),
+            "Edge: a message without text (photo, voice note) the clone cannot read",
+        ),
     )
 }
 
@@ -87,6 +98,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "frozen_ack": "Sorry for the interruption — I've stopped messaging you. Someone from our team will check how this number reached us. You won't hear from me again.",
         "paused": "I'm taking a short break right now. Your message is saved, and I'll get back to you as soon as I'm back. 🙏",
         "leak_redirect": "Let's keep the focus on you. How are things going with what you're working on?",
+        "not_admitted": "Hi! This number only answers people who have been invited. If you received an invitation code, please send it here in a message. Your message has not been saved.",
+        "text_only": "I can only read text messages for now. Could you write it out for me? 🙂",
     },
     "de": {
         "intro": "👋 Hallo, schön dich kennenzulernen! Ich bin {persona}. Ich helfe Menschen, ihre Ziele zu erreichen. Wie heißt du und wie kann ich dir helfen?",
@@ -99,6 +112,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "frozen_ack": "Entschuldige die Störung — ich schreibe dir nicht mehr. Jemand aus unserem Team prüft, wie diese Nummer zu uns gelangt ist. Du hörst nichts mehr von mir.",
         "paused": "Ich mache gerade eine kurze Pause. Deine Nachricht ist gespeichert, und ich melde mich, sobald ich zurück bin. 🙏",
         "leak_redirect": "Lass uns bei dir bleiben. Wie läuft es mit dem, woran du gerade arbeitest?",
+        "not_admitted": "Hallo! Diese Nummer antwortet nur Menschen, die eingeladen wurden. Wenn du einen Einladungscode bekommen hast, schick ihn bitte hier als Nachricht. Deine Nachricht wurde nicht gespeichert.",
+        "text_only": "Ich kann im Moment nur Textnachrichten lesen. Kannst du es mir kurz aufschreiben? 🙂",
     },
     "fr": {
         "intro": "👋 Bonjour, ravi de te rencontrer ! Je suis {persona}. J'aide les gens à atteindre leurs objectifs. Comment t'appelles-tu et comment puis-je t'aider ?",
@@ -111,6 +126,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "frozen_ack": "Désolé pour le dérangement — je ne t'écrirai plus. Quelqu'un de notre équipe va vérifier comment ce numéro est arrivé chez nous. Tu n'auras plus de messages de ma part.",
         "paused": "Je fais une courte pause en ce moment. Ton message est bien enregistré, et je te réponds dès mon retour. 🙏",
         "leak_redirect": "Restons concentrés sur toi. Comment ça avance de ton côté ?",
+        "not_admitted": "Bonjour ! Ce numéro ne répond qu'aux personnes invitées. Si tu as reçu un code d'invitation, envoie-le ici dans un message. Ton message n'a pas été enregistré.",
+        "text_only": "Pour l'instant, je ne peux lire que les messages texte. Tu peux me l'écrire ? 🙂",
     },
     "nl": {
         "intro": "👋 Hoi, leuk je te ontmoeten! Ik ben {persona}. Ik help mensen hun doelen te bereiken. Hoe heet je en hoe kan ik je helpen?",
@@ -123,6 +140,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "frozen_ack": "Sorry voor de storing — ik stuur je geen berichten meer. Een collega kijkt na hoe dit nummer bij ons terechtgekomen is. Je hoort niets meer van mij.",
         "paused": "Ik neem even een korte pauze. Je bericht is bewaard, en ik kom bij je terug zodra ik er weer ben. 🙏",
         "leak_redirect": "Laten we de focus bij jou houden. Hoe gaat het met waar je mee bezig bent?",
+        "not_admitted": "Hoi! Dit nummer antwoordt alleen aan mensen die uitgenodigd zijn. Heb je een uitnodigingscode gekregen? Stuur die dan hier in een bericht. Je bericht is niet bewaard.",
+        "text_only": "Ik kan voorlopig alleen tekstberichten lezen. Wil je het even voor me uitschrijven? 🙂",
     },
 }  # fmt: skip
 

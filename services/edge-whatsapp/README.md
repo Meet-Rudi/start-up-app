@@ -1,0 +1,191 @@
+# The tenant edge: stacks, deploys and the operator tool
+
+Design: [docs/platform/edge.md](../../docs/platform/edge.md) (decision #51). The edge serves every
+tenant on it from that tenant's own clone, store and settings. Healthiest is the first; CM is not
+on it (its `services/whatsapp` and `services/call` are unchanged).
+
+## The stacks (eu-central-1)
+
+| `python deploy.py …` | Stack | What it holds |
+|---|---|---|
+| `edge-whatsapp` | `meetrudi-tenant-prod-pool-edge-whatsapp` | `…-edge-whatsapp-webhook` (Function URL, Twilio signature checked in code), FIFO queue `…-edge-whatsapp-inbound.fifo` and its DLQ (3 tries, 4 days, SQS-encrypted), `…-edge-whatsapp-processor` (one message or check-in per person at a time, at most 3 at once), `…-edge-whatsapp-admin` (direct invoke only), the edge layer `meetrudi-tenant-prod-pool-edge`, and the queue policy for the role |
+| `edge-scheduler` | `meetrudi-tenant-prod-pool-scheduler` | `…-scheduler-checkins`, at :00 and :30: enqueues a check-in job per person due. Runs the layer version `edge-whatsapp` deployed last, so **deploy it after every `edge-whatsapp` deploy** |
+| `tenant-keys-<slug>` | `meetrudi-tenant-prod-pool-keys-<slug>` | the tenant's KMS key (`alias/meetrudi-tenant-prod-ten_…`, rotation on) and pseudonym salt (`meetrudi/tenant/prod/ten_…/pseudonym-salt`, 64 letters and digits). Both are kept even if the stack is deleted |
+
+All functions run as the console-made `meetrudi-lambda-runner`. The queue policy and each key
+policy grant it what it needs, so the role's own policy does not change. The layer is built by
+`build_layer.py` (platform core, skills, tenants with their content, and manylinux wheels of
+PyMySQL and the AWS Encryption SDK); the build fails on this machine, not on a live message, when
+it does not fit together.
+
+Config lives in the data bucket, never in git: `platform/edge/routes.json` (our number → tenant),
+`tenants/<slug>/config/settings.json` and `identity.json`. `tools/edge_tenant.py` writes them,
+each write guarded by the object's ETag, and prints our number masked (`+3249…806`).
+
+## Once, before the first tenant
+
+1. **Deployer permissions for tenant keys** (console; `rudi-deployer` cannot create KMS keys or
+   secrets). Console → IAM → Users → `rudi-deployer` → policy `RudiDeployPolicy` → **Edit** →
+   JSON → add these statements to the `Statement` array → **Next** → **Save changes**:
+
+   ```json
+   {
+     "Sid": "TenantKeysCreate",
+     "Effect": "Allow",
+     "Action": ["kms:CreateKey", "kms:ListAliases", "secretsmanager:GetRandomPassword"],
+     "Resource": "*"
+   },
+   {
+     "Sid": "TenantKeysManage",
+     "Effect": "Allow",
+     "Action": [
+       "kms:DescribeKey", "kms:GetKeyPolicy", "kms:PutKeyPolicy", "kms:EnableKeyRotation",
+       "kms:GetKeyRotationStatus", "kms:TagResource", "kms:UntagResource",
+       "kms:ListResourceTags", "kms:UpdateKeyDescription", "kms:CreateAlias",
+       "kms:DeleteAlias", "kms:UpdateAlias"
+     ],
+     "Resource": [
+       "arn:aws:kms:eu-central-1:949753869755:key/*",
+       "arn:aws:kms:eu-central-1:949753869755:alias/meetrudi-tenant-*"
+     ]
+   },
+   {
+     "Sid": "TenantSaltsCreate",
+     "Effect": "Allow",
+     "Action": [
+       "secretsmanager:CreateSecret", "secretsmanager:DescribeSecret",
+       "secretsmanager:UpdateSecret", "secretsmanager:TagResource",
+       "secretsmanager:UntagResource"
+     ],
+     "Resource": "arn:aws:secretsmanager:eu-central-1:949753869755:secret:meetrudi/tenant/*"
+   }
+   ```
+
+   None of these lets the deployer read a salt (`GetSecretValue`) or use a key (`Decrypt`).
+
+2. **A boto3 that can make guarded writes** (the tool refuses to write without it):
+
+   ```cmd
+   python -m pip install --upgrade boto3
+   ```
+
+## Setting up a tenant (Healthiest)
+
+Run from the repository root in `cmd.exe`. The admin function writes its answer to
+`%TEMP%\edge-admin.json`; read it with `type %TEMP%\edge-admin.json`. Values only an earlier step
+prints are in CAPITALS: our WhatsApp number (from Twilio, step 3) and the template ContentSids
+(step 6). Our number is configuration and never goes into git.
+
+1. Deploy the edge (no tenant is served until a sender's webhook points at it, step 8):
+
+   ```cmd
+   python deploy.py edge-whatsapp
+   python deploy.py edge-scheduler
+   ```
+
+2. Check that the admin function reaches Twilio, and see the senders on the account:
+
+   ```cmd
+   aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+     --cli-binary-format raw-in-base64-out --payload "{\"action\":\"list_senders\"}" ^
+     --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+   type %TEMP%\edge-admin.json
+   ```
+
+3. Bootstrap: the cockpit record (made from Healthiest's sent request, if the cockpit has no
+   `healthiest` yet), `identity.json`, the assets, `settings.json` and the route. Safe to rerun:
+
+   ```cmd
+   python tools/edge_tenant.py bootstrap healthiest --request prs_j3xw943vht7t1q8dbcd20a7na2csvvxq --sender HEALTHIEST_NUMBER
+   ```
+
+4. The tenant's key and salt (the tenant id is read from `identity.json`, so bootstrap first):
+
+   ```cmd
+   python deploy.py tenant-keys-healthiest
+   ```
+
+5. The approved templates, with their languages and variables:
+
+   ```cmd
+   aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+     --cli-binary-format raw-in-base64-out --payload "{\"action\":\"list_templates\"}" ^
+     --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+   type %TEMP%\edge-admin.json
+   ```
+
+6. The check-in (re-addressing) template per language. A variable is fixed text or
+   `{persona_name}`, never personal data:
+
+   ```cmd
+   python tools/edge_tenant.py templates healthiest ^
+     --check-in nl=NL_CONTENT_SID:rudi-checkin-1@nl ^
+     --check-in en=EN_CONTENT_SID:rudi-checkin-1@en ^
+     --var nl:1={persona_name} --var en:1={persona_name}
+   ```
+
+7. Readiness, and one synthetic turn (a made-up number, nothing is sent):
+
+   ```cmd
+   aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+     --cli-binary-format raw-in-base64-out --payload "{\"action\":\"check_tenant\",\"tenant\":\"healthiest\"}" ^
+     --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+   type %TEMP%\edge-admin.json
+   aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+     --cli-binary-format raw-in-base64-out --payload "{\"action\":\"simulate\",\"tenant\":\"healthiest\",\"text\":\"Hallo Rudi\"}" ^
+     --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+   type %TEMP%\edge-admin.json
+   ```
+
+   `check_tenant` must say `"ready": true` before step 8.
+
+8. Point Healthiest's sender at the edge (SENDER_SID is the sender's `XE…` id from step 2; the URL
+   is the `WebhookUrl` that `python deploy.py edge-whatsapp` printed):
+
+   ```cmd
+   aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+     --cli-binary-format raw-in-base64-out --payload "{\"action\":\"set_sender_webhook\",\"sender_sid\":\"SENDER_SID\",\"url\":\"WEBHOOK_URL\"}" ^
+     --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+   type %TEMP%\edge-admin.json
+   ```
+
+9. Test: write to Healthiest's number from a team phone, then read the processor's log (ids and
+   event kinds only):
+
+   ```cmd
+   aws logs tail /aws/lambda/meetrudi-tenant-prod-pool-edge-whatsapp-processor --since 15m --region eu-central-1 --profile rudi-deployer
+   ```
+
+## Running a tenant
+
+```cmd
+python tools/edge_tenant.py show healthiest
+python tools/edge_tenant.py admission healthiest enrolled
+python tools/edge_tenant.py pause healthiest --checkins-only
+python tools/edge_tenant.py unpause healthiest
+```
+
+A change reaches the next message within a minute; no deploy. With `enrolled`, people need an
+invitation code (admin `issue_codes`, e.g. payload
+`{"action":"issue_codes","tenant":"healthiest","count":25,"form_version":"FORM_VERSION"}`).
+
+After a change to a tenant's module or content (`packages/rudi_tenants/`):
+
+```cmd
+python tools/edge_tenant.py bootstrap healthiest --request prs_j3xw943vht7t1q8dbcd20a7na2csvvxq --sender HEALTHIEST_NUMBER
+python deploy.py edge-whatsapp
+python deploy.py edge-scheduler
+```
+
+bootstrap mints a new clone version id for the changed content and uploads the assets; the deploy
+ships the definition in the layer.
+
+## If a deploy fails
+
+- `edge-whatsapp` at the event source mapping with "execution role does not have permissions to
+  call ReceiveMessage": the queue policy had not reached SQS yet. Run the same command again. If it
+  fails twice, add to the runner role (console, `meetrudi-lambda-runner` inline policy) the
+  `WhatsAppQueues` statement's actions on `arn:aws:sqs:eu-central-1:949753869755:meetrudi-tenant-*`.
+- `tenant-keys-<slug>` with `AccessDenied` on `kms:` or `secretsmanager:`: the one-time
+  permissions above are missing.
+- `edge-scheduler` says `edge-whatsapp` has no `EdgeLayerArn`: deploy `edge-whatsapp` first.

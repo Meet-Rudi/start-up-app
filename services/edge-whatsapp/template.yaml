@@ -1,0 +1,289 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  MEET_RUDI tenant edge, WhatsApp (docs/platform/edge.md, decision #51). Serves any tenant from
+  its own clone, store and settings: Twilio webhook (signature checked in code) -> FIFO queue,
+  one message or check-in job per person at a time -> processor; an admin function for the
+  operator (direct invoke only). Code comes from the edge layer built by build_layer.py. Uses
+  the console-made meetrudi-lambda-runner role; the queue grants it access with a queue policy
+  and each tenant's key with its key policy (services/tenant-keys), so no IAM resources here.
+  CM is not served here (services/whatsapp is unchanged).
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, prod]
+  Cell:
+    Type: String
+    Default: pool
+    AllowedPattern: "^(pool|d-[a-z0-9]{1,10})$"
+  Release:
+    Type: String
+    Default: ""
+    Description: Git commit of this deploy (deploy.py fills it in).
+  # Where the platform database is: the secret holds only user and password. Set from
+  # deploy.local.json (planetscale_host, planetscale_port, planetscale_database), as db-migrate.
+  DbHost:
+    Type: String
+    Default: ""
+  DbPort:
+    Type: String
+    Default: "3306"
+  DbName:
+    Type: String
+    Default: ""
+  # The URL Twilio signs. Empty: the webhook rebuilds it from the request (its Function URL).
+  WebhookUrl:
+    Type: String
+    Default: ""
+  # Where a freeze (objection gate) is announced: tenant slug and pseudonym only, never text.
+  # The sender must match the ses:FromAddress condition on meetrudi-lambda-runner, as CM's
+  # processor (deploy.local.json tester_mail_from / tester_support_email).
+  AlertMailFrom:
+    Type: String
+    Default: support@meetrudi.eu
+  AlertMailTo:
+    Type: String
+    Default: support@meetrudi.eu
+  # Dual write: on = every S3 record is mirrored to PlanetScale (edge.md §4); off = S3 only.
+  Mirror:
+    Type: String
+    Default: "on"
+    AllowedValues: ["on", "off"]
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Architectures: [x86_64]
+    Timeout: 30
+    MemorySize: 256
+    # Role and CodeUri stay per function (SAM refuses Role in Globals; `package` rewrites only a
+    # function's own CodeUri), as in services/whatsapp.
+    Layers:
+      - !Ref EdgeLayer
+    Environment:
+      Variables:
+        STAGE: !Ref Stage
+        CELL: !Ref Cell
+        RELEASE: !Ref Release
+        DATA_BUCKET: !Sub "meetrudi-ai-data-${AWS::AccountId}"
+        INBOUND_QUEUE_URL: !Ref InboundQueue
+        # The same Twilio account secret CM's provider.py reads; one account, many senders.
+        TWILIO_SECRET: meetrudi/whatsapp/twilio
+        WEBHOOK_URL: !Ref WebhookUrl
+        DB_SECRET: meetrudi/planetscale-backbone/primary-main-write
+        DB_HOST: !Ref DbHost
+        DB_PORT: !Ref DbPort
+        DB_NAME: !Ref DbName
+        AI_ENDPOINTS_KEY: config/ai_endpoints.json
+        ALERT_MAIL_FROM: !Ref AlertMailFrom
+        ALERT_MAIL_TO: !Ref AlertMailTo
+        MIRROR: !Ref Mirror
+        LOG_LEVEL: !Ref LogLevel
+    Tags:
+      env: !Ref Stage
+      service: edge-whatsapp
+      cost-center: tenant-pool
+
+Resources:
+
+  # packages/rudi_platform, rudi_skills, rudi_tenants (with each tenant's content) and the
+  # manylinux wheels of pymysql and aws-encryption-sdk, assembled by build_layer.py before
+  # `sam build`. The scheduler stack runs the same version (deploy.py passes it EdgeLayerArn).
+  EdgeLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge"
+      Description: Tenant edge - platform core, skills, tenants, PyMySQL, AWS Encryption SDK.
+      ContentUri: layer/
+      CompatibleRuntimes:
+        - python3.12
+      CompatibleArchitectures:
+        - x86_64
+      RetentionPolicy: Delete
+
+  # ------------------------------------------------------------------ queue
+  # Inbound messages and check-in jobs, one group per (our address, their address): a person's
+  # messages and their check-in are handled one at a time, in order. Bodies hold a number and
+  # a text, so the queues are encrypted (SQS-managed) and keep messages 4 days at most.
+  # Always on (decision #49: WhatsApp's inbound queue stays on, a person can write at any time).
+  InboundDlq:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-dlq.fifo"
+      FifoQueue: true
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: edge-whatsapp}
+        - {Key: cost-center, Value: tenant-pool}
+
+  InboundQueue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-inbound.fifo"
+      FifoQueue: true
+      # The webhook sets the deduplication id (Twilio's MessageSid), the scheduler its job id.
+      ContentBasedDeduplication: false
+      SqsManagedSseEnabled: true
+      MessageRetentionPeriod: 345600
+      # At least 6x the processor's timeout (AWS's advice for Lambda triggers).
+      VisibilityTimeout: 360
+      RedrivePolicy:
+        deadLetterTargetArn: !GetAtt InboundDlq.Arn
+        maxReceiveCount: 3
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: edge-whatsapp}
+        - {Key: cost-center, Value: tenant-pool}
+
+  # The runner role may use both queues: a resource policy, so the role's own (console-made)
+  # policy needs no change. HTTPS only.
+  InboundQueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues:
+        - !Ref InboundQueue
+        - !Ref InboundDlq
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RunnerRoleUsesEdgeQueues
+            Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+            Action:
+              - sqs:SendMessage
+              - sqs:ReceiveMessage
+              - sqs:DeleteMessage
+              - sqs:GetQueueAttributes
+              - sqs:ChangeMessageVisibility
+            Resource:
+              - !GetAtt InboundQueue.Arn
+              - !GetAtt InboundDlq.Arn
+          - Sid: HttpsOnly
+            Effect: Deny
+            Principal: "*"
+            Action: "sqs:*"
+            Resource:
+              - !GetAtt InboundQueue.Arn
+              - !GetAtt InboundDlq.Arn
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  # ------------------------------------------------------------------ logs
+  WebhookLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-webhook"
+      RetentionInDays: 30
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: edge-whatsapp}
+        - {Key: cost-center, Value: tenant-pool}
+
+  ProcessorLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-processor"
+      RetentionInDays: 30
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: edge-whatsapp}
+        - {Key: cost-center, Value: tenant-pool}
+
+  AdminLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-admin"
+      RetentionInDays: 30
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: edge-whatsapp}
+        - {Key: cost-center, Value: tenant-pool}
+
+  # ------------------------------------------------------------------ functions
+  # Twilio's "a message comes in" and status callbacks. Public URL: Twilio's signature is checked
+  # in code before anything is queued, as CM's webhook does.
+  WebhookFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: [WebhookLogGroup, InboundQueuePolicy]
+    Properties:
+      FunctionName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-webhook"
+      Description: Tenant edge - Twilio webhook, signature check, enqueue (no AI here).
+      Handler: webhook.handler
+      CodeUri: src/
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+      FunctionUrlConfig:
+        AuthType: NONE
+
+  # One message or check-in job per person at a time (FIFO group). Timeout as CM's processor,
+  # far inside the 13-minute rule; a failed record is retried, then parked in the DLQ.
+  ProcessorFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: [ProcessorLogGroup, InboundQueuePolicy]
+    Properties:
+      FunctionName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-processor"
+      Description: Tenant edge - route, admit, record, run the turn, reply; check-in jobs.
+      Handler: processor.handler
+      CodeUri: src/
+      Timeout: 60
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+      Events:
+        Inbound:
+          Type: SQS
+          Properties:
+            Queue: !GetAtt InboundQueue.Arn
+            BatchSize: 1
+            FunctionResponseTypes:
+              - ReportBatchItemFailures
+            # The account runs 10 Lambdas at once in total (docs/training-arena.md §7.3): the
+            # edge may take 3, so a burst never starves CM's live service.
+            ScalingConfig:
+              MaximumConcurrency: 3
+
+  # Operator actions (list_templates, list_senders, set_sender_webhook, issue_codes,
+  # check_tenant). No URL: only a principal allowed lambda:InvokeFunction can call it.
+  AdminFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: AdminLogGroup
+    Properties:
+      FunctionName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-admin"
+      Description: Tenant edge - operator actions, direct invoke only.
+      Handler: admin.handler
+      CodeUri: src/
+      Timeout: 60
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+
+Outputs:
+  WebhookUrl:
+    Description: >
+      The sender's "a message comes in" webhook (HTTP POST). Set it with the admin function's
+      set_sender_webhook (services/edge-whatsapp/README.md).
+    Value: !GetAtt WebhookFunctionUrl.FunctionUrl
+  InboundQueueUrl:
+    Description: The edge queue; the scheduler enqueues check-in jobs here.
+    Value: !Ref InboundQueue
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundQueueUrl"
+  InboundQueueArn:
+    Value: !GetAtt InboundQueue.Arn
+    Export:
+      Name: !Sub "${AWS::StackName}-InboundQueueArn"
+  DeadLetterQueueUrl:
+    Value: !Ref InboundDlq
+  # Not exported on purpose: a layer version's ARN changes on every deploy, and CloudFormation
+  # refuses to change an export another stack imports. deploy.py reads it for edge-scheduler.
+  EdgeLayerArn:
+    Value: !Ref EdgeLayer
+  AdminFunctionName:
+    Value: !Ref AdminFunction
+  ProcessorFunctionName:
+    Value: !Ref ProcessorFunction

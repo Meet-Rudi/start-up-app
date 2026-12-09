@@ -101,6 +101,7 @@ class LoadedClone:
     catalogue: Catalogue
     assets: Mapping[str, str]
     skills: tuple[BoundSkill, ...]
+    locales: tuple[str, ...] = ()  # the composition's languages, default first
 
     def persona(self, key: str | None = None) -> Persona:
         """The persona an end-user is pinned to; the clone's default for an unknown key."""
@@ -187,4 +188,5 @@ def load_clone(
         ),
         assets=texts,
         skills=tuple(bound),
+        locales=composition.locales,
     )
