@@ -5,9 +5,11 @@ Description: >
   Rudi clone. One Lambda serves the page, its files and its API from the same origin in
   eu-central-1: its Function URL and, once its certificate exists, admin.meetrudi.eu through a
   regional API Gateway custom domain. A copy of the page on GitHub Pages calls the same API
-  (decision #50). Each page view or action is one short run; nothing runs between requests.
-  State lives as JSON under platform/cockpit/ in the EU data bucket. Uses the console-made
-  meetrudi-lambda-runner role; no IAM resources here (infra/iam/README.md §0).
+  (decision #50). Each page view or action is one short run; between requests only the hourly
+  check of the AI services' credits and limits runs (limits.py), which mails the super-admins
+  when one nears its level. State lives as JSON under platform/cockpit/ in the EU data bucket.
+  Uses the console-made meetrudi-lambda-runner role; no IAM resources here (infra/iam/README.md
+  §0): the schedule is an EventBridge rule with a Lambda permission, no role.
 
 Parameters:
   Release:
@@ -79,7 +81,8 @@ Resources:
       Handler: handler.handler
       CodeUri: src/
       # A page reads a few dozen S3 objects; the slowest (Operations, Costs) also asks
-      # CloudWatch and Cost Explorer. Well inside 13 minutes (CLAUDE.md §7).
+      # CloudWatch and Cost Explorer. The limits check reads every provider in parallel with a
+      # 20-second deadline. Well inside 13 minutes (CLAUDE.md §7).
       Timeout: 30
       # CPU scales with memory: the password check (PBKDF2, 600,000 rounds) stays under a second.
       MemorySize: 1024
@@ -96,6 +99,20 @@ Resources:
           COCKPIT_DATA: /opt/cockpit_data
           COCKPIT_STATIC: /opt/static
           COCKPIT_PAGES_URL: !Ref PagesUrl
+          # The address in the hourly check's mails (no request to take it from).
+          COCKPIT_LINK: !If [HasDomain, !Sub "https://${CustomDomain}/", !Ref PagesUrl]
+      # The AI services' credits and limits, every hour (limits.py). A SAM Schedule event makes
+      # an EventBridge rule and a Lambda permission, no IAM role (CLAUDE.md §7). The input is the
+      # only event that starts the check; the Function URL cannot send it.
+      Events:
+        LimitsHourly:
+          Type: Schedule
+          Properties:
+            Name: meetrudi-internal-prod-cockpit-limits
+            Description: Hourly check of the AI services' credits and limits (cockpit).
+            Schedule: rate(1 hour)
+            Input: '{"limits_check": true}'
+            Enabled: true
       # Public URL; the cockpit's own sign-in (password + e-mailed code) guards every API call.
       # CORS is the handler's, for the Pages origin only, so none is configured here.
       FunctionUrlConfig:

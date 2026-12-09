@@ -647,9 +647,10 @@ class PagesTests(unittest.TestCase):
             self.assertEqual(out["reads"]["arena"], "ok")
             for read in ("cloudwatch", "lambda_settings", "stacks", "aws_costs"):
                 self.assertIn("USER-TODO #7", out["reads"][read])
+            self.assertIn("USER-TODO #11", out["reads"]["ses_quota"])
             self.assertEqual(set(out), {"release", "reads", "refusals"})
             self.assertEqual(
-                len(out["refusals"]), 4
+                len(out["refusals"]), 5
             )  # the arena's missing key is no refusal
             # A Function URL request always carries requestContext: never the self-check.
             url = handler.handler(

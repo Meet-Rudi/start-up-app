@@ -657,7 +657,7 @@
       dt(new Date().toISOString(), { weekday: "long", day: "numeric", month: "long" }),
       `<a class="r-btn r-btn--small" href="#tenants">${icon("i-search")}Find a tenant</a>`);
   }
-  const QICON = { req_new: "i-inbox", approvals: "i-users", mine: "i-clock", frozen: "i-snow", handed: "i-hand", alerts: "i-bell", stuck: "i-clock", dpa: "i-shield", contract: "i-file", budget: "i-scale", renewals: "i-calendar", proposals: "i-flask", todos: "i-server" };
+  const QICON = { req_new: "i-inbox", approvals: "i-users", mine: "i-clock", frozen: "i-snow", handed: "i-hand", alerts: "i-bell", limits: "i-gauge", stuck: "i-clock", dpa: "i-shield", contract: "i-file", budget: "i-scale", renewals: "i-calendar", proposals: "i-flask", todos: "i-server" };
   function controlsLine(c) {
     const on = ["replies", "proactive", "calls"].filter((w) => c && c[`${w}_paused`]);
     if (!on.length) return `<p class="panel__note">${icon("i-check")} Replies, proactive messages and calls are running.</p>`;
@@ -673,6 +673,7 @@
       "control.pause": "paused a tenant control", "control.resume": "resumed a tenant control",
       "route.enable": "switched a model on", "route.disable": "switched a model off", "route.up": "moved a model up", "route.down": "moved a model down",
       "alert.ack": "acknowledged an alert", "alert.assign": "assigned an alert",
+      "limits.check": "checked the AI services' credits and limits", "limits.levels": "changed the levels of an AI service",
       "contract.save": "saved a contract", "plan.version": "added a price version", "cost.add": "added a cost line", "cost.void": "removed a cost line",
       "catalogue.propose": "proposed a catalogue entry", "catalogue.approve": "approved a catalogue entry", "catalogue.reject": "rejected a catalogue entry",
       "account.invite": "invited an account", "account.lock": "locked an account", "account.unlock": "unlocked an account", "account.remove": "removed an account", "account.role": "changed a role",
@@ -1377,11 +1378,13 @@
     const proc = l.available ? l.functions.find((f) => f.function === "meetrudi-wa-processor") : null;
     const figures = l.available ? `<div class="stats">${stat("Runs, last 24 h", num(totals.inv), "watched functions")}${stat("Failed runs", num(totals.err), totals.inv ? `${((totals.err / totals.inv) * 100).toFixed(2)}%` : "")}${stat("Throttled", num(totals.thr), "the account allows 10 at once")}${stat("WhatsApp reply, slowest 5%", proc ? `${num(Math.round(proc.p95_ms / 100) / 10)} s` : "—")}${stat("Open alerts", num(d.alerts.filter((a) => !a.ack).length))}${stat("Break-glass openings", num(d.breakglass_openings), "break-glass is not enabled")}</div>`
       : `${unavailable(l, "Lambda figures")}<div class="stats mt">${stat("Open alerts", num(d.alerts.filter((a) => !a.ack).length))}${stat("Break-glass openings", num(d.breakglass_openings), "break-glass is not enabled")}</div>`;
+    // A platform alert (an AI service near its limit) opens Channels and AI, not a war room.
+    const alertHref = (a) => (a.link ? a.link : `#warroom?t=${a.tenant}&c=${a.uid}`);
     const alerts = `<div class="t-wrap"><table class="t"><thead><tr><th>When</th><th>Tenant</th><th>Who</th><th>What</th><th>State</th><th>Assigned</th><th></th></tr></thead><tbody>${d.alerts.map((a) => `<tr>
-        <td>${esc(a.day)} ${esc(a.time)}</td><td>${esc(a.tenant_name)}</td><td><a class="r-link" href="#warroom?t=${esc(a.tenant)}&c=${esc(a.uid)}">${esc(a.short)}</a></td>
-        <td>${esc(a.detail || a.kind)}${a.source ? `<small>${esc(a.source)}</small>` : ""}</td><td>${a.ack ? status("ok", "Acknowledged") : status("act", "Open")}${a.note ? `<small>${esc(a.note)}</small>` : ""}</td>
+        <td>${esc(a.day)} ${esc(a.time)}</td><td>${esc(a.tenant_name)}</td><td><a class="r-link" href="${esc(alertHref(a))}">${esc(a.short)}</a></td>
+        <td>${esc(a.detail || a.kind)}${a.source ? `<small>${esc(a.source)}</small>` : ""}${a.recovered_at ? `<small>Back to normal ${dayTime(a.recovered_at)}</small>` : ""}</td><td>${a.ack ? status("ok", "Acknowledged") : status("act", "Open")}${a.note ? `<small>${esc(a.note)}</small>` : ""}</td>
         <td>${can("ops.manage") ? `<select class="r-select" data-assign="${esc(a.key)}" aria-label="Assign"><option value="">Nobody</option>${d.accounts.map((x) => `<option value="${esc(x.id)}" ${a.assigned_to === x.id ? "selected" : ""}>${esc(x.name)}</option>`).join("")}</select>` : esc(a.assigned_name) || "—"}</td>
-        <td class="act">${!a.ack && can("ops.manage") ? `<button class="r-btn r-btn--small" type="button" data-ack="${esc(a.key)}">Acknowledge</button>` : ""}<a class="r-link" href="#warroom?t=${esc(a.tenant)}&c=${esc(a.uid)}">War room</a></td></tr>`).join("") || `<tr class="empty-row"><td colspan="7">No alerts in the last 30 days.</td></tr>`}</tbody></table></div>`;
+        <td class="act">${!a.ack && can("ops.manage") ? `<button class="r-btn r-btn--small" type="button" data-ack="${esc(a.key)}">Acknowledge</button>` : ""}<a class="r-link" href="${esc(alertHref(a))}">${a.link ? "AI services" : "War room"}</a></td></tr>`).join("") || `<tr class="empty-row"><td colspan="7">No alerts in the last 30 days.</td></tr>`}</tbody></table></div>`;
     const fns = l.available ? `<div class="t-wrap"><table class="t"><thead><tr><th>Function</th><th class="num">Runs</th><th class="num">Failed</th><th class="num">Throttled</th><th class="num">Slowest 5%</th></tr></thead><tbody>${l.functions.map((f) => `<tr><td><b>${esc(f.label)}</b><small class="mono">${esc(f.function)}</small></td><td class="num">${num(f.invocations)}</td><td class="num">${num(f.errors)}${f.invocations ? `<small>${f.error_rate}%</small>` : ""}</td><td class="num">${num(f.throttles)}</td><td class="num">${f.p95_ms ? num(f.p95_ms) + " ms" : "—"}</td></tr>`).join("")}</tbody></table></div>` : unavailable(l, "Function figures");
     const healthRows = d.health.length ? `<div class="t-wrap"><table class="t"><thead><tr><th>Tenant</th><th>Stage</th><th>Health</th><th>Next step</th><th></th></tr></thead><tbody>${d.health.map((r) => `<tr><td><a class="rowlink" href="#tenant?slug=${esc(r.slug)}">${esc(r.name)}</a></td><td>${stageChip(r.stage)}</td><td>${health(r.health)}</td><td>${esc(r.next_step) || "—"}</td><td>${r.live_service ? `<a class="r-link" href="#warroom?t=${esc(r.slug)}">War room</a>` : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="r-small r-muted">Every live clone is healthy.</p>`;
     const safety = Object.keys(d.safety).length ? `<div class="stats">${Object.entries(d.safety).map(([k, n]) => stat(esc({ wrong_number: "Wrong number", unsubscribe: "Opt-out", hostile: "Hostile", paused_by_team: "Paused by the team", handed_to_team: "With the team" }[k] || k), num(n))).join("")}</div>` : `<p class="r-small r-muted">No conversation is silenced.</p>`;
@@ -1423,8 +1426,121 @@
       ${proc ? `<div class="stats mt">${stat("WhatsApp turns, 24 h", num(proc.invocations))}${stat("Failed", num(proc.errors), proc.error_rate + "%")}${stat("Slowest 5%", num(proc.p95_ms) + " ms")}</div>` : unavailable(l, "Calls, errors and speed per function")}
       <p class="panel__note">Tokens and spend per endpoint arrive with metering (v2): today's live turns do not record them. Change the order or switch a model in the war room.</p>`;
     const plans = d.plan_use.length ? `<div class="t-wrap"><table class="t"><thead><tr><th>Tenant</th><th>Plan</th><th class="num">Active people</th><th class="num">Included</th><th>Use</th></tr></thead><tbody>${d.plan_use.map((p) => `<tr><td>${esc(p.tenant)}</td><td>${esc(p.plan)}</td><td class="num">${num(p.people)}</td><td class="num">${num(p.included)}</td><td>${meter(p.pct)}</td></tr>`).join("")}</tbody></table></div>` : `<p class="r-small r-muted">No contract recorded yet, so no plan to measure against.</p>`;
-    main.innerHTML = pageShell(`Channels and AI, <span class="r-under">against their limits.</span>`, "Volume per channel with a 30-day trend you can read day by day, WhatsApp senders against their tier, and the model route.",
-      `${chans}<div class="stack mt">${panel("WhatsApp senders", "Each live sender against its daily limit.", senders)}${panel("AI services", "The live route, in order.", ai)}${panel("Use of each plan", "Active people against what the plan includes.", plans)}</div>`, "Run");
+    main.innerHTML = pageShell(`Channels and AI, <span class="r-under">against their limits.</span>`, "Every AI service's credit, quota and rate limit, checked every hour; volume per channel with a 30-day trend; WhatsApp senders against their tier; and the model route.",
+      `${limitsPanel(d.limits, d.limits_can)}<div class="mt">${chans}</div><div class="stack mt">${panel("WhatsApp senders", "Each live sender against its daily limit.", senders)}${panel("Model route", "The live cascade, in order.", ai)}${panel("Use of each plan", "Active people against what the plan includes.", plans)}</div>`, "Run");
+    bindLimits($(".lim", main), d.limits, d.limits_can);
+  }
+
+  // ===================================================================== AI services: credits and limits
+  // One row per service, account and measure, from the last hourly check (limits.py). The action
+  // beside each state is the provider's own billing or quota page; levels and "Check now" are here.
+  const LIM = { critical: ["alert", "Critical", "i-alert"], warning: ["watch", "Warning", "i-clock"], unknown: ["quiet", "Unknown", "i-lock"], ok: ["ok", "OK", "i-check"] };
+  const LIM_ORDER = { critical: 0, warning: 1, unknown: 2, ok: 3 };
+  const NUM2 = new Intl.NumberFormat("en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const isNum = (v) => v !== null && v !== undefined && v !== "";
+  const amount = (r, v) => (isNum(v) ? `${r.money ? NUM2.format(v) : num(Math.round(v))}${r.unit ? " " + esc(r.unit) : ""}` : "—");
+  const limStatus = (s) => { const x = LIM[s] || LIM.unknown; return status(x[0], x[1], x[2]); };
+  function limUsed(r) {
+    if (r.hidden_money) return `<small>Amounts: roles that see money</small>`;
+    if (isNum(r.used) && r.limit) {
+      const pct = Math.round(isNum(r.pct) ? r.pct : (r.used / r.limit) * 100);
+      return `${amount(r, r.used)}<small>of ${amount(r, r.limit)}${r.limit_is_budget ? " (budget)" : ""}</small>${meter(pct)}`;
+    }
+    return isNum(r.used) ? amount(r, r.used) : `<span class="dash">—</span>`;
+  }
+  function limLeft(r) {
+    if (r.hidden_money || !isNum(r.remaining)) return `<span class="dash">—</span>`;
+    const days = isNum(r.days_left) ? `<small>about ${num(r.days_left)} days at ${amount(r, r.burn_per_day)} a day</small>` : "";
+    const trend = r.money && (r.trend || []).length > 1 ? spark(r.trend, r.trend_at) : "";
+    return `${amount(r, r.remaining)}${days}${trend}`;
+  }
+  function limitsPanel(L, can_) {
+    const rows = (L && L.readings) || [];
+    const c = (L && L.counts) || {};
+    const dflt = (L && L.defaults) || {};
+    const providers = [...new Set(rows.map((r) => r.provider))].sort();
+    const m = L && L.last_mail;
+    const mail = !m ? "none sent yet" : m.sent ? `the last on ${dayTime(m.at)} to ${plural(m.sent, "person", "people")}` : `the last, on ${dayTime(m.at)}, was not sent (${esc(m.error || "unknown")})`;
+    const title = L && L.checked_at ? `Checked ${dayTime(L.checked_at)}, ${L.trigger === "person" ? "by hand" : "by the hourly check"}.` : "Not checked yet.";
+    const extra = `<div class="lim__acts">${can_.levels ? `<button class="link-btn" type="button" data-lim-defaults>Default levels</button>` : ""}${can_.check ? `<button class="r-btn r-btn--small" type="button" data-lim-check>${icon("i-pulse")}Check now</button>` : ""}</div>`;
+    const counts = `<div class="stats">${["critical", "warning", "unknown", "ok"].map((s) => stat(LIM[s][1], num(c[s] || 0), { critical: "act on these first", warning: "near a level", unknown: "could not be read", ok: "within their levels" }[s])).join("")}</div>`;
+    const toolbar = `<div class="toolbar mt">
+        <label class="tsearch"><span class="r-visually-hidden">Search the AI services</span>${icon("i-search")}<input class="r-input" type="search" data-q placeholder="Service, account, model or key name"></label>
+        <label><span class="r-visually-hidden">Status</span><select class="r-select" data-f="status"><option value="">Every status</option>${Object.keys(LIM).map((s) => `<option value="${s}">${LIM[s][1]} (${num(c[s] || 0)})</option>`).join("")}</select></label>
+        <label><span class="r-visually-hidden">Service</span><select class="r-select" data-f="provider"><option value="">Every service</option>${providers.map((p) => `<option>${esc(p)}</option>`).join("")}</select></label>
+      </div>`;
+    const table = rows.length ? `<div class="t-wrap"><table class="t"><thead><tr><th>Status</th><th>Service</th><th>What</th><th>Used</th><th class="num">Left</th><th>Resets</th><th>Read</th><th><span class="r-visually-hidden">Actions</span></th></tr></thead><tbody></tbody></table></div><div class="t-foot"></div>`
+      : empty(`No reading yet. The hourly check fills this${can_.check ? "; or press Check now" : ""}.`);
+    const note = `<p class="panel__note">Warning at ${num(dflt.warning_pct)}% of a limit used or under ${num(dflt.warning_days)} days of credit at the recent rate; critical at ${num(dflt.critical_pct)}% or under ${num(dflt.critical_days)} days. A Twilio balance is judged by what is left until 12 hours of history give a rate.
+      Mails go to ${plural((L && L.recipients) || 0, "active super-admin")}, each service and level at most once in 24 hours, and once more when it is back to normal: ${mail}.
+      On calls, ElevenLabs, Google voices and Deepgram run through Twilio and are paid from its balance. Groq has no billing API, and OVH none without its account keys (USER-TODO #10).</p>`;
+    return panel("AI services · credits and limits", title, `${counts}${toolbar}${table}${note}`, extra, "lim");
+  }
+  function bindLimits(root, L, can_) {
+    if (!root) return;
+    const rows = (L && L.readings) || [];
+    if (rows.length) listView(root, {
+      rows, cols: 8, size: 25, st: { status: "", provider: "" },
+      emptyText: "Nothing matches. Clear a filter, or search another name.",
+      match: (r, s) => (!s.status || r.status === s.status) && (!s.provider || r.provider === s.provider)
+        && (!s.q || hay(r.provider, r.account, r.label, r.model, r.credential, r.reason).includes(s.q)),
+      sort: (a, b) => LIM_ORDER[a.status] - LIM_ORDER[b.status] || a.provider.localeCompare(b.provider) || a.account.localeCompare(b.account) || a.label.localeCompare(b.label),
+      row: (r) => `<tr>
+        <td>${limStatus(r.status)}${r.since ? `<small>since ${dayTime(r.since)}</small>` : ""}</td>
+        <td><b>${esc(r.provider)}</b><small>${esc(r.account)}</small>${r.credential ? `<small class="mono">${esc(r.credential)}</small>` : ""}</td>
+        <td>${esc(r.label)}${r.reason ? `<small>${esc(r.reason)}</small>` : ""}${r.note ? `<small>${esc(r.note)}</small>` : ""}${r.notify === false ? `<small>Not mailed</small>` : ""}</td>
+        <td>${limUsed(r)}</td>
+        <td class="num">${limLeft(r)}</td>
+        <td>${r.resets_at ? dayTime(r.resets_at) : `<span class="dash">—</span>`}</td>
+        <td>${ago(r.read_at)}</td>
+        <td class="act">${r.action && r.action.url ? `<a class="r-link" href="${esc(r.action.url)}" target="_blank" rel="noopener noreferrer">${esc(r.action.label)} ↗</a>` : ""}${can_.levels ? `<button class="link-btn" type="button" data-lim-levels="${esc(r.id)}">Levels${r.override ? " (own)" : ""}</button>` : ""}</td>
+      </tr>`,
+    });
+    root.addEventListener("click", async (ev) => {
+      const chk = ev.target.closest("[data-lim-check]");
+      if (chk) {
+        chk.disabled = true;
+        toast("Asking every AI service… this takes a few seconds.");
+        try { await act("limits.check", {}); } catch (e) { toast(e.message, true); } finally { chk.disabled = false; }
+        return;
+      }
+      if (ev.target.closest("[data-lim-defaults]")) { levelsDialog("defaults", "Default levels for every AI service", L.defaults || {}); return; }
+      const b = ev.target.closest("[data-lim-levels]");
+      if (b) {
+        const r = rows.find((x) => x.id === b.dataset.limLevels);
+        if (r) levelsDialog(r.id, `${r.provider} · ${r.account} · ${r.label}`, r.levels || {}, r.override);
+      }
+    });
+  }
+  // Pre-filled with the levels in force. Only what you change is saved; an emptied field goes back
+  // to the default.
+  function levelsDialog(target, title, lv, own) {
+    const nums = [
+      ["warning_pct", "Warning at this % of the limit used"], ["critical_pct", "Critical at this % of the limit used"],
+      ["warning_days", "Warning under this many days of credit left"], ["critical_days", "Critical under this many days of credit left"],
+      ["warning_below", "Warning at or below this amount left", "In the reading's unit, e.g. USD for a Twilio balance."], ["critical_below", "Critical at or below this amount left"],
+      ["budget", "Budget for a figure without a limit", "E.g. OVH's spend this month; its % then counts against the budget."],
+    ];
+    const fields = [
+      ...nums.map(([name, label, help]) => ({ name, label, help, type: "number", value: isNum(lv[name]) ? lv[name] : "", min: 0, step: "any" })),
+      { name: "notify", label: "E-mail the super-admins at warning and critical", type: "check", value: lv.notify !== false },
+      ...(target !== "defaults" && own ? [{ name: "reset", label: "Use the defaults again for this reading", type: "check", value: false }] : []),
+      { name: "reason", label: "Reason", type: "textarea", help: "A few words. It goes into the audit trail." },
+    ];
+    formDialog({
+      eyebrow: "AI services · levels", title, ok: "Save levels",
+      lead: target === "defaults" ? "These apply to every reading without its own levels. The next hourly check, or Check now, uses them." : "Levels for this reading only. The next hourly check, or Check now, uses them.",
+      fields,
+      submit: (v) => {
+        const changed = {};
+        nums.forEach(([name]) => {
+          const before = isNum(lv[name]) ? String(lv[name]) : "";
+          if (v[name] !== before) changed[name] = v[name] === "" ? null : v[name];
+        });
+        if (v.notify !== (lv.notify !== false)) changed.notify = v.notify;
+        return act("limits.levels", { target, fields: changed, reset: !!v.reset, reason: v.reason });
+      },
+    });
   }
 
   // ===================================================================== money

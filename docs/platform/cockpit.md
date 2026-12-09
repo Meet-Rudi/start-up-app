@@ -200,6 +200,37 @@ hundreds of tenants from day one, even while there are four.
 | H5 | Alerts at thresholds: a sender above 75% of its limit or dropping in quality, an endpoint above 80% of its rate limit | v1 |
 | H6 | Forecast of when a limit is reached | Later |
 
+#### AI services: credits and limits (built 2026-12-09)
+
+The panel at the top of Channels and AI shows one row per provider and metric: status, used of
+limit, what is left (and days left at the recent rate), the reset, when it was read and the
+provider's billing page as the action. Code: [limits.py](../../services/cockpit/src/limits.py).
+
+- **Read hourly** by the cockpit Lambda (EventBridge rule `meetrudi-internal-prod-cockpit-limits`,
+  no IAM in the template) and by "Check now" (`ops.manage`, at most once a minute). Keys are read
+  by name from Secrets Manager inside the Lambda; logs hold source ids, hosts and HTTP statuses,
+  never a key or a response body.
+- **Sources** (from `config/ai_endpoints.json` plus the arena's keys):
+
+  | Provider | What its API gives |
+  |---|---|
+  | Twilio (WhatsApp, calls) | Balance and currency; the burn rate and days left come from our 7-day hourly history. Pays ElevenLabs, Google and Deepgram on calls. |
+  | Groq (live, arena) | No billing API. The `x-ratelimit-*` headers of a one-token call per model: requests a day and tokens a minute. |
+  | OVH AI Endpoints | No live count; the probe proves the key. Spend this month and credit need the OVH account API keys (USER-TODO #10). |
+  | Mistral | Rate-limit headers, only while it is on in the route. |
+  | AWS | Lambda concurrency limit and 24-hour peak (USER-TODO #7); SES quota (USER-TODO #11). |
+
+- **Levels**: warning at 80% used or under 7 days of credit, critical at 95% or under 2 days. A
+  Twilio balance is judged by what is left (warning under 20, critical under 5) until 12 hours of
+  history give a rate; Groq's tokens a minute is shown but never mailed. A super-admin changes
+  them (`limits.manage`) for all, per kind of metric or per row.
+- **Notices**: a new warning or critical level raises a platform alert (Operations, 30 days) and is
+  mailed through SES to the active super-admins, each level at most once in 24 hours, then once
+  more when it is back to normal. A failed read is "unknown" and changes nothing.
+- **Stored** under `platform/cockpit/limits/`: `latest.json`, `history.json` (7 days),
+  `levels.json`, `notices.json`.
+- Roles without `money.read` see each row's status but no amounts.
+
 ### I. Revenue and billing
 
 | # | Feature | Priority |

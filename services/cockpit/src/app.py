@@ -19,6 +19,7 @@ from audit import Audit
 from auth import PERMISSIONS, ROLES, Accounts, AuthError
 from awsreads import AwsReads
 from catalogue import CATEGORIES, clone_usage, cm_clone, data_file, manifests
+from limits import COOLDOWN_SECONDS, Limits, LimitsError
 from live import LIVE_SERVICES, LiveError, LiveService
 from money import (
     COST_CATEGORIES,
@@ -151,6 +152,9 @@ class Cockpit:
         client_factory: Any,
         clock: Any = _now,
         release: str = "",
+        limits_http: Any = None,
+        limits_secrets: Any = None,
+        link: str = "",
     ) -> None:
         self.docs = docs
         self.accounts = accounts
@@ -161,6 +165,19 @@ class Cockpit:
         self.money = Money(docs, clock)
         self.prospects = Prospects(docs, clock)
         self.aws = AwsReads(client_factory, docs, clock)
+        # AI services' credits and limits (limits.py): read by the hourly check and "Check now",
+        # shown on Channels and AI, mailed to the super-admins near their levels.
+        self.limits = Limits(
+            docs,
+            accounts=accounts,
+            aws=self.aws,
+            client_factory=client_factory,
+            clock=clock,
+            http=limits_http,
+            secrets=limits_secrets,
+            mailer=getattr(accounts, "mailer", None),
+            link=link,
+        )
 
     # ================================================================== helpers
     def _names(self) -> dict[str, str]:
@@ -437,6 +454,11 @@ class Cockpit:
         no_contract = [r for r in rows if r["stage"] in (4, 5, 6) and not r["contract"]]
         over_budget = [r for r in rows if (r["budget_pct"] or 0) >= 80]
         open_alerts = [a for a in alerts if not a["ack"]]
+        try:
+            near_limit = self.limits.attention()
+        except Exception as e:  # noqa: BLE001 - the overview renders without it
+            print(f"app.limits failed error={type(e).__name__}")
+            near_limit = 0
         queue = [
             (
                 "req_new",
@@ -494,6 +516,16 @@ class Cockpit:
                 "Raised in the last 30 days",
                 len(open_alerts),
                 "#operations",
+                "Open",
+                "ops.read",
+                "",
+            ),
+            (
+                "limits",
+                "AI services near a limit",
+                "Warning or critical at the last hourly check of credits and limits",
+                near_limit,
+                "#channels",
                 "Open",
                 "ops.read",
                 "",
@@ -905,7 +937,7 @@ class Cockpit:
             "controls": live.controls(),
             "route": live.route(),
             "events": events[:60],
-            "alerts": [a for a in self._alerts([t]) if not a["ack"]],
+            "alerts": [a for a in self._alerts([t], platform=False) if not a["ack"]],
             "can": {
                 "intervene": self._can(me, "conversation.intervene"),
                 "controls": self._can(me, "tenant.controls"),
@@ -936,9 +968,28 @@ class Cockpit:
     def _alerts_state(self) -> dict[str, Any]:
         return self.docs.read(ALERTS_STATE_KEY, {"state": {}}).get("state", {})
 
-    def _alerts(self, tenants: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    def _alerts(
+        self, tenants: list[dict[str, Any]], platform: bool = True
+    ) -> list[dict[str, Any]]:
+        """The live services' alerts and, with `platform`, the AI services' limit alerts."""
         state = self._alerts_state()
         out = []
+        if platform:
+            try:
+                for a in self.limits.alerts():
+                    s = state.get(a["key"], {})
+                    out.append(
+                        {
+                            **a,
+                            "tenant_name": "Platform",
+                            "ack": bool(s.get("ack")),
+                            "ack_by": s.get("by", ""),
+                            "assigned_to": s.get("assigned_to", ""),
+                            "note": s.get("note", ""),
+                        }
+                    )
+            except Exception as e:  # noqa: BLE001
+                print(f"app.alerts failed scope=limits error={type(e).__name__}")
         for t in tenants:
             live = self._live(t.get("live_service") or "")
             if not live:
@@ -1047,6 +1098,11 @@ class Cockpit:
             "senders": senders,
             "route": route,
             "lambda": self.aws.lambda_figures(24),
+            "limits": self.limits.view(money=self._can(me, "money.read")),
+            "limits_can": {
+                "check": self._can(me, "ops.manage"),
+                "levels": self._can(me, "limits.manage"),
+            },
             "plan_use": plan_use,
             "channels_in_use": sorted(
                 {c for t in tenants if t["stage"] == 5 for c in t.get("channels", [])}
@@ -1271,7 +1327,7 @@ class Cockpit:
             raise BadRequest("Unknown action.")
         try:
             return handler(me, body)
-        except (RegistryError, MoneyError, LiveError, AuthError) as e:
+        except (RegistryError, MoneyError, LiveError, AuthError, LimitsError) as e:
             raise BadRequest(e.message, e.status) from e
         except Conflict as e:
             raise BadRequest(
@@ -1656,10 +1712,21 @@ class Cockpit:
         }
 
     # ---- operations
+    @staticmethod
+    def _alert_key(key: str) -> bool:
+        """A live service's alert (its S3 key) or an AI-service limit alert (its alr_ id)."""
+        return key.startswith("operator-alerts/") or bool(
+            re.fullmatch(r"alr_[0-9a-z]{32}", key)
+        )
+
+    @staticmethod
+    def _alert_target(key: str) -> str:
+        return key if key.startswith("alr_") else key.rsplit("/", 1)[-1][:-5]
+
     def a_alert_ack(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         self._need(me, "ops.manage")
         key = str(b.get("key", ""))
-        if not key.startswith("operator-alerts/"):
+        if not self._alert_key(key):
             raise BadRequest("No such alert.", 404)
         note = str(b.get("note") or "")[:300]
 
@@ -1675,16 +1742,14 @@ class Cockpit:
             )
 
         self.docs.update(ALERTS_STATE_KEY, change, lambda: {"state": {}})
-        self.audit.add(me, "alert.ack", target=key.rsplit("/", 1)[-1][:-5], reason=note)
+        self.audit.add(me, "alert.ack", target=self._alert_target(key), reason=note)
         return {"ok": True, "toast": "Alert acknowledged"}
 
     def a_alert_assign(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         self._need(me, "ops.manage")
         key = str(b.get("key", ""))
         who = str(b.get("account_id", ""))
-        if not key.startswith("operator-alerts/") or (
-            who and not self.accounts.by_id(who)
-        ):
+        if not self._alert_key(key) or (who and not self.accounts.by_id(who)):
             raise BadRequest("No such alert or account.", 404)
 
         def change(doc: dict[str, Any]) -> None:
@@ -1694,10 +1759,51 @@ class Cockpit:
         self.audit.add(
             me,
             "alert.assign",
-            target=key.rsplit("/", 1)[-1][:-5],
+            target=self._alert_target(key),
             decision={"assigned_to": who},
         )
         return {"ok": True, "toast": "Assigned"}
+
+    # ---- AI services: credits and limits
+    def a_limits_check(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        """Check now: the hourly check, at once. Each check spends one request per Groq model,
+        so a check within a minute of the last one shows that one instead."""
+        self._need(me, "ops.manage")
+        last = self.limits.last_checked()
+        if last and (self.clock() - last).total_seconds() < COOLDOWN_SECONDS:
+            return {
+                "ok": True,
+                "toast": "Checked less than a minute ago: showing that check",
+            }
+        out = self.limits.check("person")
+        self.audit.add(
+            me,
+            "limits.check",
+            target="ai-services",
+            decision={"counts": out["counts"]},
+        )
+        c = out["counts"]
+        return {
+            "ok": True,
+            "toast": f"Checked: {c['critical']} critical, {c['warning']} warning, "
+            f"{c['unknown']} unknown",
+        }
+
+    def a_limits_levels(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "limits.manage")
+        target = str(b.get("target", ""))
+        fields = dict(b.get("fields") or {})
+        if b.get("reset"):
+            fields["reset"] = True
+        change = self.limits.set_levels(me["id"], target, fields)
+        self.audit.add(
+            me,
+            "limits.levels",
+            target=target[:120],
+            reason=_reason(b, False),
+            decision=change,
+        )
+        return {"ok": True, "toast": "Levels saved: the next check uses them"}
 
     # ---- money
     def a_contract_save(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:

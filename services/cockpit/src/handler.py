@@ -16,8 +16,11 @@ One Lambda in eu-central-1 serves the cockpit's page, its files and its API from
 
 A direct invoke with {"selfcheck": true} (aws lambda invoke, which needs IAM; the Function URL
 always sends an HTTP event, so the page and the public cannot reach it) answers which AWS reads
-the function's role allows, without any of the data: the check for USER-TODO #7 and for the role
-that will replace meetrudi-lambda-runner.
+the function's role allows, without any of the data: the check for USER-TODO #7 and #10 and for
+the role that will replace meetrudi-lambda-runner.
+
+{"limits_check": true}, sent every hour by the stack's EventBridge rule (never by the web, for
+the same reason), checks the AI services' credits and limits (limits.py).
 
 On its own origin the session token travels only in a `__Host-` cookie (HttpOnly, Secure,
 SameSite=Strict). Every POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is
@@ -65,6 +68,9 @@ def _origin_of(url: str) -> str:
 # The GitHub Pages copy of the page, e.g. https://meet-rudi.github.io/start-up-app/cockpit/.
 PAGES_URL = os.environ.get("COCKPIT_PAGES_URL", "")
 PAGES_ORIGIN = _origin_of(PAGES_URL)
+# Where a mail sent without a request (the hourly check) sends people: admin.meetrudi.eu once
+# it exists, else the Pages copy.
+LINK = os.environ.get("COCKPIT_LINK", "") or PAGES_URL
 
 CSP = (
     "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -219,14 +225,32 @@ def _from_page(event: dict[str, Any]) -> bool:
 def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
     docs = Docs(client("s3"), DATA_BUCKET)
     host = _headers(event).get("host", "")
+    if _pages(event):
+        base = PAGES_URL
+    elif host:
+        base = f"https://{host}/"
+    else:  # the hourly check: no request, so the address the stack names
+        base = LINK
     mailer = SesMailer(
         client("ses"),
         os.environ.get("MAIL_FROM", ""),
         os.environ.get("MAIL_FROM_NAME", ""),
-        base_url=PAGES_URL if _pages(event) else (f"https://{host}/" if host else ""),
+        base_url=base,
     )
     accounts = Accounts(docs, mailer, admins_from_env())
-    return accounts, Cockpit(docs, accounts, client, release=RELEASE)
+    return accounts, Cockpit(docs, accounts, client, release=RELEASE, link=base)
+
+
+def limits_check() -> dict[str, Any]:
+    """The hourly check of the AI services' credits and limits (an EventBridge schedule sends
+    {"limits_check": true}; nothing from the web can). Answers counts only."""
+    try:
+        _accounts, cockpit = build({})
+        out = cockpit.limits.check("schedule")
+    except Exception as e:  # noqa: BLE001 - no retry storm: the next hour checks again
+        print(f"limits.check failed error={type(e).__name__}")
+        return {"release": RELEASE, "ok": False, "error": type(e).__name__}
+    return {"release": RELEASE, "ok": True, **out}
 
 
 class _Recorded:
@@ -267,6 +291,7 @@ def selfcheck() -> dict[str, Any]:
         ("stacks", reads.stacks),
         ("aws_costs", reads.aws_costs),
         ("arena", reads.arena),
+        ("ses_quota", reads.send_quota),
     ):
         got = run()
         out[label] = (
@@ -278,6 +303,8 @@ def selfcheck() -> dict[str, Any]:
 def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if "requestContext" not in event and event.get("selfcheck") is True:
         return selfcheck()
+    if "requestContext" not in event and event.get("limits_check") is True:
+        return limits_check()
     out = _route(event)
     origin = _pages(event)
     if origin and (event.get("rawPath") or "").startswith("/api/"):

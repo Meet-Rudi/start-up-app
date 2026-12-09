@@ -37,20 +37,6 @@
      and attach it to the user `rudi-deployer`.
 - Tell Claude when done; CLAUDE.md §7 then allows template-made platform roles.
 
-### 3. Let the deployer create tenant keys and salts (blocks Healthiest)
-
-- **Blocks:** Healthiest on WhatsApp. Its key and pseudonym salt
-  (`python deploy.py tenant-keys-healthiest`) failed on 2026-12-09 because `rudi-deployer` may
-  not create KMS keys or secrets. Without the salt the edge cannot derive anyone's pseudonym,
-  so it serves nobody.
-- **How:** Console → IAM → Policies → **Create policy** → JSON → paste
-  [`infra/iam/rudi-deployer.tenant-keys-add.json`](infra/iam/rudi-deployer.tenant-keys-add.json)
-  → name `meetrudi-deployer-tenant-keys` → **Create**. Then IAM → Users → `rudi-deployer` →
-  **Add permissions** → Attach policies directly → `meetrudi-deployer-tenant-keys` → **Add**.
-- None of it lets the deployer read a salt (`GetSecretValue`) or use a key (`Decrypt`); the key
-  policy gives use of the key to `meetrudi-lambda-runner` only.
-- Tell Claude when done; Claude then deploys the key stack and finishes the set-up.
-
 ### 4. Groq: move off the free tier
 
 - **Blocks:** call turns staying fast. The free tier gives 8,000 tokens a minute per model; a call
@@ -119,6 +105,51 @@
      GoDaddy add a second **CNAME**: Name `admin`, Value that target, TTL 1 hour.
 - Tell Claude when done: Claude opens `https://admin.meetrudi.eu/` and checks sign-in there.
 
+### 9. Let the tenant edge delete a person's conversation from S3 (right to erasure)
+
+- **Blocks:** erasure on the tenant edge (CLAUDE.md §5) and, today, the admin function's
+  `forget` of synthetic test conversations. On 2026-12-09 `forget` deleted the PlanetScale rows
+  but none of the S3 objects: `meetrudi-lambda-runner` has no `s3:DeleteObject` under
+  `tenants/`, and S3 answers such a delete with HTTP 200 and an AccessDenied per key. `forget`
+  now says so (`ok: false`, `s3_delete_failed`, the count per error code).
+- **How:** Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy → Edit → JSON →
+  paste the one statement in
+  [`infra/iam/meetrudi-lambda-runner.edge-erasure-add.json`](infra/iam/meetrudi-lambda-runner.edge-erasure-add.json)
+  into the existing `Statement` array → Save. It allows deletes only under
+  `tenants/*/conversations/`, `tenants/*/mirror/` and `tenants/*/unadmitted/` of the data bucket.
+- Tell Claude when done: Claude runs `forget` on a synthetic conversation and checks that the
+  objects are gone.
+
+### 10. Give the cockpit read-only OVH account keys (optional)
+
+- **Blocks:** only OVH's spend this month and its credit in the cockpit's "AI services: credits
+  and limits" panel (Channels and AI). The AI Endpoints key cannot see either. Until then that row
+  is "unknown" and says "USER-TODO #10"; the key check of every OVH endpoint works without it.
+- **How:**
+  1. Signed in to the OVH account that owns the AI Endpoints project, open
+     `https://eu.api.ovh.com/createToken/?GET=/cloud/project/*/usage/current&GET=/cloud/project/*/credit&GET=/cloud/project/*/credit/*`
+     → a name such as `meetrudi-cockpit`, validity *Unlimited* → Create. It gives an
+     application key, an application secret and a consumer key, all read-only (GET only).
+  2. The project id is the Public Cloud project's id (OVH console → Public Cloud → the project
+     → the id under its name).
+  3. AWS console, region eu-central-1 → Secrets Manager → Store a new secret → *Other type of
+     secret* → Plaintext →
+     `{"application_key": "…", "application_secret": "…", "consumer_key": "…", "project_id": "…"}`
+     → name **`meetrudi/internal/prod/ovh-account`** → Store. The cockpit's role can already
+     read it (`meetrudi*`).
+- Tell Claude when done: Claude reads the cockpit's next hourly check and reports the OVH rows.
+
+### 11. Let the cockpit read SES's sending quota (optional)
+
+- **Blocks:** only the "E-mails in 24 hours (SES)" row of the cockpit's AI services panel and
+  the `ses_quota` line of its self-check, which say "USER-TODO #11". Sending works without it.
+- **How:** Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy → Edit → JSON →
+  paste the one statement in
+  [`infra/iam/meetrudi-lambda-runner.cockpit-limits-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-limits-add.json)
+  (`ses:GetSendQuota`, read-only) into the existing `Statement` array → Save.
+- Tell Claude when done: Claude runs the cockpit's self-check (infra/iam/README.md §10) and
+  reports the SES read.
+
 ## Later (not needed before Phase 2)
 
 - **Meta Tech Provider enrolment** (via Twilio's ISV programme) — blocks onboarding a tenant's
@@ -138,6 +169,12 @@
 
 ## Done
 
+- **Deployer may create tenant keys and salts (was #3), 2026-12-09.** The user created and
+  attached `meetrudi-deployer-tenant-keys`
+  ([`infra/iam/rudi-deployer.tenant-keys-add.json`](infra/iam/rudi-deployer.tenant-keys-add.json));
+  `python deploy.py tenant-keys-healthiest` then made Healthiest's KMS key and pseudonym salt.
+  The number 3 stays free so that the cockpit's references to #7, #10 and #11 keep pointing
+  at the right items.
 - **PlanetScale prerequisites, DPA included (was #3), 2026-12-09.** The user confirmed that every
   PlanetScale prerequisite is met, so the edge mirrors tenant data into `meet-rudi-backbone`
   (decision #51).

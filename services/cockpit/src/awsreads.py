@@ -1,6 +1,6 @@
 """
-MEET_RUDI platform cockpit — read-only views of AWS: Lambda metrics, quotas, stacks, AWS spend and
-the Training Arena's state (cockpit.md E4, F1, H3, J2, L2, L3).
+MEET_RUDI platform cockpit — read-only views of AWS: Lambda metrics, quotas, stacks, AWS spend,
+SES's sending quota and the Training Arena's state (cockpit.md E4, F1, H3, J2, L2, L3).
 
 The cockpit runs as the console-made legacy role meetrudi-lambda-runner, which may read and write
 the data bucket and send mail, but cannot yet read CloudWatch, Cost Explorer, CloudFormation,
@@ -22,6 +22,7 @@ from typing import Any
 from rudi_platform.naming import platform_s3_key
 
 NEEDS = "USER-TODO #7: read-only permissions for the cockpit"
+SES_NEEDS = "USER-TODO #11: the cockpit may not read SES's sending quota"
 WATCHED = [
     ("meetrudi-wa-processor", "WhatsApp replies"),
     ("meetrudi-wa-reengage", "Proactive messages"),
@@ -167,6 +168,50 @@ class AwsReads:
             "available": True,
             "lambda_concurrency": limits.get("ConcurrentExecutions"),
             "lambda_unreserved": limits.get("UnreservedConcurrentExecutions"),
+        }
+
+    def concurrency_peak(self, hours: int = 24) -> dict[str, Any]:
+        """The account's most Lambda runs at once over `hours` (AWS/Lambda ConcurrentExecutions,
+        account-wide, the 5-minute maxima's maximum)."""
+        end = self.clock()
+        try:
+            resp = self.client("cloudwatch").get_metric_data(
+                MetricDataQueries=[
+                    {
+                        "Id": "peak",
+                        "ReturnData": True,
+                        "MetricStat": {
+                            "Metric": {
+                                "Namespace": "AWS/Lambda",
+                                "MetricName": "ConcurrentExecutions",
+                            },
+                            "Period": 300,
+                            "Stat": "Maximum",
+                        },
+                    }
+                ],
+                StartTime=end - datetime.timedelta(hours=hours),
+                EndTime=end,
+            )
+        except Exception as e:  # noqa: BLE001
+            return _unavailable(e)
+        values = (resp.get("MetricDataResults") or [{}])[0].get("Values") or [0]
+        return {"available": True, "hours": hours, "peak": int(max(values))}
+
+    def send_quota(self) -> dict[str, Any]:
+        """SES in eu-central-1: e-mails allowed and sent in the last 24 hours, and per second."""
+        try:
+            q = self.client("ses").get_send_quota()
+        except Exception as e:  # noqa: BLE001
+            out = _unavailable(e)
+            if out.get("needs"):
+                out["needs"] = SES_NEEDS
+            return out
+        return {
+            "available": True,
+            "max_24h": q.get("Max24HourSend"),
+            "sent": q.get("SentLast24Hours"),
+            "max_rate": q.get("MaxSendRate"),
         }
 
     def stacks(self) -> dict[str, Any]:

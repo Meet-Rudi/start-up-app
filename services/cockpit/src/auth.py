@@ -60,7 +60,8 @@ PERMISSIONS: dict[str, str] = {
     "skills.propose": "Propose a catalogue entry or an improvement",
     "skills.approve": "Approve a proposed catalogue entry",
     "ops.read": "See operations, channels and AI",
-    "ops.manage": "Acknowledge and assign alerts",
+    "ops.manage": "Acknowledge and assign alerts; check the AI services now",
+    "limits.manage": "Change the warning and critical levels of the AI services",
     "money.read": "See revenue, contracts, costs and margin",
     "money.manage": "Change prices, contracts, costs and budgets",
     "compliance.read": "See contracts' DPA state and sub-processors",
@@ -536,7 +537,8 @@ class Accounts:
 
 
 class SesMailer:
-    """The cockpit's two mails, through SES in eu-central-1, from the consoles' sender."""
+    """The cockpit's mails (codes, invitations, AI-service notices), through SES in
+    eu-central-1, from the consoles' sender."""
 
     def __init__(
         self, ses: Any, sender: str, sender_name: str, base_url: str = ""
@@ -569,6 +571,10 @@ class SesMailer:
             "someone typed your address. Nothing happens without the code; tell the platform "
             "team if it repeats.\n",
         )
+
+    def notice(self, to: str, subject: str, body: str) -> None:
+        """A platform notice to a super-admin (limits.py: AI services near their limits)."""
+        self._send(to, subject, body)
 
     def invitation(self, to: str) -> None:
         where = self.base_url or "the Rudi platform cockpit"

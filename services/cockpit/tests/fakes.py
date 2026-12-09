@@ -102,16 +102,42 @@ class FakeS3:
         return json.loads(self.objects[bucket][key])
 
 
+class FakeSES:
+    """The SES client as SesMailer uses it: keeps each mail, or fails when told to."""
+
+    def __init__(self, fail_for: str = "") -> None:
+        self.sent: list[dict[str, Any]] = []
+        self.fail_for = fail_for
+
+    def send_email(self, Source: str, Destination: dict, Message: dict) -> dict:
+        to = Destination["ToAddresses"][0]
+        if self.fail_for and to == self.fail_for:
+            raise ClientError("MessageRejected")
+        self.sent.append(
+            {
+                "from": Source,
+                "to": to,
+                "subject": Message["Subject"]["Data"],
+                "body": Message["Body"]["Text"]["Data"],
+            }
+        )
+        return {"MessageId": f"m{len(self.sent)}"}
+
+
 class FakeMailer:
     def __init__(self) -> None:
         self.codes: list[tuple[str, str, str]] = []
         self.invites: list[str] = []
+        self.notices: list[tuple[str, str, str]] = []
 
     def code(self, to: str, code: str, purpose: str) -> None:
         self.codes.append((to, code, purpose))
 
     def invitation(self, to: str) -> None:
         self.invites.append(to)
+
+    def notice(self, to: str, subject: str, body: str) -> None:
+        self.notices.append((to, subject, body))
 
     def last_code(self) -> str:
         return self.codes[-1][1]
