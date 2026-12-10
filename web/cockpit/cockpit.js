@@ -662,6 +662,7 @@
       `<a class="r-btn r-btn--small" href="#tenants">${icon("i-search")}Find a tenant</a>`);
   }
   const QICON = { req_new: "i-inbox", approvals: "i-users", mine: "i-clock", frozen: "i-snow", handed: "i-hand", alerts: "i-bell", limits: "i-gauge", stuck: "i-clock", dpa: "i-shield", contract: "i-file", budget: "i-scale", renewals: "i-calendar", proposals: "i-flask", todos: "i-server" };
+  QICON.escalations = "i-alert";
   function controlsLine(c) {
     const on = ["replies", "proactive", "calls"].filter((w) => c && c[`${w}_paused`]);
     if (!on.length) return `<p class="panel__note">${icon("i-check")} Replies, proactive messages and calls are running.</p>`;
@@ -678,6 +679,7 @@
       "control.pause": "paused a tenant control", "control.resume": "resumed a tenant control",
       "route.enable": "switched a model on", "route.disable": "switched a model off", "route.up": "moved a model up", "route.down": "moved a model down",
       "alert.ack": "acknowledged an alert", "alert.assign": "assigned an alert",
+      "escalation.acknowledge": "acknowledged an escalation", "escalation.close": "closed an escalation", "escalation.reopen": "reopened an escalation",
       "limits.check": "checked the AI services' credits and limits", "limits.levels": "changed the levels of an AI service",
       "contract.save": "saved a contract", "plan.version": "added a price version", "cost.add": "added a cost line", "cost.void": "removed a cost line",
       "catalogue.propose": "proposed a catalogue entry", "catalogue.approve": "approved a catalogue entry", "catalogue.reject": "rejected a catalogue entry",
@@ -692,6 +694,7 @@
     ["all", "All tenants"], ["followed", "Followed by me"], ["approval", "Waiting for a second person"],
     ["stuck", "Stuck in stage"], ["live", "Live"], ["nodpa", "Training or later without a DPA"],
     ["budget", "Budget above 80%"], ["nocontract", "Staging or live without a contract"],
+    ["escalations", "Escalations nobody acknowledged"],
   ];
   function pTenants(main, d, q) {
     const st = { view: q.view || "all", stage: q.stage || "", health: q.health || "", owner: q.owner || "", country: q.country || "", sort: q.sort || "stage", q: (q.q || "").toLowerCase() };
@@ -739,6 +742,7 @@
         if (v === "nodpa" && !([3, 4, 5].includes(t.stage) && t.dpa !== "signed")) return false;
         if (v === "budget" && !((t.budget_pct || 0) >= 80)) return false;
         if (v === "nocontract" && !([4, 5, 6].includes(t.stage) && !t.contract)) return false;
+        if (v === "escalations" && !(t.escalations && t.escalations.open > 0)) return false;
         return !s.q || hay(t.name, t.slug, t.id, t.kind).includes(s.q);
       },
       sort: (a, b, s) => s.sort === "name" ? a.name.localeCompare(b.name)
@@ -752,7 +756,7 @@
         <td>${esc(t.owner_name) || '<span class="dash">—</span>'}</td>
         <td>${esc(t.plan || (t.proposed_plan ? t.proposed_plan + " (proposed)" : "")) || '<span class="dash">—</span>'}</td>
         <td class="num">${t.people === null || t.people === undefined ? (t.expected_people ? `<small>${num(t.expected_people)} expected</small>` : '<span class="dash">—</span>') : num(t.people)}</td>
-        <td>${health(t.health)}</td>
+        <td>${health(t.health)}${escBadge(t)}</td>
         <td class="next">${t.waiting_move ? `<b>Waiting: ${esc(t.waiting_move.to_label)}</b><small>asked by ${esc(t.waiting_move.by_name || "someone")}</small>` : esc(t.next_step) || '<span class="dash">—</span>'}</td>
         <td class="act">${t.waiting_move && can("stage.approve") && !t.waiting_move.mine ? `<button class="r-btn r-btn--small" type="button" data-act="decide" data-id="${esc(t.id)}">Decide</button>`
           : can("stage.move") ? `<button class="link-btn" type="button" data-act="move" data-id="${esc(t.id)}">Move stage</button>` : ""}
@@ -838,17 +842,21 @@
     const tablist = [["overview", "Overview"], ["clone", "Clone"]];
     if (live) tablist.push(["use", "Utilisation"]);
     if (d.money) tablist.push(["billing", "Billing"]);
+    if (d.escalations) tablist.push(["escalations", "Escalations", d.escalations.unavailable ? null : d.escalations.open + d.escalations.acknowledged]);
     tablist.push(["history", "Moves and audit", d.moves.length]);
+    const escT = { slug: t.slug, name: t.display_name };
     let body = "";
     if (tab === "overview") body = tenantOverview(d);
     else if (tab === "clone") body = tenantClone(d);
     else if (tab === "use") body = tenantUse(d);
     else if (tab === "billing") body = tenantBilling(d);
+    else if (tab === "escalations" && d.escalations) body = escSection(d.escalations, escT, q, true);
     else body = tenantHistory(d);
     main.innerHTML = `<section class="page"><nav class="crumbs" aria-label="Breadcrumbs"><a href="#tenants">Tenants</a><span aria-hidden="true">/</span><span>${esc(t.display_name)}</span></nav>
       <div class="page__head"><div><p class="r-eyebrow r-eyebrow--dot">${esc(t.kind || "Tenant")}</p><h1 class="page__title">${esc(t.display_name)}</h1>${facts}</div><div class="page__actions">${actions}</div></div>
       ${waiting}${tabs("tenant", tablist, tab)}${body}</section>`;
     const root = $(".page", main);
+    if (tab === "escalations" && d.escalations) bindEsc($("#esc", root), d.escalations, escT, q);
     root.addEventListener("click", (ev) => {
       const tb = ev.target.closest("[data-tab]");
       if (tb) { tabTo(tb.dataset.tab); return; }
@@ -997,6 +1005,106 @@
         { name: "notes", label: "Notes", type: "textarea", value: c ? c.notes : "" },
       ],
       submit: (v) => act("contract.save", { tenant_id: d.tenant.id, fields: { ...v, id: c ? c.id : "" } }) });
+  }
+
+  // ===================================================================== escalations
+  // What a tenant's Rudi asked its team for (cockpit.md "Escalations"): ids, kinds and times,
+  // never what was written. Every one not closed is listed, with search and filters; the
+  // history ("Every escalation") pages on the server.
+  const ESC_KIND = { safety: ["alert", "Safety", "i-alert"], "asks-for-person": ["act", "Asks for a person", "i-hand"], "medical-question": ["watch", "Medical question", "i-shield"], unhappy: ["watch", "Unhappy", "i-msg"] };
+  const ESC_STATE = { open: ["act", "Open", "i-alert"], acknowledged: ["watch", "Acknowledged", "i-check"], closed: ["quiet", "Closed", "i-check"] };
+  const ESC_BY = { lexicon: "Word list", model: "AI model", operator: "The team" };
+  const ESC_CHANNEL = { whatsapp: ["WhatsApp", "i-msg"], voice: ["Call", "i-phone"] };
+  const ESC_MOVE = {
+    acknowledged: ["Acknowledge this escalation?", "Acknowledge", "The team has seen it and someone is on it. It stays on the list until it is closed.", false],
+    closed: ["Close this escalation?", "Close", "Done: the person has been helped, or nothing more is needed. It leaves the list; Every escalation keeps it, and it can be reopened.", true],
+    open: ["Reopen this escalation?", "Reopen", "It comes back on the list as open, waiting for the team.", true],
+  };
+  const escKindLabel = (k) => (ESC_KIND[k] || [])[1] || k;
+  const escKind = (k) => { const x = ESC_KIND[k] || ["quiet", k, "i-alert"]; return status(x[0], x[1], x[2]); };
+  const escState = (s) => { const x = ESC_STATE[s] || ["quiet", s, ""]; return status(x[0], x[1], x[2]); };
+  const shortId = (id) => `<span class="mono" title="${esc(id)}">${esc(String(id || "").slice(0, 12))}…</span>`;
+  // In the tenants list, beside the health: what waits, linked to the tenant's list.
+  function escBadge(t) {
+    const e = t.escalations;
+    if (!e || !(e.open || e.acknowledged)) return "";
+    const text = e.open ? plural(e.open, "open escalation") : plural(e.acknowledged, "acknowledged escalation");
+    return `<small><a class="r-link" href="#tenant?slug=${esc(t.slug)}&tab=escalations">${esc(text)}</a></small>`;
+  }
+  function escRow(x, canSet) {
+    const by = x.status === "acknowledged" ? [x.acknowledged_by, x.acknowledged_at] : x.status === "closed" ? [x.closed_by, x.closed_at] : null;
+    const ch = ESC_CHANNEL[x.channel] || [x.channel || "Unknown", "i-msg"];
+    const btn = (to, label, main_) => `<button class="${main_ ? "r-btn r-btn--small" : "link-btn"}" type="button" data-esc-to="${to}" data-id="${esc(x.id)}">${label}</button>`;
+    const acts = !canSet ? `<span class="r-small r-muted">View only</span>`
+      : x.status === "open" ? `${btn("acknowledged", "Acknowledge", true)} ${btn("closed", "Close", false)}`
+        : x.status === "acknowledged" ? btn("closed", "Close", true) : btn("open", "Reopen", false);
+    return `<tr><td>${dayTime(x.created_at)}<small>${ago(x.created_at)}</small></td>
+      <td>${escKind(x.kind)}</td>
+      <td>${chip(ch[0], ch[1])}${x.synthetic ? ` ${chip("Test", "i-flask")}` : ""}</td>
+      <td>${esc(ESC_BY[x.detected_by] || x.detected_by)}</td>
+      <td>${escState(x.status)}${by ? `<small>by ${esc(accountName(by[0]) || "someone")}, ${ago(by[1])}</small>` : ""}</td>
+      <td>${shortId(x.id)}<small>person ${shortId(x.user_id)}</small></td>
+      <td class="act">${acts}</td></tr>`;
+  }
+  function escSection(e, t, q, withHistory) {
+    if (e.unavailable) return `<div id="esc">${notice("This tenant's escalations are not readable right now. Reload in a moment.", "", "i-alert")}</div>`;
+    const hist = withHistory && q.esc_view === "all" ? e.history : null;
+    const views = [["", "Not closed", e.active.length], ["all", "Every escalation", hist ? hist.total : null]];
+    const extra = withHistory ? `<div class="seg" role="group" aria-label="Which escalations">${views.map(([v, l, n]) => `<button type="button" data-esc-view="${v}" aria-pressed="${(hist ? "all" : "") === v}">${l}${n !== null ? `<span class="count count--quiet">${num(n)}</span>` : ""}</button>`).join("")}</div>`
+      : `<a class="r-link" href="#tenant?slug=${esc(t.slug)}&tab=escalations&esc_view=all">Every escalation</a>`;
+    const stats = `<div class="stats">${stat("Open", num(e.open), e.oldest_open ? `oldest ${ago(e.oldest_open)}` : "nobody waits")}${stat("Acknowledged", num(e.acknowledged), "someone is on them")}</div>
+      <p class="panel__note">${icon("i-lock")} Kinds, channels, times and ids only, never what was written. A move changes the person's record first, then this list; the audit trail keeps who and why.</p>`;
+    const head = `<thead><tr><th>When</th><th>Kind</th><th>Channel</th><th>Found by</th><th>Status</th><th>Ids</th><th><span class="r-visually-hidden">Actions</span></th></tr></thead>`;
+    let list;
+    if (hist) {
+      list = `<p class="r-small r-muted mt">Every escalation recorded, closed ones too, newest first.</p>
+        <div class="t-wrap"><table class="t">${head}<tbody>${hist.entries.map((x) => escRow(x, e.can_set)).join("") || `<tr class="empty-row"><td colspan="7">None recorded yet.</td></tr>`}</tbody></table></div>
+        <div class="t-foot"><span class="r-small r-muted">Page ${num(hist.page)} of ${num(hist.pages)} · ${plural(hist.total, "escalation")} in all</span>${pager(hist.page, hist.pages)}</div>`;
+    } else {
+      const sel = (f, label, opts) => `<label><span class="r-visually-hidden">${label}</span><select class="r-select" data-f="${f}">${opts.map(([v, l]) => `<option value="${esc(v)}">${esc(l)}</option>`).join("")}</select></label>`;
+      list = `<div class="toolbar mt">
+        <label class="tsearch"><span class="r-visually-hidden">Search escalations</span>${icon("i-search")}<input class="r-input" type="search" data-q placeholder="An esc_, usr_ or cnv_ id"></label>
+        ${sel("status", "Status", [["", "Open or acknowledged"], ["open", "Open"], ["acknowledged", "Acknowledged"]])}
+        ${sel("kind", "Kind", [["", "Any kind"], ...e.kinds.map((k) => [k, escKindLabel(k)])])}
+        ${sel("channel", "Channel", [["", "Any channel"], ["whatsapp", "WhatsApp"], ["voice", "Calls"]])}
+        ${sel("test", "Real or test", [["", "Real and test"], ["real", "Real people only"], ["test", "Tests only"]])}
+        ${sel("sort", "Sort", [["new", "Newest first"], ["old", "Oldest first"]])}
+      </div><div class="t-wrap"><table class="t">${head}<tbody></tbody></table></div><div class="t-foot"></div>`;
+    }
+    return `<div id="esc">${panel("Escalations", `What ${esc(t.name)}'s Rudi asked its team for.`, stats + list, extra)}</div>`;
+  }
+  function bindEsc(box, e, t, q) {
+    if (!box || e.unavailable) return;
+    const hist = q.esc_view === "all" && e.history;
+    const shown = [...e.active, ...((hist && hist.entries) || [])];
+    if (!hist) {
+      listView(box, {
+        rows: e.active, cols: 7, st: { status: "", kind: "", channel: "", test: "", sort: "new" },
+        emptyText: e.active.length ? "Nothing matches. Clear a filter, or search another id." : "Nothing waits: every escalation is closed.",
+        match: (x, s) => (!s.status || x.status === s.status) && (!s.kind || x.kind === s.kind) && (!s.channel || x.channel === s.channel)
+          && (!s.test || (s.test === "test") === x.synthetic) && (!s.q || hay(x.id, x.user_id, x.conversation_id, x.turn_id || "").includes(s.q)),
+        sort: (a, b, s) => (s.sort === "old" ? a.created_at.localeCompare(b.created_at) : b.created_at.localeCompare(a.created_at)),
+        row: (x) => escRow(x, e.can_set),
+      });
+    }
+    box.addEventListener("click", (ev) => {
+      const v = ev.target.closest("[data-esc-view]");
+      if (v) { setHash(S.route.name, { ...S.route.q, tab: "escalations", esc_view: v.dataset.escView, esc_page: "" }); return; }
+      const p = ev.target.closest("[data-page]");
+      if (p && hist) { setHash(S.route.name, { ...S.route.q, esc_page: p.dataset.page }); return; }
+      const b = ev.target.closest("[data-esc-to]");
+      const x = b && shown.find((y) => y.id === b.dataset.id);
+      if (!x) return;
+      const [title, ok, lead, required] = ESC_MOVE[b.dataset.escTo];
+      reasonDialog({ eyebrow: `${t.name} · ${escKindLabel(x.kind)}`, title, ok, lead, required,
+        submit: (val) => act("escalation.set", { tenant: t.slug, escalation_id: x.id, status: b.dataset.escTo, reason: val.reason }) });
+    });
+  }
+  // The live war room refreshes every 15 seconds: a summary there, the list on the tenant page.
+  function escSummary(e, t) {
+    return panel("Escalations", `${plural(e.open, "open escalation")}, ${num(e.acknowledged)} acknowledged.`,
+      `<p class="r-small">${e.oldest_open ? `The oldest open one came ${ago(e.oldest_open)}.` : "Nobody waits: someone is on every one."}</p>`,
+      `<a class="r-btn r-btn--small" href="#tenant?slug=${esc(t.slug)}&tab=escalations">Open the list</a>`);
   }
 
   // ===================================================================== requests
@@ -1233,6 +1341,7 @@
     const switcher = `<label><span class="r-visually-hidden">Tenant</span><select class="r-select" id="wr-tenant">${d.tenants.map((x) => `<option value="${esc(x.slug)}" ${x.slug === t.slug ? "selected" : ""}>${esc(x.name)}${d.live_tenants.some((l) => l.slug === x.slug) ? " · live" : ""}</option>`).join("")}</select></label>`;
     if (!d.live) {
       main.innerHTML = pageShell(`${esc(t.name)}'s war room`, "", `${notice(`${esc(t.name)} is in ${esc(t.stage_label)} and has no live service yet. Its war room opens when its first version serves people.`, "", "i-radio")}`, "War room", switcher);
+      if (d.escalations) { $(".page", main).insertAdjacentHTML("beforeend", `<div class="mt">${escSection(d.escalations, t, {}, false)}</div>`); bindEsc($("#esc", main), d.escalations, t, {}); }
       $("#wr-tenant").addEventListener("change", (ev) => setHash("warroom", { t: ev.target.value }));
       return;
     }
@@ -1285,6 +1394,7 @@
         ${panel("Model route", "The cascade every turn reads.", route, can_.route ? "" : `<span class="r-small r-muted">Super-admin only</span>`)}
         <div class="stack">${panel("Journey", "Where people are.", journey)}${panel("Open alerts", "This tenant.", alerts)}</div>
       </div></section>`;
+    if (d.escalations && (d.escalations.open || d.escalations.acknowledged)) $(".page", main).insertAdjacentHTML("beforeend", `<div class="mt">${escSummary(d.escalations, t)}</div>`);
     const root = $(".page", main);
     const st = { f: filt, q: "" };
     const drawList = () => {

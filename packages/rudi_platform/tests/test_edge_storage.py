@@ -443,7 +443,10 @@ class TenantS3RecordsTest(unittest.TestCase):
         )
 
         for put in self.s3.puts:
-            personal = "/conversations/" in put["Key"] or "/unadmitted/" in put["Key"]
+            personal = any(
+                f"/{folder}/" in put["Key"]
+                for folder in ("conversations", "unadmitted", "escalations")
+            )
             if personal:
                 self.assertEqual(put.get("ServerSideEncryption"), "aws:kms", put["Key"])
                 self.assertEqual(put.get("SSEKMSKeyId"), KMS_KEY)
@@ -464,7 +467,7 @@ class TenantS3RecordsTest(unittest.TestCase):
         self.assertEqual(
             set(stored),
             {"id", "conversation_id", "turn_id", "kind", "detected_by", "status",
-             "created_at"},
+             "created_at", "acknowledged_by", "acknowledged_at", "closed_by", "closed_at"},
         )  # fmt: skip
         self.assertEqual((stored["status"], stored["detected_by"]), ("open", "lexicon"))
         self.store.set_alert_sent(user, "unhappy", "2026-12-09T10:00:00+00:00")
@@ -771,7 +774,11 @@ class MirrorTest(unittest.TestCase):
         escalation = make_escalation(self.contact)
         self.mirror.escalation(self.contact, escalation)
         (call,) = self.calls_on("runtime_escalations")
-        self.assertTrue(call[0].endswith("ON DUPLICATE KEY UPDATE id = id"))  # a replay
+        # A replay of the S3 record carries the status the cockpit gave it, and only that.
+        update = call[0].split("ON DUPLICATE KEY UPDATE", 1)[1]
+        self.assertEqual(
+            re.findall(r"(\w+) = ", update), ["status", "acknowledged_by", "closed_at"]
+        )
         row = row_of(*call)
         self.assertEqual(
             (row["id"], row["tenant_id"], row["conversation_id"], row["turn_id"]),
@@ -781,12 +788,34 @@ class MirrorTest(unittest.TestCase):
             (row["kind"], row["detected_by"], row["status"]),
             ("medical-question", "lexicon", "open"),
         )
+        self.assertEqual((row["acknowledged_by"], row["closed_at"]), (None, None))
         self.assertEqual(row["created_at"], datetime.datetime(2026, 12, 9, 10, 15, 2))
+        self.assertEqual(call[1][-3:], ("open", None, None))
+
+        self.db.calls.clear()
+        account = new_id(Cat.ACCOUNT)
+        closed = make_escalation(
+            self.contact,
+            status="closed",
+            acknowledged_by=account,
+            acknowledged_at="2026-12-09T12:00:00+00:00",
+            closed_by=account,
+            closed_at="2026-12-09T13:30:00+01:00",
+        )
+        self.mirror.escalation(self.contact, closed)
+        (call,) = self.calls_on("runtime_escalations")
+        at = datetime.datetime(2026, 12, 9, 12, 30)
+        self.assertEqual(row_of(*call)["status"], "closed")
+        self.assertEqual(row_of(*call)["closed_at"], at)
+        self.assertEqual(call[1][-3:], ("closed", account, at))
+        check_statement(*call, TENANT)
+
         self.db.calls.clear()
         for bad in (
             make_escalation(self.contact, kind="Medical Question"),
             make_escalation(self.contact, detected_by="guess"),
             make_escalation(self.contact, id="esc_short"),
+            make_escalation(self.contact, status="resolved"),
         ):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.mirror.escalation(self.contact, bad)

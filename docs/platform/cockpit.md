@@ -217,6 +217,37 @@ hundreds of tenants from day one, even while there are four.
 | G8 | Flows of the day: check-ins, out-of-window templates, call-backs (pause and resume each), journey counts | v1 |
 | G9 | Live event stream (states and timings), every action of yours in it and in the tenant's audit trail | v1 |
 | G10 | Incident: one timeline shared with the tenant's team | Later |
+| G11 | Escalations a tenant's Rudi recorded (safety, asks for a person, medical question, unhappy): counted per tenant, listed and searched, acknowledged, closed or reopened | v1 (built 2026-12-10) |
+
+#### Escalations (built 2026-12-10)
+
+What a tenant's Rudi asked its team for ([edge.md](edge.md) §6). Code:
+[escalations.py](../../services/cockpit/src/escalations.py) over the tenant's escalation index
+(`rudi_platform/memory/escalation_index.py`). Kinds, channels, times and `esc_`/`usr_`/`cnv_` ids
+only: never what was written, a number or a name.
+
+- **Where.** The overview's queue: "Escalations nobody acknowledged", the open ones across all
+  tenants with the oldest, linking to the tenants list's view of that name. The tenants list:
+  beside each tenant's health, how many are open (else acknowledged), linking to its list. A
+  tenant's page: the **Escalations** tab, counted. The war room: the same list for a tenant
+  without a live service; a live war room (refreshed every 15 seconds) shows the counts and links
+  to the tab.
+- **The list** holds every escalation not closed, from the tenant's `escalations/active.json` (one
+  read per tenant, however many people it has): search by id; filters by status, kind, channel,
+  real or test (synthetic conversations); newest or oldest first; 25 a page. "Every escalation"
+  pages the history on the server, 50 a page, closed ones included.
+- **Actions** beside every row (`escalation.set`): open → Acknowledge or Close; acknowledged →
+  Close; closed → Reopen. Acknowledging needs no reason, closing and reopening do. Each move
+  lands in the audit trail (`escalation.acknowledge`, `escalation.close`, `escalation.reopen`,
+  with the kind, channel and `usr_` id). A move the status already has changes nothing and is not
+  audited (it repairs the index if an earlier move stopped half-way).
+- **Who.** Seeing them needs `warroom.enter` (super-admin, support, skill tester); moving them
+  needs `conversation.intervene` (super-admin, support). No new permission.
+- **What a move writes.** The person's record first (S3 is the record), then the index entry and
+  active.json, each under the encryption S3 reported for it (the tenant's key; the cockpit runs as
+  `meetrudi-lambda-runner`, which the key policy allows). The cockpit holds no PlanetScale writer,
+  so it leaves the mirror replay a pending marker (`tenants/{slug}/mirror/pending/{usr_…}.json`,
+  op `escalation`); the replay copies the status into `runtime_escalations`. Nothing is deleted.
 
 ### H. Channels and AI
 

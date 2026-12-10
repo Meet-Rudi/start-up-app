@@ -1714,6 +1714,7 @@ class AdminService:
         "set_sender_webhook",
         "issue_codes",
         "check_tenant",
+        "index_escalations",
         "simulate",
         "forget",
     )
@@ -1986,6 +1987,24 @@ class AdminService:
                     "error": type(e).__name__}  # fmt: skip
         return {"present": bool(raw), "name": name,
                 "long_enough": len(raw.encode("utf-8")) >= MIN_SALT_BYTES}  # fmt: skip
+
+    def _index_escalations(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """The tenant's escalation index from its people's records: those from before the
+        index, and repairs (memory/escalation_index.py). Counts only. A run that ran out of
+        time answers done false and next_after; pass that back as "after" to go on."""
+        from ..memory.escalation_index import EscalationIndex
+
+        slug = _arg(event, "tenant")
+        after = str(event.get("after") or "")
+        if after and not is_id(after, Cat.USER):
+            raise AdminError("bad_after", "after must be a usr_ id")
+        identity = self.tenant_config.identity(slug)
+        key_id = self.runtimes.tenant_key(slug, identity.tenant_id)
+        index = EscalationIndex(self.s3, self.config.bucket, slug, kms_key_id=key_id)
+        out = index.backfill(self.records_for(slug).user_ids(), after=after)
+        log_event(log, "escalations_indexed", tenant=slug, done=out["done"],
+                  indexed=out["indexed"], active=out["active"])  # fmt: skip
+        return {"tenant": slug, **out}
 
     # ------------------------------------------------------------------------- synthetic runs
     def _simulate(self, event: Mapping[str, Any]) -> dict[str, Any]:
