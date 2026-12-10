@@ -74,10 +74,11 @@
   `main`, on GitHub Pages (`https://meet-rudi.github.io/start-up-app/cockpit/`).
 - **How** (decision #50; meetrudi.eu's DNS is at GoDaddy, and `rudi-deployer` can neither create
   certificates nor API Gateway's service-linked role):
-  1. AWS console, region **Europe (Frankfurt) eu-central-1**, CloudShell (the `>_` icon at the
-     top), run once:
-     `aws iam create-service-linked-role --aws-service-name ops.apigateway.amazonaws.com`
-     ("has been taken" means it already exists: fine).
+  1. ~~CloudShell~~ (unavailable while AWS verifies a new account). Instead: IAM → Users →
+     `rudi-deployer` → Permissions → Add permissions → Create inline policy → JSON → paste
+     `infra/iam/rudi-deployer.apigateway-slr-add.json` → name
+     `meetrudi-deployer-apigateway-slr` → Create policy (infra/iam/README.md §11). Done
+     2026-12-10: certificate issued (steps 2–4); the ARN is in `deploy.local.json`.
   2. Certificate Manager (still eu-central-1) → Request → *Request a public certificate* →
      domain `admin.meetrudi.eu`, *DNS validation*, key algorithm RSA 2048 → Request.
   3. Open the certificate. Under *Domains* it shows a CNAME name and value. At GoDaddy: My

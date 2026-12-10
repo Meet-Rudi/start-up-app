@@ -271,3 +271,22 @@ aws lambda invoke --function-name meetrudi-internal-prod-cockpit ^
   --payload "{\"selfcheck\": true}" --cli-binary-format raw-in-base64-out ^
   --profile rudi-deployer --region eu-central-1 selfcheck.json
 ```
+
+## 11. Cockpit's own name — let the deployer have API Gateway create its service-linked role
+
+`admin.meetrudi.eu` (USER-TODO #8) is an API Gateway custom domain. The first custom domain in an
+account makes API Gateway create its service-linked role `AWSServiceRoleForAPIGateway`, and it
+does so with the caller's permissions: `rudi-deployer` lacked `iam:CreateServiceLinkedRole`, so
+the cockpit deploy failed ("Caller does not have permissions to create a Service Linked Role").
+The IAM console cannot create this role by hand (API Gateway's documentation names only
+automatic creation), and CloudShell is unavailable while a new account is being verified.
+
+[`rudi-deployer.apigateway-slr-add.json`](rudi-deployer.apigateway-slr-add.json) allows exactly
+that one call, for API Gateway's service only:
+
+1. Console → IAM → Users → `rudi-deployer` → **Permissions** → **Add permissions** →
+   **Create inline policy** → **JSON** → select all and replace with the file's content → Next →
+   name **`meetrudi-deployer-apigateway-slr`** → **Create policy**.
+2. Claude redeploys the cockpit (`python deploy.py cockpit`); API Gateway creates the role then.
+
+The role is created once per account; the statement can stay (it allows nothing else).
