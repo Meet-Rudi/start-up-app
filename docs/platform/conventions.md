@@ -4,7 +4,7 @@
 > `meetrudi-internal-…` or `meetrudi-tenant-…`. Legacy services keep their current names until
 > they are cut over. The design these serve is [blueprint.md](blueprint.md).
 > Code that enforces them: [`packages/rudi_platform`](../../packages/rudi_platform).
-> Last updated: 2026-11-12.
+> Last updated: 2026-12-09.
 
 ## 1. Identifiers
 
@@ -45,7 +45,7 @@ Rules:
 | `per_` | `PERSONA` | A face of a clone: name, avatar, OCEAN profile, voice, languages |
 | `jny_` | `JOURNEY` | A stage graph a clone version follows |
 | `enp_` | `ENDPOINT` | A channel endpoint: WhatsApp sender, phone number, widget, API entry |
-| `tpl_` | `TEMPLATE` | A pre-approved out-of-window message template |
+| `tpl_` | `TEMPLATE` | A fixed message text of a clone: an out-of-window template (Meta-approved) or its first message |
 | `lib_` | `LIBRARY` | A knowledge library (tenant upload or curated) |
 | `doc_` | `DOCUMENT` | One document inside a knowledge library |
 | `mpl_` | `MODEL_POLICY` | Which models a tenant or clone may use |
@@ -114,6 +114,18 @@ Rules:
 | `cst_` | `COST_LINE` | One recorded cost for a month and category, shared or for one tenant |
 | `stm_` | `STAGE_MOVE` | A lifecycle move of a tenant, applied or waiting for a second person |
 | `sgn_` | `SIGN_IN` | A pending platform sign-in with its one-time code |
+
+**Onboarding, billing and agreements**
+
+| Prefix | Category (`Cat.`) | Names |
+|---|---|---|
+| `onb_` | `ONBOARDING` | A tenant's walk through the welcome zone for one clone, with the choices made there |
+| `phr_` | `PHRASE` | A ready-made message text in the platform's library (first touch, re-engagement, check-in), offered to every tenant |
+| `vce_` | `VOICE` | A call voice in the platform's line-up, with its provider and language |
+| `bil_` | `BILLING_ACCOUNT` | Who a tenant's invoices go to: legal name, VAT number, billing e-mail |
+| `pmt_` | `PAYMENT_METHOD` | A tenant's payment method, held as the payment provider's token (never a card number) |
+| `lgd_` | `LEGAL_DOCUMENT` | One version of a legal document tenants accept (terms, DPA, acceptable use, sub-processors) |
+| `acp_` | `ACCEPTANCE` | A tenant's acceptance of one legal document version, by a named account |
 
 Ids that are not ours keep their own shape: Twilio SIDs, AWS ARNs, Training Arena batch ids
 (`TA-yyyymmdd-XXXX`). Skill **slugs** (`goal-setting`) are human names; `skl_` ids are the stored

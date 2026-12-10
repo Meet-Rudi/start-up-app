@@ -11,6 +11,7 @@ and #47 in [project.md](../project.md).
 | `migrations/0002_seed_access.sql` | Seed permissions, seed roles and the pooled cell. **Generated** from `packages/rudi_platform/access/catalogue.py`. Do not edit by hand. |
 | `migrations/0003_runtime_schedule.sql` | Tables `runtime_*` and `schedule_items`: end-users, channel handles, identity links, consents, conversations, turns, messages, escalations, takeovers, due items. |
 | `migrations/0004_metering_ops.sql` | Tables `metering_*` and `ops_*`: metered calls, budgets, alerts, erasures with receipts, long-running jobs. |
+| `migrations/0005_tenant_onboarding.sql` | The tenant's lifecycle stage (`registry_tenants.lifecycle_stage`, onboarding included) and `metering_budgets.hold_proactive`; tables for the welcome zone (docs/onboarding/welcome-zone.md): `onboarding_cases`, the phrase library and voice line-up (`registry_phrases`, `registry_voices`), a clone's templates (`registry_templates`), `billing_accounts` and `billing_payment_methods`, `legal_documents` and `legal_acceptances`. |
 | `migrate.py` | Runs a migration step through the runner Lambda (below). |
 
 One database, no schemas: on Vitess a schema is a separate keyspace, so a table's first word

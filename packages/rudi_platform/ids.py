@@ -99,6 +99,14 @@ class Cat(str, Enum):
     COST_LINE = "cst"
     STAGE_MOVE = "stm"
     SIGN_IN = "sgn"
+    # Onboarding, billing and agreements
+    ONBOARDING = "onb"
+    PHRASE = "phr"
+    VOICE = "vce"
+    BILLING_ACCOUNT = "bil"
+    PAYMENT_METHOD = "pmt"
+    LEGAL_DOCUMENT = "lgd"
+    ACCEPTANCE = "acp"
 
 
 DESCRIPTIONS: dict[Cat, str] = {
@@ -110,7 +118,10 @@ DESCRIPTIONS: dict[Cat, str] = {
     Cat.PERSONA: "A face of a clone: name, avatar, OCEAN profile, voice, languages",
     Cat.JOURNEY: "A stage graph a clone version follows",
     Cat.ENDPOINT: "A channel endpoint: WhatsApp sender, phone number, widget, API entry",
-    Cat.TEMPLATE: "A pre-approved out-of-window message template",
+    Cat.TEMPLATE: (
+        "A fixed message text of a clone: an out-of-window template (Meta-approved) or its "
+        "first message"
+    ),
     Cat.LIBRARY: "A knowledge library (tenant upload or curated)",
     Cat.DOCUMENT: "One document inside a knowledge library",
     Cat.MODEL_POLICY: "Which models a tenant or clone may use",
@@ -154,6 +165,13 @@ DESCRIPTIONS: dict[Cat, str] = {
     Cat.COST_LINE: "One recorded cost for a month and category, shared or for one tenant",
     Cat.STAGE_MOVE: "A lifecycle move of a tenant, applied or waiting for a second person",
     Cat.SIGN_IN: "A pending platform sign-in with its one-time code",
+    Cat.ONBOARDING: "A tenant's walk through the welcome zone for one clone, with its choices",
+    Cat.PHRASE: "A ready-made message text in the platform's library, offered to every tenant",
+    Cat.VOICE: "A call voice in the platform's line-up, with its provider and language",
+    Cat.BILLING_ACCOUNT: "Who a tenant's invoices go to: legal name, VAT number, billing e-mail",
+    Cat.PAYMENT_METHOD: "A tenant's payment method, held as the payment provider's token",
+    Cat.LEGAL_DOCUMENT: "One version of a legal document tenants accept (terms, DPA, use policy)",
+    Cat.ACCEPTANCE: "A tenant's acceptance of one legal document version, by a named account",
 }
 
 

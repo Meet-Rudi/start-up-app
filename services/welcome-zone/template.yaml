@@ -1,0 +1,75 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  MEET_RUDI tenant welcome zone backend (docs/onboarding/welcome-zone.md §8), first part: the
+  public Function URL the welcome zone page calls to list the call voices and play each one's
+  recorded sample, read from the EU data bucket under platform/voices/samples/. GET only, no
+  sign-in. Uses the console-made meetrudi-lambda-runner role; no IAM resources here
+  (the platform boundary does not exist yet, infra/iam/README.md §0).
+
+Parameters:
+  Release:
+    Type: String
+    Default: ""
+    Description: Git commit of this deploy, logged with every event.
+
+Resources:
+
+  # packages/rudi_platform (S3 key builders), assembled by build_layer.py.
+  DepsLayer:
+    Type: AWS::Serverless::LayerVersion
+    Properties:
+      LayerName: meetrudi-internal-prod-welcome-zone-deps
+      Description: The platform core (naming) for the welcome zone backend.
+      ContentUri: layer/
+      CompatibleRuntimes:
+        - python3.12
+      RetentionPolicy: Delete
+
+  WelcomeZoneLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/meetrudi-internal-prod-welcome-zone
+      RetentionInDays: 30
+
+  WelcomeZoneFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: WelcomeZoneLogGroup
+    Properties:
+      FunctionName: meetrudi-internal-prod-welcome-zone
+      Description: Welcome zone backend (voice line-up and voice samples).
+      Runtime: python3.12
+      Handler: app.handler
+      CodeUri: src/
+      # One S3 read of a sample of a few hundred kB.
+      Timeout: 10
+      MemorySize: 256
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+      Layers:
+        - !Ref DepsLayer
+      Environment:
+        Variables:
+          DATA_BUCKET: !ImportValue meetrudi-DataBucketName
+          RELEASE: !Ref Release
+      # Public: the samples are the same for everyone. The Function URL answers the preflight
+      # and sets Allow-Origin for these pages only (GitHub Pages, meetrudi.eu, the local mock-up).
+      FunctionUrlConfig:
+        AuthType: NONE
+        Cors:
+          AllowOrigins:
+            - https://meet-rudi.github.io
+            - https://meetrudi.eu
+            - https://www.meetrudi.eu
+            - http://127.0.0.1:8771
+            - http://localhost:8771
+          AllowMethods: ["GET"]
+          MaxAge: 86400
+      Tags:
+        env: prod
+        service: welcome-zone
+        cost-center: platform
+
+Outputs:
+  FunctionUrl:
+    Description: The welcome zone page's API base (/voices, /voice-sample?voice=<voice_key>).
+    Value: !GetAtt WelcomeZoneFunctionUrl.FunctionUrl

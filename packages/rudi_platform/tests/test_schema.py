@@ -14,7 +14,9 @@ platform's rules on every run:
     (decision #47: every statement names its tenant);
   - personal text (`*_enc` columns) is ciphertext only, and S3 key columns sit in a tenant folder;
   - times are DATETIME(6) in UTC;
-  - no name we create is a SQL keyword or reserved word (decision #43, rudi_platform.db.keywords);
+  - a column added later (`ALTER TABLE … ADD COLUMN`) follows the same column rules;
+  - no name we create is a SQL keyword or reserved word (decision #43, rudi_platform.db.keywords),
+    columns added by ALTER TABLE and named constraints included;
   - the seed migration is exactly what the access catalogue generates.
 
 Run:  python -m unittest discover -s packages/rudi_platform/tests -v
@@ -46,6 +48,9 @@ AREAS = (
     "schedule",
     "metering",
     "ops",
+    "onboarding",
+    "billing",
+    "legal",
     "meta",
 )
 TABLE_OPTIONS = "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_bin"
@@ -87,6 +92,14 @@ EXPECTED_PREFIX = {
     "ops_alerts": Cat.ALERT,
     "ops_erasures": Cat.ERASURE,
     "ops_jobs": Cat.JOB,
+    "registry_phrases": Cat.PHRASE,
+    "registry_templates": Cat.TEMPLATE,
+    "registry_voices": Cat.VOICE,
+    "onboarding_cases": Cat.ONBOARDING,
+    "billing_accounts": Cat.BILLING_ACCOUNT,
+    "billing_payment_methods": Cat.PAYMENT_METHOD,
+    "legal_documents": Cat.LEGAL_DOCUMENT,
+    "legal_acceptances": Cat.ACCEPTANCE,
 }
 JOIN_TABLES = {"access_control_role_permissions"}  # composite keys, no id column
 
@@ -119,11 +132,23 @@ REFERENCE_PREFIX = {
     "turn_id": Cat.TURN,
     "budget_id": Cat.BUDGET,
     "checkpoint_id": Cat.CHECKPOINT,
+    "persona_id": Cat.PERSONA,
+    "phrase_id": Cat.PHRASE,
+    "legal_document_id": Cat.LEGAL_DOCUMENT,
+    "billing_account_id": Cat.BILLING_ACCOUNT,
+    "onboarding_case_id": Cat.ONBOARDING,
+    "opened_by": Cat.ACCOUNT,
+    "submitted_by": Cat.ACCOUNT,
+    "confirmed_by": Cat.ACCOUNT,
+    "persona_reviewed_by": Cat.ACCOUNT,
+    "accepted_by": Cat.ACCOUNT,
+    "recorded_by": Cat.ACCOUNT,
 }
 ANY_PREFIX = {"target_id"}  # the audit trail points at any kind of row
 GENERATED = {"tenant_or_platform", "open_conversation_id"}  # computed from checked columns
-# Named like a reference but holding a label: what raised an escalation, not who.
-LABELS = {"detected_by"}
+# Named like a reference but holding a label: what raised an escalation, not who; a voice id
+# of the speech provider's, not one of ours.
+LABELS = {"detected_by", "provider_voice_id"}
 
 # Tables that hold no tenant's data, so no tenant_id. Adding a table here is a decision, not a
 # shortcut: anything a tenant owns carries its own tenant_id (decision #41).
@@ -133,6 +158,9 @@ NO_TENANT_DATA = {
     "registry_skills",  # shared skill inventory, readable by every tenant
     "registry_skill_versions",
     "registry_skill_packs",
+    "registry_phrases",  # the platform's phrase library, offered to every tenant
+    "registry_voices",  # the voice line-up
+    "legal_documents",  # the platform's legal texts; acceptances carry tenant_id
     "access_control_accounts",  # console accounts; tenant access is in role_assignments
     "access_control_sessions",
     "access_control_permissions",  # the access catalogue
@@ -233,6 +261,20 @@ class Tables(unittest.TestCase):
                 if name.endswith("_at"):
                     with self.subTest(column=f"{table}.{name}"):
                         self.assertTrue(definition.startswith("DATETIME(6)"), definition)
+
+    def test_columns_added_later_follow_the_same_rules(self):
+        """`ALTER TABLE … ADD COLUMN` is held to what a CREATE TABLE column is: times are
+        DATETIME(6), a reference checks the prefix of what it points at."""
+        added = _added_columns(_all_sql())
+        self.assertIn(("registry_tenants", "lifecycle_stage"), {(t, n) for t, n, _ in added})
+        tables = _tables()
+        for table, name, definition in added:
+            with self.subTest(column=f"{table}.{name}"):
+                self.assertIn(table, tables, "ALTER TABLE names a table no migration creates")
+                if name.endswith("_at"):
+                    self.assertTrue(definition.startswith("DATETIME(6)"), definition)
+                if name.endswith(("_id", "_by")) and name not in GENERATED | LABELS:
+                    self.assertIn(_id_check(name, REFERENCE_PREFIX[name].value), definition)
 
 
 class Ids(unittest.TestCase):
@@ -409,6 +451,23 @@ class PersonalData(unittest.TestCase):
         self.assertGreaterEqual(found, 1)
 
 
+ADD_COLUMN_RE = re.compile(
+    r"\bADD\s+COLUMN\s+([a-z]\w*)\s+(.*?)(?=,\s*\n\s*ADD\b|\Z)", re.DOTALL
+)
+
+
+def _added_columns(sql: str) -> list[tuple[str, str, str]]:
+    """(table, column, definition) for every column an `ALTER TABLE … ADD COLUMN` adds. Each
+    ADD clause of an ALTER starts on its own line."""
+    found = []
+    for statement in migrate.split_statements(sql):
+        alter = re.match(r"ALTER TABLE (\w+)\s", statement)
+        if alter:
+            for name, definition in ADD_COLUMN_RE.findall(statement):
+                found.append((alter.group(1), name, " ".join(definition.split())))
+    return found
+
+
 def _created_names(sql: str) -> list[tuple[str, str]]:
     """(what, name) for every name the SQL creates: tables, columns, keys, constraints and query
     aliases. Comments and string literals are skipped."""
@@ -422,6 +481,7 @@ def _created_names(sql: str) -> list[tuple[str, str]]:
             found.append((f"column of {m.group(1)}", column))
         for key, _ in KEY_RE.findall(m.group(2)):
             found.append(("key", key))
+    found += [(f"column of {t}", n) for t, n, _ in _added_columns(code)]
     found += [("constraint", n) for n in re.findall(r"\bCONSTRAINT (\w+)", code)]
     # Aliases are lowercase: our SQL words are uppercase, our names lowercase.
     found += [("alias", n) for n in re.findall(r"\b(?:FROM|JOIN) \w+ ([a-z_][a-z0-9_]*)\b", code)]
@@ -447,6 +507,8 @@ class ReservedWords(unittest.TestCase):
             ("column", "tenant_id"),
             ("column", "migration_number"),
             ("column", "tenant_or_platform"),
+            ("column", "lifecycle_stage"),  # added by ALTER TABLE … ADD COLUMN
+            ("constraint", "tenants_lifecycle_stage_chk"),
             ("key", "takeovers_one_open_uq"),
             ("key", "migrations_number_uq"),
             ("alias", "p"),

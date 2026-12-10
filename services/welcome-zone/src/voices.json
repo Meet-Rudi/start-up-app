@@ -1,0 +1,59 @@
+{
+  "about": "The call voices a tenant can choose in the welcome zone (docs/onboarding/welcome-zone.md), and the sample each one speaks. Every voice of a language says the same sentence; the recording is a real call (services/welcome-zone/record_voice_samples.py), stored at platform/voices/samples/{voice_key}.wav and served by this service. Provider ids are the ones services/call and the edge's VoiceChoice use; display names are ours.",
+  "sentence": {
+    "nl": "Hoi, ik ben Rudi, een AI-coach. Ik bel even om te horen hoe het met je plan gaat. Heb je twee minuutjes?",
+    "en": "Hi, I'm Rudi, an AI coach. I'm calling to hear how your plan is going. Have you got two minutes?"
+  },
+  "voices": [
+    {
+      "voice_key": "nl-luk",
+      "locale": "nl",
+      "call_language": "nl-BE",
+      "tts_provider": "ElevenLabs",
+      "provider_voice_id": "ppGIZI01uUlIWI734dUU",
+      "display_name": "Luk",
+      "character_note": "Flemish, warm, male",
+      "is_default": true
+    },
+    {
+      "voice_key": "nl-lisa",
+      "locale": "nl",
+      "call_language": "nl-BE",
+      "tts_provider": "Amazon",
+      "provider_voice_id": "Lisa-Neural",
+      "display_name": "Lisa",
+      "character_note": "Flemish, calm, female",
+      "is_default": false
+    },
+    {
+      "voice_key": "en-journey",
+      "locale": "en",
+      "call_language": "en-US",
+      "tts_provider": "Google",
+      "provider_voice_id": "en-US-Journey-D",
+      "display_name": "Journey",
+      "character_note": "American, relaxed, male",
+      "is_default": true
+    },
+    {
+      "voice_key": "en-amy",
+      "locale": "en",
+      "call_language": "en-GB",
+      "tts_provider": "Amazon",
+      "provider_voice_id": "Amy-Neural",
+      "display_name": "Amy",
+      "character_note": "British, bright, female",
+      "is_default": false
+    },
+    {
+      "voice_key": "en-luk",
+      "locale": "en",
+      "call_language": "en-GB",
+      "tts_provider": "ElevenLabs",
+      "provider_voice_id": "ppGIZI01uUlIWI734dUU",
+      "display_name": "Luk",
+      "character_note": "The same voice as in Dutch, male",
+      "is_default": false
+    }
+  ]
+}

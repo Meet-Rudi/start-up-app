@@ -144,6 +144,17 @@ COMPONENTS = {
             "NotifyCc": {"from_config": "prospect_notify_cc"},
         },
     },
+    # The tenant welcome zone's backend (services/welcome-zone, docs/onboarding/welcome-zone.md):
+    # the voice line-up and each voice's recorded sample, for the page's play buttons.
+    "welcome-zone": {
+        "stack": "meetrudi-internal-prod-welcome-zone",
+        "template": "services/welcome-zone/template.yaml",
+        "build": True,
+        "prebuild": "services/welcome-zone/build_layer.py",
+        "params": {
+            "Release": {"from_git": True},
+        },
+    },
     # The platform cockpit (docs/platform/cockpit.md): one Lambda serves its page and API from a
     # Function URL. build_layer.py assembles the platform core, the skill manifests, data files
     # (USER-TODO, migrations, these components) and the page with the brand, and checks it loads.
