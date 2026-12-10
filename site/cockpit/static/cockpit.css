@@ -445,6 +445,9 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused by the router for screen r
 .spark svg { display: block; width: 100%; height: 44px; overflow: visible; }
 .t .spark { width: 120px; }
 .t .spark svg { height: 28px; }
+/* AI services: credits and limits (Channels and AI) */
+.lim__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px; }
+.lim .t td.num .spark { margin: 6px 0 0 auto; }
 .spark polyline { fill: none; stroke: var(--petrol); stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; vector-effect: non-scaling-stroke; }
 .spark line { stroke: var(--hairline); stroke-width: 1; vector-effect: non-scaling-stroke; }
 .spark__dot { position: absolute; width: 8px; height: 8px; margin: -4px 0 0 -4px; border-radius: 50%; background: var(--petrol); box-shadow: 0 0 0 2px var(--paper); pointer-events: none; }
