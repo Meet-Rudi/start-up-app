@@ -3,14 +3,16 @@
 Build a tenant's GitHub Pages copy of the welcome zone mock-up into site/onboarding/{slug}/:
 
     site/onboarding/{slug}/index.html       web/onboarding/index.html, paths rewritten, the tenant's
-                                            name in it, with a CSP
+                                            name and slug in it, with a CSP
     site/onboarding/{slug}/static/...       onboarding.js, onboarding.css, the brand and the video
 
 GitHub Pages publishes site/ on a push to main (.github/workflows/pages.yml), at
 https://meet-rudi.github.io/start-up-app/onboarding/{slug}/, the address the cockpit's invitation
-names (services/cockpit/src/onboarding.py). The page is a mock-up: it saves nothing. Its one
-request is a voice sample, from the welcome-zone service named in its rudi-samples meta tag
-(services/welcome-zone), so the CSP allows that origin and blob: audio, nothing else.
+names (services/cockpit/src/onboarding.py). With its slug set (the rudi-slug meta tag) the copy is
+the tenant's: it opens for the e-mail address the clone was requested with (POST /access) and its
+last step sends the answers (POST /submit). Every request goes to the welcome-zone service named
+in its rudi-samples meta tag (services/welcome-zone), with the voice samples, so the CSP allows
+that origin and blob: audio, nothing else.
 
     python web/onboarding/build_pages.py                                  (Healthiest)
     python web/onboarding/build_pages.py --slug synthetic-clinic --name "Synthetic Clinic"
@@ -34,6 +36,7 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")  # the cockpit's rule (registr
 
 MARKER = '<meta name="robots" content="noindex, nofollow">\n'
 ORG_RE = re.compile(r'<meta name="rudi-org" content="[^"]*">')
+SLUG_META_RE = re.compile(r'<meta name="rudi-slug" content="[^"]*">')
 SAMPLES_RE = re.compile(r'<meta name="rudi-samples" content="([^"]*)">')
 
 
@@ -67,11 +70,19 @@ def build(slug: str, org: str) -> str:
 
     with open(os.path.join(HERE, "index.html"), encoding="utf-8") as fh:
         page = fh.read()
-    if MARKER not in page or not ORG_RE.search(page) or not SAMPLES_RE.search(page):
+    if (
+        MARKER not in page
+        or not ORG_RE.search(page)
+        or not SLUG_META_RE.search(page)
+        or not SAMPLES_RE.search(page)
+    ):
         sys.exit(
-            "!! web/onboarding/index.html lacks its robots, rudi-org or rudi-samples meta tag"
+            "!! web/onboarding/index.html lacks its robots, rudi-org, rudi-slug or"
+            " rudi-samples meta tag"
         )
     samples = SAMPLES_RE.search(page).group(1)
+    if urlsplit(samples).scheme != "https":
+        sys.exit("!! the welcome-zone service (rudi-samples) must be an https URL")
     page = page.replace(
         MARKER,
         MARKER
@@ -82,6 +93,9 @@ def build(slug: str, org: str) -> str:
     page = ORG_RE.sub(
         f'<meta name="rudi-org" content="{htmllib.escape(org, quote=True)}">', page, 1
     )
+    # The slug is the tenant's (SLUG_RE): it needs no escaping. It turns the access check and
+    # the sending on (onboarding.js).
+    page = SLUG_META_RE.sub(f'<meta name="rudi-slug" content="{slug}">', page, 1)
     page = page.replace('"../brand/', '"static/brand/')
     page = page.replace('href="onboarding.css"', 'href="static/onboarding.css"')
     page = page.replace('src="onboarding.js"', 'src="static/onboarding.js"')
@@ -99,6 +113,12 @@ def build(slug: str, org: str) -> str:
     ]
     if missing:
         sys.exit("!! the Pages copy lacks: " + ", ".join(missing))
+    # The copy must be the tenant's, and its CSP must let it reach the service it posts to.
+    origin = "{0.scheme}://{0.netloc}".format(urlsplit(samples))
+    if f'<meta name="rudi-slug" content="{slug}">' not in page:
+        sys.exit("!! the Pages copy does not carry its rudi-slug")
+    if f"connect-src {origin};" not in page:
+        sys.exit("!! the Pages copy's CSP does not allow the welcome-zone service")
     return out
 
 
