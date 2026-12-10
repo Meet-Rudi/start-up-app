@@ -90,7 +90,8 @@ characters).
 7. De-identify and run the turn exactly as CM's platform path does (`chat_engine._on_platform`).
    `halt` (objection gate) → freeze, fixed acknowledgement, e-mail Rudi support (tenant slug and
    pseudonym only, never text). Rate-limited → fixed "tired" reply; other error → fixed "error".
-   An escalation (§6) is detected after admission, once the objection gate has had its say.
+   An escalation (§6) is detected after admission, once the objection gate has had its say
+   (a halt that is also a safety message still gets the crisis signposting).
 8. Restore names, send from `settings.sender`, record the reply, turn, state, vault, locale,
    commitment time and the next check-in.
 
@@ -123,7 +124,13 @@ Code: `edge/escalation.py` (detection, e-mail), `edge/service.py` (where it acts
 
 An inbound text is checked against four kinds, in this order; the first that matches wins. A
 message the objection gate would halt (wrong number, opt-out, hostility) is frozen as before and
-never escalated.
+not escalated, **except safety** (2026-12-10): a message that both halts and is a safety message
+("leave me alone, I want to die") is frozen too, but the one message the person gets starts with
+the crisis signposting, then the freeze acknowledgement. The safety escalation is recorded before
+anything is sent, and the tenant's team gets the safety e-mail (Rudi support in copy) besides
+support's freeze e-mail. The same holds while the tenant is paused. A frozen or stopped person
+who writes a safety message later gets no reply (they asked not to be messaged); it is recorded
+and e-mailed.
 
 | Kind | What Rudi does | E-mail |
 |---|---|---|

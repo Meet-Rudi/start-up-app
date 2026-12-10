@@ -72,7 +72,7 @@ class FakeAws:
 
     def send_quota(self):
         if not self.ses:
-            return {"available": False, "needs": "USER-TODO #11: SES quota"}
+            return {"available": False, "needs": "USER-TODO #7: SES quota"}
         return {"available": True, "max_24h": 200.0, "sent": 12.0, "max_rate": 1.0}
 
 
@@ -376,7 +376,7 @@ class AdapterTests(Base):
         ses = self.lim.read_source(
             next(s for s in self.lim.sources() if s["id"] == "aws-ses")
         )[0]
-        self.assertIn("USER-TODO #11", ses["reason"])
+        self.assertIn("USER-TODO #7", ses["reason"])
 
 
 class LevelTests(unittest.TestCase):

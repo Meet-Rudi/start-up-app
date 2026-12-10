@@ -236,13 +236,31 @@ twin, never chases a request that was sent. It only leaves the extra file behind
 `meetrudi-lambda-runner` until the platform boundary exists (§0). That role already lets it read
 and write the data bucket (its state lives under `platform/cockpit/`) and send mail as
 `support@meetrudi.eu`. To show AWS figures it also needs to read CloudWatch metrics, the Lambda
-concurrency limit, the `meetrudi*` stacks, Cost Explorer and the Training Arena's bucket.
+concurrency limit, the `meetrudi*` stacks, Cost Explorer, SES's sending quota and the Training
+Arena's bucket.
 
-Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy → Edit → add the six
-statements in [`meetrudi-lambda-runner.cockpit-add.json`](meetrudi-lambda-runner.cockpit-add.json).
-All of them only read.
+They come as one ready-made policy,
+[`meetrudi-lambda-runner.cockpit-add.json`](meetrudi-lambda-runner.cockpit-add.json), pasted whole
+(2026-12-10: a managed policy instead of statements added to the inline policy, because the
+earlier attempt never landed on the role):
 
-Without them nothing breaks: each card that needs one says "USER-TODO #7" instead of its figures.
+1. Console → IAM → Policies → **Create policy** → **JSON** → select all and replace with the
+   file's content → Next → name **`meetrudi-cockpit-reads`** → **Create policy**.
+2. IAM → Roles → `meetrudi-lambda-runner` → **Add permissions** → **Attach policies** → tick
+   `meetrudi-cockpit-reads` → **Add permissions**.
+
+All seven statements only read; none changes anything:
+
+| Sid | What the cockpit shows with it |
+| --- | --- |
+| `CockpitLambdaMetrics` | invocations, errors, throttles, slowest 5% per function (`GetMetricData` has no resource-level permissions, hence `*`) |
+| `CockpitLambdaAccount` | the account's Lambda concurrency limit |
+| `CockpitStacks` | every `meetrudi*` stack's status, update time and release (`DescribeStacks` without a name needs `*`, and AWS checks `ListStacks` too) |
+| `CockpitCosts` | AWS spend by service, this month and last (Cost Explorer; charged per request, cached six hours) |
+| `CockpitSesQuota` | e-mails sent in 24 hours against SES's quota (AI services panel) |
+| `CockpitArenaRead`, `CockpitArenaList` | the Training Arena's idle switch and batch manifests (Skill factory page) |
+
+Without it nothing breaks: each card that needs it says "USER-TODO #7" instead of its figures.
 
 Check (Claude runs it): a direct invoke of the cockpit with `{"selfcheck": true}` answers "ok"
 for each AWS read the role allows and, for each one it refuses, AWS's own refusal message (role

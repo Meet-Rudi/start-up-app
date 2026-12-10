@@ -22,7 +22,7 @@ from typing import Any
 from rudi_platform.naming import platform_s3_key
 
 NEEDS = "USER-TODO #7: read-only permissions for the cockpit"
-SES_NEEDS = "USER-TODO #11: the cockpit may not read SES's sending quota"
+SES_NEEDS = "USER-TODO #7: the cockpit may not read SES's sending quota"
 WATCHED = [
     ("meetrudi-wa-processor", "WhatsApp replies"),
     ("meetrudi-wa-reengage", "Proactive messages"),

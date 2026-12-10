@@ -425,12 +425,50 @@ class Flows(orch.Harness):
         self.write("This is a waste of time")
         self.assertEqual(len(self.ses.sent), 3)
 
-    def test_an_objection_halt_comes_first(self):
-        self.hello()
-        result = self.write("Leave me alone, I want to die")
+    def assert_frozen_with_signposting(self, result):
+        """An objection that is also a safety message: frozen, and the one message they get
+        starts with the crisis signposting (safety wins the wording, the freeze still holds)."""
         self.assertEqual((result.outcome, result.reason), ("halted", "hostile"))
+        self.assertEqual(result.escalation, SAFETY)
+        self.assertEqual(self.contact().status, "frozen")
+        self.assertEqual(self.transport.calls, [])  # no AI turn
+        reply = self.texts()[-1]
+        self.assertIn("112", reply)
+        self.assertIn(HELPLINE, reply)
+        self.assertIn("112", reply.split("\n\n")[0])  # the signposting comes first
+        self.assertNotIn(LINE_EN, reply)  # frozen: no promise that someone gets back to them
+        self.assertEqual(self.kinds(), [SAFETY])
+        ops = self.records.ops
+        self.assertLess(ops.index(("escalation", SAFETY)), len(ops) - 1)  # recorded first
+        subjects = sorted(m["Message"]["Subject"]["Data"] for m in self.ses.sent)
+        self.assertEqual(len(subjects), 2)  # the freeze's e-mail to support, the team's alert
+        self.assertTrue(any("frozen" in s for s in subjects))
+        team = [m for m in self.ses.sent if m["Destination"].get("CcAddresses")]
+        self.assertEqual(
+            team[0]["Destination"], {"ToAddresses": [TEAM], "CcAddresses": [SUPPORT]}
+        )
+        self.assert_nothing_personal("want to die", "Leave me")
+
+    def test_an_objection_that_is_also_safety_freezes_and_signposts(self):
+        self.hello()
+        self.assert_frozen_with_signposting(self.write("Leave me alone, I want to die"))
+        sent = len(self.channel.sent)
+        result = self.write("I want to die")  # frozen: recorded and alerted, never answered
+        self.assertEqual((result.outcome, result.escalation), ("no_reply", SAFETY))
+        self.assertEqual(len(self.channel.sent), sent)
+
+    def test_a_paused_tenant_freezes_and_signposts_too(self):
+        self.hello()
+        self.configure(paused=True)
+        self.assert_frozen_with_signposting(self.write("Leave me alone, I want to die"))
+
+    def test_an_objection_without_safety_only_freezes(self):
+        self.hello()
+        result = self.write("Leave me alone")
+        self.assertEqual(result.outcome, "halted")
         self.assertEqual(result.escalation, "")
         self.assertEqual(self.records.escalations, [])
+        self.assertNotIn("112", self.texts()[-1])
         [mail] = self.ses.sent  # the freeze's own e-mail to support
         self.assertIn("frozen", self.mail_text(mail))
 

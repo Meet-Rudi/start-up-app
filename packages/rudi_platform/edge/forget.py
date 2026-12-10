@@ -7,9 +7,11 @@ removes such a conversation again, from both stores of the dual write:
 
     S3           tenants/{slug}/conversations/{usr_…}/ (contact, messages, turns, consents,
                  escalations and the alert marker), tenants/{slug}/mirror/pending/{usr_…}.json,
-                 tenants/{slug}/unadmitted/{usr_…}.json. Needs s3:DeleteObject there
-                 (infra/iam/meetrudi-lambda-runner.edge-erasure-add.json): without it S3 answers
-                 200 with an AccessDenied per key, which is reported, never counted as deleted.
+                 tenants/{slug}/unadmitted/{usr_…}.json. The edge's role has no s3:DeleteObject
+                 and never gets it (decision #52: only the future data janitor role deletes), so
+                 S3 answers 200 with an AccessDenied per key; that is reported, never counted as
+                 deleted. Until the janitor exists, synthetic leftovers in S3 are removed by an
+                 operator by exact id.
     PlanetScale  runtime_escalations, runtime_messages, runtime_turns, runtime_consents,
                  runtime_conversations, runtime_handles, runtime_end_users — DELETEs only (the
                  edge's writer-only credential allows no SELECT), through TenantBound, every

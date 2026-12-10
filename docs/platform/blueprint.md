@@ -230,6 +230,17 @@ access pattern, behind `MemoryStore`:
   data-key caching.
 - Erasure API per end-user, cascading over state, memory, messages, vectors, snapshots, S3 and the
   alias vault, with a receipt. Chat-triggered deletion stays off (decision #17).
+- **Only the data janitor deletes (decision #52).** The roles that serve traffic or run the
+  platform (today `meetrudi-lambda-runner`; later every `meetrudi-tenant-*` and
+  `meetrudi-internal-*` role) write and append but never delete: deleting only removes content
+  that is no longer needed, never rewrites what was said or done, so the serving path has no
+  reason to hold that right. A dedicated **data janitor** (its own role, e.g.
+  `meetrudi-internal-{stage}-janitor`, and its own function) carries out every deletion: erasure
+  requests (recorded by the erasure API, then executed with the receipt), retention, offboarding
+  purges and cleanup of synthetic test data. Its role is the only one with `s3:DeleteObject` on
+  tenant data and with a PlanetScale credential meant for deletes. To build: the request record,
+  the janitor function and role, its receipt, and moving the edge's `forget` (synthetic
+  conversations only) onto it.
 - Retention per clone, enforced daily. Offboarding purge later.
 - CM data migrates (re-keyed from the global salt to CM's tenant salt) only once the PlanetScale
   backend is live; until then CM runs on the legacy store. Its S3 objects move from the legacy

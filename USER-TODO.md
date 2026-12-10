@@ -68,20 +68,25 @@
 - Tell Claude when done: Claude checks the dispatcher's logs for `arena.triggers` and that both
   arena triggers show `Disabled` while the arena is idle.
 
-### 7. Let the platform cockpit read AWS figures
+### 7. Let the platform cockpit read AWS figures (one policy to create and attach)
 
-- **Blocks:** the AWS figures in the cockpit: Lambda invocations, errors and slowest 5%
-  (Operations, Channels and AI), the concurrency quota and the stacks (Platform), AWS spend
-  (Costs and margin) and the arena strip (Skill factory). Until then those cards say
-  "USER-TODO #7"; every other page works.
-- **How:** [infra/iam/README.md](infra/iam/README.md) §10: add the six read-only statements in
-  [`meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
-  to the `meetrudi-lambda-runner` inline policy.
-- **State 2026-12-09:** done once, but the cockpit's self-check (run as the live role) still
-  had all five reads refused with "no identity-based policy allows": the statements did not
-  land on `meetrudi-lambda-runner`. The file now also has `cloudformation:ListStacks` in
-  `CockpitStacks` (AWS checks it for a list of all stacks); paste the current file.
-- Tell Claude when done: Claude runs the self-check (README §10) and reports each read.
+- **What it is for:** the cockpit runs as the role `meetrudi-lambda-runner`, and that role may
+  not yet read AWS's own figures. Until it can, these show "USER-TODO #7" instead of numbers:
+  Lambda runs, errors and speed, the concurrency limit, the stacks, AWS spend, the arena strip,
+  and in the AI services panel the Lambda peak and the e-mails sent against SES's daily quota.
+  Everything else works. The policy only reads; it changes nothing.
+- **How** (the same steps as the `meetrudi-deployer-tenant-keys` policy on 2026-12-09):
+  1. AWS console → IAM → **Policies** → **Create policy** → tab **JSON** → select everything in
+     the editor and replace it with the whole content of
+     [`infra/iam/meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
+     → **Next** → Policy name **`meetrudi-cockpit-reads`** → **Create policy**.
+  2. IAM → **Roles** → `meetrudi-lambda-runner` → **Add permissions** → **Attach policies** →
+     tick `meetrudi-cockpit-reads` → **Add permissions**.
+- **Why a new policy:** on 2026-12-09 the statements were to be pasted into the role's existing
+  inline policy, and they never landed there. A separate policy, pasted whole, avoids that. It
+  now also holds SES's quota (was #11).
+- Tell Claude when done: Claude runs the cockpit's self-check (infra/iam/README.md §10) and
+  reports each read.
 
 ### 8. Give the platform cockpit its name: admin.meetrudi.eu
 
@@ -105,50 +110,29 @@
      GoDaddy add a second **CNAME**: Name `admin`, Value that target, TTL 1 hour.
 - Tell Claude when done: Claude opens `https://admin.meetrudi.eu/` and checks sign-in there.
 
-### 9. Let the tenant edge delete a person's conversation from S3 (right to erasure)
+### 10. Give the cockpit OVH API keys, for OVH spend and credit (optional)
 
-- **Blocks:** erasure on the tenant edge (CLAUDE.md §5) and, today, the admin function's
-  `forget` of synthetic test conversations. On 2026-12-09 `forget` deleted the PlanetScale rows
-  but none of the S3 objects: `meetrudi-lambda-runner` has no `s3:DeleteObject` under
-  `tenants/`, and S3 answers such a delete with HTTP 200 and an AccessDenied per key. `forget`
-  now says so (`ok: false`, `s3_delete_failed`, the count per error code).
-- **How:** Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy → Edit → JSON →
-  paste the one statement in
-  [`infra/iam/meetrudi-lambda-runner.edge-erasure-add.json`](infra/iam/meetrudi-lambda-runner.edge-erasure-add.json)
-  into the existing `Statement` array → Save. It allows deletes only under
-  `tenants/*/conversations/`, `tenants/*/mirror/` and `tenants/*/unadmitted/` of the data bucket.
-- Tell Claude when done: Claude runs `forget` on a synthetic conversation and checks that the
-  objects are gone.
-
-### 10. Give the cockpit read-only OVH account keys (optional)
-
-- **Blocks:** only OVH's spend this month and its credit in the cockpit's "AI services: credits
-  and limits" panel (Channels and AI). The AI Endpoints key cannot see either. Until then that row
-  is "unknown" and says "USER-TODO #10"; the key check of every OVH endpoint works without it.
-- **How:**
-  1. Signed in to the OVH account that owns the AI Endpoints project, open
+- **What it is for:** only the "Spend this month" row of OVH in the cockpit's AI services panel
+  (Channels and AI). Everything else about OVH already works: the hourly check proves the AI
+  Endpoints key and reads its rate limits.
+- **Why the existing key is not enough:** Rudi's OVH key (`meetrudi-ovh-firstkey`) is an AI
+  Endpoints token. OVH's billing API does not accept it, nor a web login: it needs OVH's three
+  API values (application key, application secret, consumer key), plus the project id.
+- **How** (the user's choice of 2026-12-10: real credentials now, read-only later):
+  1. **If you already have OVH API keys** (an application key, secret and consumer key from
+     any earlier script or tool), use those and go to step 3. Full rights work too; read-only
+     is a nice-to-have for later.
+  2. Otherwise, signed in to the OVH account that owns the AI Endpoints project, open
      `https://eu.api.ovh.com/createToken/?GET=/cloud/project/*/usage/current&GET=/cloud/project/*/credit&GET=/cloud/project/*/credit/*`
-     → a name such as `meetrudi-cockpit`, validity *Unlimited* → Create. It gives an
-     application key, an application secret and a consumer key, all read-only (GET only).
-  2. The project id is the Public Cloud project's id (OVH console → Public Cloud → the project
-     → the id under its name).
-  3. AWS console, region eu-central-1 → Secrets Manager → Store a new secret → *Other type of
+     → a name such as `meetrudi-cockpit`, validity *Unlimited* → Create. It shows the three
+     values once; copy them. (This link already makes them read-only; it is no more work.)
+  3. The project id: OVH console → Public Cloud → the project → the id under its name.
+  4. AWS console, region eu-central-1 → Secrets Manager → Store a new secret → *Other type of
      secret* → Plaintext →
      `{"application_key": "…", "application_secret": "…", "consumer_key": "…", "project_id": "…"}`
      → name **`meetrudi/internal/prod/ovh-account`** → Store. The cockpit's role can already
      read it (`meetrudi*`).
 - Tell Claude when done: Claude reads the cockpit's next hourly check and reports the OVH rows.
-
-### 11. Let the cockpit read SES's sending quota (optional)
-
-- **Blocks:** only the "E-mails in 24 hours (SES)" row of the cockpit's AI services panel and
-  the `ses_quota` line of its self-check, which say "USER-TODO #11". Sending works without it.
-- **How:** Console → IAM → Roles → `meetrudi-lambda-runner` → its inline policy → Edit → JSON →
-  paste the one statement in
-  [`infra/iam/meetrudi-lambda-runner.cockpit-limits-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-limits-add.json)
-  (`ses:GetSendQuota`, read-only) into the existing `Statement` array → Save.
-- Tell Claude when done: Claude runs the cockpit's self-check (infra/iam/README.md §10) and
-  reports the SES read.
 
 ## Later (not needed before Phase 2)
 
@@ -173,8 +157,13 @@
   attached `meetrudi-deployer-tenant-keys`
   ([`infra/iam/rudi-deployer.tenant-keys-add.json`](infra/iam/rudi-deployer.tenant-keys-add.json));
   `python deploy.py tenant-keys-healthiest` then made Healthiest's KMS key and pseudonym salt.
-  The number 3 stays free so that the cockpit's references to #7, #10 and #11 keep pointing
-  at the right items.
+  The numbers 3, 9 and 11 stay free, so that the cockpit's references to #7 and #10 keep
+  pointing at the right items.
+- **Withdrawn (was #9), 2026-12-10: delete rights for the edge's role.** The user decided that
+  `meetrudi-lambda-runner` never gets delete rights; a dedicated data janitor role will do
+  erasure and cleanup (decision #52, blueprint §7.3). Its IAM file was removed.
+- **Merged into #7 (was #11), 2026-12-10: SES's sending quota for the cockpit.** One policy
+  (`meetrudi-cockpit-reads`) now holds every read the cockpit needs.
 - **PlanetScale prerequisites, DPA included (was #3), 2026-12-09.** The user confirmed that every
   PlanetScale prerequisite is met, so the edge mirrors tenant data into `meet-rudi-backbone`
   (decision #51).

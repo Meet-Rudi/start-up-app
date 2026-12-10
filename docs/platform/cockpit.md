@@ -218,7 +218,7 @@ provider's billing page as the action. Code: [limits.py](../../services/cockpit/
   | Groq (live, arena) | No billing API. The `x-ratelimit-*` headers of a one-token call per model: requests a day and tokens a minute. |
   | OVH AI Endpoints | No live count; the probe proves the key. Spend this month and credit need the OVH account API keys (USER-TODO #10). |
   | Mistral | Rate-limit headers, only while it is on in the route. |
-  | AWS | Lambda concurrency limit and 24-hour peak (USER-TODO #7); SES quota (USER-TODO #11). |
+  | AWS | Lambda concurrency limit and 24-hour peak, SES quota (both USER-TODO #7). |
 
 - **Levels**: warning at 80% used or under 7 days of credit, critical at 95% or under 2 days. A
   Twilio balance is judged by what is left (warning under 20, critical under 5) until 12 hours of

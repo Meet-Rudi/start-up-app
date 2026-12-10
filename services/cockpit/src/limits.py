@@ -29,7 +29,7 @@ What each provider's API can tell:
            secret and consumer key: USER-TODO #10.
   Mistral  The rate-limit headers of a one-token completion, only while it is on in the route.
   AWS      Lambda GetAccountSettings and the account's ConcurrentExecutions peak (USER-TODO #7);
-           SES GetSendQuota (USER-TODO #11).
+           SES GetSendQuota (USER-TODO #7).
 
 Privacy (CLAUDE.md §0): a probe sends the word "ping" and nothing of a person. Keys are read from
 Secrets Manager by name inside the Lambda. Logs carry source ids, hosts, HTTP statuses and error
@@ -70,7 +70,7 @@ ROUTE_KEY = "config/ai_endpoints.json"
 
 TODO_AWS = "USER-TODO #7"
 TODO_OVH = "USER-TODO #10"
-TODO_SES = "USER-TODO #11"
+TODO_SES = "USER-TODO #7"
 OVH_ACCOUNT_SECRET = "meetrudi/internal/prod/ovh-account"
 OVH_API = "https://eu.api.ovh.com/1.0"
 

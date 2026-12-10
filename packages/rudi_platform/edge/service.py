@@ -24,7 +24,9 @@ One inbound message, after routing and the tenant runtime (runtime.py):
     the turn                       de-identified text through TurnEngine.turn, as CM's platform
                                    path (chat_engine._on_platform + processor._reply_and_persist)
       halt                         freeze first, then the fixed acknowledgement, then an e-mail
-                                   to Rudi support with tenant slug, usr_ id and kind only
+                                   to Rudi support with tenant slug, usr_ id and kind only; a
+                                   halt that is also a safety message gets the crisis
+                                   signposting first, in the same message, and is escalated
       rate-limited / failed        the fixed "tired" / "error" reply
     escalations (escalation.py)    after admission, once the objection gate has had its say:
       safety                       no AI turn: crisis signposting + the hand-over line (also
@@ -695,11 +697,10 @@ class EdgeService:
         hold = contact.status if contact.status in NO_REPLY_STATUSES else ""
         if not hold and settings.paused:
             hit = _objection(masked, _identity_questions(rt))
-            if (
-                hit
-            ):  # safety is never paused (CM: the objection gate runs before the pause)
-                ack = rt.text("frozen_ack", locale, contact.persona_key)
-                return self._freeze(job, rt, contact, hit, ack, ref, now, result, None)
+            if hit:  # safety is never paused (CM: the objection gate runs before the pause)
+                return self._halt(
+                    job, rt, contact, hit, detection, locale, ref, now, result
+                )
             hold = "paused"
             if detection is not None and detection.kind == escalation.SAFETY:
                 return self._safety(
@@ -723,6 +724,13 @@ class EdgeService:
 
         # ---- escalations that replace the AI reply ----------------------------------------
         if detection is not None and detection.kind == escalation.SAFETY:
+            # A safety message never reaches the turn, so the objection gate's word lists run
+            # here: "leave me alone, I want to die" freezes and still gets the signposting.
+            hit = _objection(masked, _identity_questions(rt))
+            if hit:
+                return self._halt(
+                    job, rt, contact, hit, detection, locale, ref, now, result
+                )
             return self._safety(job, rt, contact, detection, locale, ref, now, result)
         if detection is not None and detection.kind == escalation.ASKS_FOR_PERSON:
             line = self._handover_line(rt, detection.kind, locale, contact.persona_key)
@@ -1029,8 +1037,9 @@ class EdgeService:
 
     # ---------------------------------------------------------------------------- escalations
     def _detect(self, rt: TenantRuntime, masked: str) -> escalation.Detection | None:
-        """What the message escalates to, or None. None too when the objection gate would halt
-        it (with the clone's own setting): the halt comes first, and freezes."""
+        """What the message escalates to, or None. When the objection gate would halt it (with
+        the clone's own setting) the halt comes first and freezes, so only a safety detection
+        survives: the freeze then carries the crisis signposting (`_halt`)."""
         try:
             found = self.detector.detect(masked)
         except Exception as e:  # noqa: BLE001 - a broken detector never stops a reply
@@ -1039,7 +1048,7 @@ class EdgeService:
             return None
         if found is None or found.kind not in ESCALATION_KINDS:
             return None
-        if _objection(masked, _identity_questions(rt)):
+        if found.kind != escalation.SAFETY and _objection(masked, _identity_questions(rt)):
             return None
         return found
 
@@ -1067,13 +1076,7 @@ class EdgeService:
     ) -> TurnResult:
         """No AI turn: the crisis signposting (112 and the clone's helpline) and the hand-over
         line. Recorded before anything is sent; the e-mail goes after the reply."""
-        helpline = str(
-            _skill_setting(rt, "crisis-signposting", "helpline_url", "")
-            or escalation.DEFAULT_HELPLINE
-        )
-        text = rt.text(
-            "crisis_signpost", locale, contact.persona_key, helpline=helpline
-        )
+        text = self._signpost(rt, locale, contact.persona_key)
         line = self._handover_line(rt, detection.kind, locale, contact.persona_key)
         if line:
             text = f"{text}\n\n{line}"
@@ -1084,6 +1087,43 @@ class EdgeService:
         )
         self._alert(rt, contact, record, told, now)
         out.reason = f"escalated:{detection.kind}"
+        return out
+
+    def _signpost(self, rt: TenantRuntime, locale: str, persona_key: str) -> str:
+        """The crisis signposting in `locale`: 112 and the clone's helpline."""
+        helpline = str(
+            _skill_setting(rt, "crisis-signposting", "helpline_url", "")
+            or escalation.DEFAULT_HELPLINE
+        )
+        return rt.text("crisis_signpost", locale, persona_key, helpline=helpline)
+
+    def _halt(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        hit: Mapping[str, Any],
+        detection: escalation.Detection | None,
+        locale: str,
+        ref: str,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> TurnResult:
+        """The objection gate's word lists halted the message: freeze, as always. When it is
+        also a safety message ("leave me alone, I want to die"), safety wins the wording: the
+        one message they get starts with the crisis signposting, the escalation is recorded
+        before anything is sent, and the tenant's team hears of it as well as Rudi support."""
+        ack = rt.text("frozen_ack", locale, contact.persona_key)
+        if detection is None or detection.kind != escalation.SAFETY:
+            return self._freeze(job, rt, contact, hit, ack, ref, now, result, None)
+        record = self._record_escalation(rt, contact, detection, None, now)
+        text = f"{self._signpost(rt, locale, contact.persona_key)}\n\n{ack}"
+        out = self._freeze(job, rt, contact, hit, text, ref, now, result, None)
+        self._alert(rt, contact, record,
+                    "the crisis signposting (112 and a helpline), then the note that Rudi "
+                    "stops messaging them (the objection gate froze the conversation)",
+                    now)  # fmt: skip
+        result.escalation = detection.kind
         return out
 
     def _handover(
