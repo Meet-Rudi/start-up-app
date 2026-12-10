@@ -23,12 +23,13 @@ One call, as CM's (services/call/src/ws.py) with the tenant's clone:
     setup     claim the attempt (first setup wins), link the socket to it, build the call brief
               from the WhatsApp conversation (their goal, restored, then scrubbed into the call's
               vault; the stage the check-in starts from), open: a short model-written greeting
+              with the AI disclosure before it (unless it says so itself); the call's memory
+              then says it was given, so the first reply does not introduce Rudi again
     prompt    scrub; the escalation detector (escalation.py, as on WhatsApp); the first utterance
-              is screened for an answerphone; one engine turn, speak. The AI disclosure is part
-              of the first reply (call-opening-and-greeting); when the model left it out, the
-              fixed disclosure goes first. The call ends when the journey concludes (they
-              committed, or time is up) or, in a farewell stage, on the turn they agree their
-              next step.
+              is screened for an answerphone; one engine turn, speak. When the opening was not
+              said, the first reply carries the disclosure. The call ends when the journey
+              concludes (they committed, or time is up) or, in a farewell stage, on the turn they
+              agree their next step.
       safety  no engine turn: the crisis signposting (112 and the clone's helpline) and the
               hand-over line, then hang up (the line must be free to call 112). Recorded first
               (EscalationRecord, the WhatsApp edge's record and e-mail), Rudi support in copy
@@ -173,6 +174,29 @@ AI_MENTION = re.compile(
     re.IGNORECASE,
 )
 CALL_STAGES = ("goal", "commit", "committed")
+# The opening says that Rudi is an AI. The call skill (call-opening-and-greeting) asks the model
+# to say it on its first reply unless the call's memory says it was given (DISCLOSED); without
+# that, the model introduced itself a second time ("Ik ben Rudi, een AI-assistent. … Heb ik het
+# goed begrepen?"). Once the opening said it, these notes join the call brief's (instruction
+# text for the model, never spoken as it is).
+DISCLOSED = "disclosed"
+INTRODUCED_NOTE = (
+    "Your greeting at the start of this call already told them that you are an AI assistant, "
+    "not a person. Do not introduce yourself or say what you are again unless they ask."
+)
+FIRST_REPLY_NOTE = (
+    "This is your first reply after that greeting: say in one short sentence why you are "
+    "calling, then carry on with this step."
+)
+# The fallback when the first reply introduces Rudi again all the same: its leading sentence,
+# when that is only the introduction, unless they asked who or what is calling.
+LEADING_SENTENCE = re.compile(r"\s*([^.!?]+[.!?]+)\s+(?=\S)")
+INTRODUCTION_MAX_WORDS = 8
+ASKS_WHO = re.compile(
+    r"\b(?:wie|who|wat ben|wat is dit|what are|what is this|robot|bot|computer|mens|human|"
+    r"persoon|person|real)\b",
+    re.IGNORECASE,
+)
 
 
 def _label(value: Any, default: str = "other") -> str:
@@ -184,6 +208,31 @@ def _label(value: Any, default: str = "other") -> str:
 def mentions_ai(text: str) -> bool:
     """Does a reply say Rudi is an AI (in any of the catalogue's languages)?"""
     return bool(AI_MENTION.search(text or ""))
+
+
+def drop_reintroduction(reply: str, persona: str, heard: str = "") -> str:
+    """`reply` without a leading sentence that only introduces `persona` as an AI again ("Ik
+    ben Rudi, een AI-assistent. …"), for a call whose opening has said it. Left as it is when
+    `heard` asks who or what is calling (or names them), when the sentence is the whole reply,
+    or when it says more than the introduction."""
+    found = LEADING_SENTENCE.match(reply or "")
+    asked = ASKS_WHO.search(heard) or mentions_ai(heard)
+    if not persona or found is None or asked or persona.lower() in heard.lower():
+        return reply
+    first = found.group(1)
+    intro = re.match(
+        r"(?:(?:hallo|hoi|hey|hi|hello|dag)\W+)?(?:ik ben|i\s*['’]?\s*m|i am|ich bin|"
+        rf"je suis)\s+{re.escape(persona)}\b",
+        first,
+        re.IGNORECASE,
+    )
+    if (
+        not intro
+        or not mentions_ai(first)
+        or len(first.split()) > INTRODUCTION_MAX_WORDS
+    ):
+        return reply
+    return reply[found.end() :]
 
 
 def speakable_url(url: str) -> str:
@@ -242,6 +291,18 @@ def _prepend_to_last_reply(state: Any, line: str) -> None:
         and history[-1].get("role") == "assistant"
     ):
         history[-1]["content"] = f"{line} {history[-1].get('content', '')}"
+
+
+def _drop_reintroduction_from_last_reply(state: Any, persona: str) -> None:
+    """The model's own copy of its reply (the last assistant entry), as it was spoken."""
+    history = getattr(state, "history", None)
+    if (
+        history
+        and isinstance(history[-1], dict)
+        and history[-1].get("role") == "assistant"
+    ):
+        content = str(history[-1].get("content", ""))
+        history[-1]["content"] = drop_reintroduction(content, persona)
 
 
 def _ok(body: str = "") -> dict[str, Any]:
@@ -802,6 +863,19 @@ class VoiceService:
         }
 
     @staticmethod
+    def _turn_brief(
+        config: Mapping[str, Any], seq: int, introduced: bool
+    ) -> dict[str, Any]:
+        """The call brief for turn `seq`. Once the opening said that Rudi is an AI, its notes
+        say so; on the first reply they ask for why Rudi is calling instead."""
+        if not introduced:
+            return dict(config)
+        notes = [str(config.get("notes") or "").strip(), INTRODUCED_NOTE]
+        if seq == 1:
+            notes.append(FIRST_REPLY_NOTE)
+        return {**config, "notes": " ".join(n for n in notes if n)}
+
+    @staticmethod
     def _seed_memory(
         state: ConversationState,
         whatsapp: Contact | None,
@@ -985,6 +1059,9 @@ class VoiceService:
             disclosed = True
         sent = call.relay.send(call.connection_id, say(spoken)) if spoken else False
         schema = rt.clone.memory_schema(CHANNEL_VOICE)
+        if sent and DISCLOSED in schema:
+            # Said: the call skill must not ask the model to say it on its first reply.
+            o.state.memory[DISCLOSED] = True
         gen = o.generation
         model = gen.endpoint if gen else ""
 
@@ -1097,6 +1174,8 @@ class VoiceService:
         state = from_flat(voice.state, schema)
         answered = timeline.parse(progress.get("answered_at")) or now
         elapsed = max(int((now - answered).total_seconds()), 0)
+        opening_disclosed = bool(progress.get("disclosed"))
+        brief = self._turn_brief(config, seq, opening_disclosed)
         turn_id = new_id(Cat.TURN)
         started = self.monotonic()
         try:
@@ -1110,7 +1189,7 @@ class VoiceService:
                 now=now,
                 persona_key=voice.persona_key,
                 end_user=call.user_id,
-                context=self._context(config, vault, engine, elapsed),
+                context=self._context(brief, vault, engine, elapsed),
             )
         except AIError as e:
             reason = (
@@ -1138,6 +1217,13 @@ class VoiceService:
                                 state.stage, latency, guard)  # fmt: skip
         record = self._record_escalation(rt, voice, detection, turn_id, now)
         spoken, told = o.reply, "Rudi's usual reply on the call"
+        if seq == 1 and opening_disclosed and spoken:
+            persona = rt.persona_name(voice.persona_key)
+            trimmed = drop_reintroduction(spoken, persona, masked)
+            if trimmed != spoken:
+                spoken = trimmed
+                _drop_reintroduction_from_last_reply(o.state, persona)
+                guard["reintroduction"] = "dropped"
         if record is not None and record.kind == escalation.MEDICAL_QUESTION and spoken:
             line = self._handover_line(rt, record.kind, language, voice.persona_key)
             if line:
@@ -1147,7 +1233,6 @@ class VoiceService:
                     "Rudi's usual reply on the call (results, medication and the plan are for "
                     f"the care team), then: {line}"
                 )
-        opening_disclosed = bool((voice.extra.get("call") or {}).get("disclosed"))
         if seq == 1 and spoken and not opening_disclosed and not mentions_ai(spoken):
             disclosure = rt.text("call_disclosure", language, voice.persona_key)
             spoken = f"{disclosure} {spoken}"

@@ -99,10 +99,26 @@ freeze.
   socket, builds the call brief from the WhatsApp conversation (goal restored with WhatsApp's vault,
   masked again with the call's; the stage the check-in starts from: `commit`/`committed` with a goal,
   else `goal`), then a short model-written opening in the person's language (`greet_locale`).
+  **The opening says that Rudi is an AI:** the catalogue's `call_disclosure` goes before the
+  model's greeting unless the greeting already says it ("Even voor de duidelijkheid: ik ben Rudi,
+  een AI-assistent, geen mens. Hallo, hoe gaat het?").
+- **No second introduction** (checkpoint 3): once the opening was said, the call's memory says
+  the disclosure was given (`disclosed`, the field of `call-opening-and-greeting`). Before, the
+  edge left it unset, so on the first reply that skill still told the model "you have not yet
+  told them what you are: say you are Rudi, an AI assistant, say why you are calling, summarise
+  their topic and ask whether you got it right", and the model introduced itself again and
+  asked "Heb ik het goed begrepen?" about nothing. Now the call brief's notes say instead that
+  the greeting already said it (do not introduce yourself again unless they ask) and, on the first
+  reply only, to say in one sentence why Rudi is calling. Fallback: a first reply that still
+  opens with only "Ik ben Rudi, een AI-assistent." loses that sentence (spoken and in the model's
+  history; turn guard `reintroduction: dropped`), unless they asked who or what is calling. The
+  skill and CM's calls are unchanged (the edge sets the field; CM's live brain and its clone keep
+  disclosing on the first turn).
 - **prompt:** scrub, escalation check (§6), answerphone screen on the first utterance, one engine
-  turn on channel `voice`, speak. The AI disclosure is part of the first reply; when the model left
-  it out, the catalogue's `call_disclosure` goes first. The call ends when the journey concludes (they
-  committed) or, in `committed`, on the turn they agree their next step.
+  turn on channel `voice`, speak. When the opening was not said (the socket refused it), nothing
+  marks the disclosure as given: the skill asks for it on the first reply, and the catalogue's
+  `call_disclosure` goes first if the model left it out. The call ends when the journey concludes
+  (they committed) or, in `committed`, on the turn they agree their next step.
 - **Failures:** one failed turn says `call_lost_thread`; two in a row or a failed opening say
   `call_pause` and hang up (outcome `ours`: not a check-in, retried like no answer).
 - **Stop:** the objection gate (wrong number, opt-out, hostility) freezes the voice conversation,
@@ -179,6 +195,12 @@ Decided (user, 2026-12-10):
 - **Cadence:** done. `cadence.py` counts a connected call (`extra["voice"]["call_times"]` on
   the WhatsApp contact) as one of the week's check-ins, starts the minimum gap from it and ends
   the unanswered streak.
+
+Polish:
+
+- **The first reply re-introduced Rudi** ("Ik ben Rudi, een AI-assistent. … Heb ik het goed
+  begrepen?"): done in the edge, without touching the shared call skill or `services/call` (§4,
+  "No second introduction").
 
 Nice to have (later, not before the app is ready elsewhere):
 
