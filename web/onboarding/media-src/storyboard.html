@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Welcome video storyboard · Rudi</title>
+  <!-- Source of web/onboarding/media/welcome.*: record_video.py records this canvas.
+       Open it in a browser to preview the animation. Only local files are loaded. -->
+  <link rel="stylesheet" href="../../brand/rudi-brand.css">
+  <style>
+    body {
+      display: grid;
+      place-items: center;
+      align-content: center;
+      gap: 20px;
+      min-height: 100vh;
+      padding: 24px;
+    }
+    #stage {
+      width: min(100%, 1280px);
+      height: auto;
+      border-radius: var(--radius-panel);
+      box-shadow: 0 0 0 1px var(--hairline);
+    }
+  </style>
+</head>
+<body>
+  <canvas id="stage" width="1280" height="720" role="img"
+    aria-label="Welcome video: the road from your choices to launch day"></canvas>
+  <button class="r-btn" type="button" id="play" disabled>Play</button>
+  <script src="storyboard.js"></script>
+</body>
+</html>

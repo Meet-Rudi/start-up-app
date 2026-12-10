@@ -64,3 +64,6 @@ deploy.local.json
 
 # Playwright MCP scratch output (page snapshots, console logs) — never source.
 .playwright-mcp/
+
+# welcome-zone: the built layer (build_layer.py)
+services/welcome-zone/layer/

@@ -1,16 +1,16 @@
 /*
- * The welcome zone (tenant onboarding), MOCK-UP. One step at a time, each "saved" in this tab
- * only: no request leaves the page and nothing is stored. The live page saves each step to the
+ * The welcome zone (tenant onboarding), MOCK-UP. One step at a time, each "saved" in this tab only;
+ * the one request the page makes is a voice sample, from the welcome-zone service
+ * (services/welcome-zone) when someone presses play. The live page saves each step to the
  * onboarding case (db/migrations/0005_tenant_onboarding.sql) and takes its strings from the i18n
  * catalogue. Design: docs/onboarding/welcome-zone.md.
- *
- * Every default below stands for "from the tenant's request" or "our suggestion", as the tags on
- * the page say.
  */
 (() => {
   "use strict";
 
-  const ORG = "Example Clinic";
+  const meta = (n) => (document.querySelector(`meta[name="${n}"]`) || {}).content || "";
+  const ORG = meta("rudi-org") || "Example Clinic";
+  const SAMPLES = meta("rudi-samples").replace(/\/+$/, "");
   const ACCOUNT = "you@example.org";
 
   const STEPS = [
@@ -78,32 +78,20 @@
     ],
   };
 
-  // The voice line-up (registry_voices). Illustrative names and notes.
+  // The call voices (services/welcome-zone/src/voices.json; registry_voices). Each one says the
+  // same sentence, recorded on a real call; the sample comes from the welcome-zone service.
   const VOICES = {
     nl: [
-      { key: "nl-be-luk", name: "Luk", note: "Warm and calm · Flemish", suggested: true },
-      { key: "nl-be-noor", name: "Noor", note: "Bright and friendly · Flemish" },
-      { key: "nl-nl-daan", name: "Daan", note: "Steady and clear · Dutch (Netherlands)" },
+      { key: "nl-luk", name: "Luk", note: "Flemish, warm, male", suggested: true },
+      { key: "nl-lisa", name: "Lisa", note: "Flemish, calm, female" },
     ],
     en: [
-      { key: "en-us-sam", name: "Sam", note: "Friendly and relaxed · American", suggested: true },
-      { key: "en-gb-eve", name: "Eve", note: "Calm and clear · British" },
-      { key: "en-gb-theo", name: "Theo", note: "Warm and low · British" },
+      { key: "en-journey", name: "Journey", note: "American, relaxed, male", suggested: true },
+      { key: "en-amy", name: "Amy", note: "British, bright, female" },
+      { key: "en-luk", name: "Luk", note: "The same voice as in Dutch, male" },
     ],
-    fr: [
-      { key: "fr-be-lea", name: "Léa", note: "Warm · Belgian French", suggested: true },
-      { key: "fr-fr-hugo", name: "Hugo", note: "Calm · French" },
-    ],
-    de: [
-      { key: "de-de-jonas", name: "Jonas", note: "Friendly · German", suggested: true },
-      { key: "de-de-mia", name: "Mia", note: "Clear · German" },
-    ],
-  };
-  const SAMPLE = {
-    en: "Hi, it’s Rudi. I’m calling about the plan you made with your care team. Do you have five minutes?",
-    nl: "Hoi, met Rudi. Ik bel even over het plan dat je met je zorgteam maakte. Heb je vijf minuutjes?",
-    fr: "Bonjour, c’est Rudi. Je vous appelle au sujet du plan fait avec votre équipe de soins. Vous avez cinq minutes ?",
-    de: "Hallo, hier ist Rudi. Ich rufe wegen des Plans an, den Sie mit Ihrem Behandlungsteam gemacht haben. Haben Sie fünf Minuten?",
+    fr: [],
+    de: [],
   };
 
   const NUDGE_WINDOWS = [
@@ -111,16 +99,15 @@
     { key: "midday", label: "around midday", from: "12:00", to: "14:00" },
     { key: "afternoon", label: "in the afternoon", from: "14:00", to: "17:00" },
     { key: "evening", label: "in the early evening", from: "17:00", to: "20:00" },
-    { key: "any", label: "at any time in your hours", from: null, to: null },
+    { key: "any", label: "at any time", from: null, to: null },
   ];
   const QUIET_LABEL = { 24: "a day", 48: "2 days", 72: "3 days", 120: "5 days", 168: "a week" };
-  const NUDGE_COUNT_LABEL = { 1: "once", 2: "at most twice", 3: "at most three times" };
-  const SLOT_NAMES = ["First nudge", "Second nudge", "Third nudge"];
+  const NUDGE_COUNT_LABEL = { 1: "once", 2: "at most twice", 3: "at most 3 times" };
 
   const DOCS = {
     terms: {
       title: "Terms of service",
-      meta: "Version 2026-12 · Meet Rudi and Example Clinic",
+      meta: `Version 2026-12 · Meet Rudi and ${ORG}`,
       points: [
         "What we deliver: Rudi, his channels, and support from our team.",
         "What Rudi is not: no medical device, and no medical advice.",
@@ -132,7 +119,7 @@
       title: "Data processing agreement",
       meta: "Version 2026-12 · GDPR article 28",
       points: [
-        "Example Clinic is the controller; Meet Rudi is the processor.",
+        `${ORG} is the controller; Meet Rudi is the processor.`,
         "Personal data is processed and stored in the EU only.",
         "Erasure on request, across every store, with a receipt.",
         "Our support staff read a conversation only for support or an incident: logged, and visible to you.",
@@ -182,11 +169,12 @@
     getToKnow: "chat",
     voices: {}, // locale -> voice key
     playing: null,
-    dpaSigner: "", // the e-mail a DPA to sign goes to, if they asked for one
+    dpaSigner: "",
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
   const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+  const SVG = "http://www.w3.org/2000/svg";
   const el = (tag, props = {}, ...children) => {
     const node = document.createElement(tag);
     for (const [k, v] of Object.entries(props)) {
@@ -198,10 +186,21 @@
     for (const c of children) if (c) node.append(c);
     return node;
   };
+  // An icon or flag from the page's sprite.
+  const icon = (id, cls = "ob-i") => {
+    const svg = document.createElementNS(SVG, "svg");
+    svg.setAttribute("class", cls);
+    svg.setAttribute("aria-hidden", "true");
+    const use = document.createElementNS(SVG, "use");
+    use.setAttribute("href", "#" + id);
+    svg.append(use);
+    return svg;
+  };
+  const flag = (loc, cls = "ob-flag") => icon("flag-" + loc, cls);
   const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const fill = (text) => text.replaceAll("{org}", ORG);
-  const minutes = (hhmm) => {
-    const [h, m] = hhmm.split(":").map(Number);
+  const minutes = (t) => {
+    const [h, m] = t.split(":").map(Number);
     return h * 60 + m;
   };
   const hhmm = (min) => `${String(Math.floor(min / 60)).padStart(2, "0")}:${String(min % 60).padStart(2, "0")}`;
@@ -215,10 +214,11 @@
     state.ownGreeting[loc] ??= "";
     state.ownNudges[loc] ??= [];
     state.nudges[loc] ??= NUDGES[loc].map((n) => n.key);
-    state.voices[loc] ??= (VOICES[loc].find((v) => v.suggested) || VOICES[loc][0]).key;
+    const line = VOICES[loc];
+    if (line.length) state.voices[loc] ??= (line.find((v) => v.suggested) || line[0]).key;
   }
 
-  // --------------------------------------------------------------------- status line
+  // --------------------------------------------------------------------- status toast
   let statusTimer = 0;
   function say(text) {
     const box = $("#ob-status");
@@ -227,11 +227,11 @@
     clearTimeout(statusTimer);
     statusTimer = setTimeout(() => {
       box.hidden = true;
-    }, 9000);
+    }, 6000);
   }
   const now = () => new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-  // ------------------------------------------------------------------ steps, progress
+  // -------------------------------------------------------------- the one progress bar
   const furthest = () => {
     const i = STEPS.findIndex((s) => !state.saved.has(s.key));
     return i === -1 ? DONE : i;
@@ -243,32 +243,24 @@
     STEPS.forEach((s, i) => {
       const done = state.saved.has(s.key);
       const current = i === state.current;
-      const reachable = done || i <= furthest();
-      const item = el(reachable && !current ? "button" : "span", {
-        class: "r-steps__item" + (done ? " is-done" : "") + (!done && !current ? " is-todo" : ""),
-      });
-      if (item.tagName === "BUTTON") {
-        item.type = "button";
-        item.dataset.goto = String(i);
+      const reachable = (done || i <= furthest()) && !current;
+      const seg = el(reachable ? "button" : "span", { class: "ob-progress__seg" + (done ? " is-done" : "") });
+      if (reachable) {
+        seg.type = "button";
+        seg.dataset.goto = String(i);
       }
-      if (current) item.setAttribute("aria-current", "step");
-      item.append(
-        el("span", { class: "r-steps__mark", text: String(i + 1) }),
-        el("span", { class: "r-steps__label", text: s.label }),
-        el("span", { class: "r-steps__state", text: current ? "Now" : done ? "Saved" : "" }),
-      );
-      list.append(el("li", {}, item));
+      if (current) seg.setAttribute("aria-current", "step");
+      seg.append(el("span", { class: "r-visually-hidden", text: `${i + 1}. ${s.label}${done ? ", saved" : ""}` }));
+      list.append(el("li", {}, seg));
     });
-    const pct = Math.round((state.saved.size / STEPS.length) * 100);
-    $("#ob-progress-bar").style.width = pct + "%";
-    $("#ob-progress").setAttribute("aria-valuenow", String(pct));
-    $("#ob-progress-step").textContent =
-      state.current === DONE ? `All ${STEPS.length} steps` : `Step ${state.current + 1} of ${STEPS.length}`;
-    $("#ob-progress-pct").textContent = `${pct}% saved`;
+    $("#ob-step-label").textContent =
+      state.current === DONE ? "Done" : `Step ${state.current + 1} of ${STEPS.length} · ${STEPS[state.current].label}`;
   }
 
   function show(index, focus = true) {
     stopSample();
+    const video = $("#ob-video");
+    if (index !== 0 && video && !video.paused) video.pause();
     state.current = index;
     STEPS.forEach((s, i) => {
       $(`#step-${s.key}`).hidden = i !== index;
@@ -284,40 +276,37 @@
     }
   }
 
-  // ------------------------------------------------------------------ 1 welcome: video
-  function videoNote(chapter) {
-    const note = $("#ob-video-note");
-    note.textContent =
-      (chapter ? `“${chapter}”: ` : "") +
-      "in the live welcome zone the video plays here, about three minutes with subtitles in Dutch and English, served from our EU hosting (never YouTube).";
-    note.hidden = false;
-  }
-
   // ----------------------------------------------------------------- 2 the character
   function renderCharacter() {
     const note = $("#ob-change-note");
     const button = $("#ob-confirm-character");
-    if (state.persona === "change_asked") {
-      note.textContent = `You asked for a change at ${state.changeAskedAt}. We reply within two working days, and you can carry on in the meantime.`;
-      note.hidden = false;
-      button.textContent = "Continue";
-    } else {
-      note.hidden = true;
-      button.textContent = "Looks right, continue";
-    }
+    const asked = state.persona === "change_asked";
+    note.hidden = !asked;
+    if (asked) note.textContent = `Change asked at ${state.changeAskedAt}. We reply within two working days; carry on meanwhile.`;
+    button.firstChild.textContent = asked ? "Continue " : "Looks right ";
   }
 
   // ----------------------------------------------------------- 3 languages and hello
+  function renderLocales() {
+    const box = $("#ob-locales");
+    box.textContent = "";
+    for (const loc of LANG_ORDER) {
+      const input = el("input", { type: "checkbox", name: "locales", value: loc, checked: state.locales.includes(loc) });
+      box.append(el("label", { class: "ob-tile ob-tile--lang", lang: loc }, input, flag(loc, "ob-flag ob-flag--lg"), el("strong", { text: LANGS[loc] })));
+    }
+  }
+
   function renderLanguages() {
     $$('#ob-locales input[name="locales"]').forEach((box) => {
       box.checked = state.locales.includes(box.value);
     });
     const seg = $("#ob-primary");
-    $$("label", seg).forEach((l) => l.remove());
-    LANG_ORDER.filter((l) => state.locales.includes(l)).forEach((loc) => {
+    seg.textContent = "";
+    for (const loc of LANG_ORDER.filter((l) => state.locales.includes(l))) {
       const input = el("input", { type: "radio", name: "primary", value: loc, checked: loc === state.primary });
-      seg.append(el("label", {}, input, el("span", { text: LANGS[loc] })));
-    });
+      seg.append(el("label", { lang: loc }, input, flag(loc), el("span", { text: LANGS[loc] })));
+    }
+    $("#ob-primary-wrap").hidden = state.locales.length < 2;
     $$('input[name="first_contact"]').forEach((r) => {
       r.checked = r.value === state.firstContact;
     });
@@ -328,78 +317,67 @@
 
   function renderTabs(box, active, kind) {
     box.textContent = "";
-    ordered(state.locales).forEach((loc) => {
-      box.append(
-        el("button", {
-          type: "button",
-          class: "ob-tab",
-          role: "tab",
-          "aria-selected": String(loc === active),
-          "data-tab": kind,
-          "data-locale": loc,
-          text: LANGS[loc],
-        }),
+    box.hidden = state.locales.length < 2;
+    for (const loc of ordered(state.locales)) {
+      const tab = el(
+        "button",
+        { type: "button", class: "ob-tab", role: "tab", "aria-selected": String(loc === active), "data-tab": kind, "data-locale": loc },
+        flag(loc),
+        el("span", { text: LANGS[loc] }),
       );
-    });
+      tab.tabIndex = loc === active ? 0 : -1;
+      box.append(tab);
+    }
   }
 
-  function greetingText(loc) {
-    if (state.greeting[loc] === "own") return state.ownGreeting[loc] || "";
-    return fill(GREETINGS[loc].find((g) => g.key === state.greeting[loc]).text);
-  }
+  const greetingText = (loc) =>
+    state.greeting[loc] === "own" ? state.ownGreeting[loc] : fill(GREETINGS[loc].find((g) => g.key === state.greeting[loc]).text);
 
   function renderHello() {
     const loc = state.helloTab;
     const box = $("#ob-hello-choices");
-    $$("label", box).forEach((l) => l.remove());
-    [...GREETINGS[loc], { key: "own", label: "Write your own", text: "" }].forEach((g) => {
-      const input = el("input", { type: "radio", name: "greeting", value: g.key, checked: state.greeting[loc] === g.key });
-      const body = el("span", {}, el("span", { class: "ob-choice-text", text: g.label }));
-      if (g.key === GREETINGS[loc][0].key) body.append(el("small", { text: "Our suggestion" }));
-      if (g.key === "own") body.append(el("small", { text: "Our team checks it before Rudi uses it." }));
-      box.append(el("label", { class: "r-choice" }, input, body));
-    });
+    box.textContent = "";
+    box.lang = loc;
+    const option = (value, label, extra) => {
+      const input = el("input", { type: "radio", name: "greeting", value, checked: state.greeting[loc] === value });
+      return el("label", { class: "ob-option" }, input, extra, el("span", { text: label }));
+    };
+    GREETINGS[loc].forEach((g) => box.append(option(g.key, g.label)));
+    box.append(option("own", "Write your own", icon("i-pencil", "ob-i ob-i--sm")));
     const own = state.greeting[loc] === "own";
-    $("#ob-own-greeting-field").hidden = !own;
+    $("#ob-own-wrap").hidden = !own;
     const area = $("#ob-own-greeting");
-    if (own && area.value !== state.ownGreeting[loc]) area.value = state.ownGreeting[loc];
+    area.value = state.ownGreeting[loc];
     area.lang = loc;
     renderHelloPreview();
   }
 
   function renderHelloPreview() {
     const loc = state.helloTab;
-    const text = greetingText(loc);
-    const chat = $("#ob-hello-preview");
-    chat.textContent = "";
-    chat.lang = loc;
-    if (state.firstContact === "person_first") {
-      chat.append(el("p", { class: "r-bubble r-bubble--user", text: { nl: "Hallo", en: "Hi", fr: "Bonjour", de: "Hallo" }[loc] }));
-    }
-    chat.append(el("p", { class: "r-bubble", text: text || "…" }));
-
+    const text = greetingText(loc).trim();
+    const bubble = $("#ob-hello-preview");
+    bubble.textContent = text || "…";
+    bubble.lang = loc;
     const checks = [
-      ["Says Rudi is an AI", /(^|[^A-Za-zÀ-ÿ])(AI|IA|KI)([^A-Za-zÀ-ÿ]|$)/.test(text)],
-      ["Names your programme", text.includes(ORG)],
-      ["Ends with one easy question", /\?\s*\S{0,2}$/.test(text.trim())],
-      ["Short enough to read at a glance", text.length > 0 && text.length <= 400],
+      ["Says he is an AI", /\b(AI|KI|IA)\b/.test(text)],
+      [`Names ${ORG}`, text.includes(ORG)],
+      ["Ends with a question", /\?\s*$/.test(text)],
+      ["Short", text.length > 0 && text.length <= 400],
     ];
     const list = $("#ob-hello-checks");
     list.textContent = "";
     for (const [label, ok] of checks) {
-      list.append(el("li", { class: ok ? "is-ok" : "", text: label + (ok ? "" : " (not yet)") }));
+      list.append(el("li", { class: ok ? "" : "is-off" }, icon(ok ? "i-check" : "i-x", "ob-i ob-i--sm"), el("span", { text: label })));
     }
-
     const own = state.greeting[loc] === "own";
     const rudiFirst = state.firstContact === "rudi_first";
-    const waits = " Rudi writes to no one until their numbers are with us, with their consent.";
     $("#ob-hello-approval").textContent = own
       ? rudiFirst
-        ? "Our team checks your text, then it goes to Meta for approval, usually within a day." + waits
-        : "Our team checks your text within two working days. Meta doesn’t need to: Rudi sends it as his reply."
+        ? "We check your text, then Meta approves it, usually within a day."
+        : "We check your text within two working days."
       : rudiFirst
-        ? "Already approved by Meta on Rudi’s WhatsApp number." + waits
-        : "Ready to use. Rudi sends it as his first reply, so WhatsApp needs no approval.";
+        ? "Approved by Meta. Rudi writes to no one until their numbers are in, with consent."
+        : "Ready to use: Rudi sends it as his first reply.";
   }
 
   // ------------------------------------------------------------------------ 4 rhythm
@@ -438,7 +416,7 @@
     $("#ob-quiet-after").value = String(state.quietAfter);
     $("#ob-nudge-max").value = String(state.nudgeMax);
 
-    // Nudge windows that fit inside the hours; a window that no longer fits falls back to "any".
+    // Nudge windows that fit inside the hours; one that no longer fits falls back to "any".
     const win = $("#ob-nudge-window");
     win.textContent = "";
     for (const w of NUDGE_WINDOWS) {
@@ -471,9 +449,7 @@
     if (span) seg("ob-clock__nudge", span[0], span[1]);
   }
 
-  function nudgeOptions(loc) {
-    return [...NUDGES[loc], ...state.ownNudges[loc]];
-  }
+  const nudgeOptions = (loc) => [...NUDGES[loc], ...state.ownNudges[loc]];
 
   function renderNudges() {
     const loc = state.nudgeTab;
@@ -484,27 +460,23 @@
     for (let i = 0; i < state.nudgeMax; i += 1) {
       const id = `ob-nudge-${i}`;
       const select = el("select", { class: "r-select", id, "data-slot": String(i) });
-      for (const o of options) {
-        select.append(el("option", { value: o.key, text: o.own ? `${o.label} · waiting for Meta` : o.label }));
-      }
+      for (const o of options) select.append(el("option", { value: o.key, text: o.label }));
       select.value = state.nudges[loc][i] || options[Math.min(i, options.length - 1)].key;
       state.nudges[loc][i] = select.value;
       const chosen = options.find((o) => o.key === select.value);
       const tag = chosen.own
-        ? el("span", { class: "ob-tag ob-tag--wait", text: "Waiting for Meta" })
-        : el("span", { class: "ob-tag ob-tag--ok", text: "Approved" });
+        ? el("span", { class: "ob-tag ob-tag--wait" }, icon("i-clock", "ob-i ob-i--sm"), el("span", { text: "Waiting for Meta" }))
+        : el("span", { class: "ob-tag ob-tag--ok" }, icon("i-check", "ob-i ob-i--sm"), el("span", { text: "Approved" }));
       box.append(
         el(
           "div",
-          { class: "ob-nudge-slot" },
-          el("div", { class: "ob-nudge-slot__head" }, el("label", { class: "r-label", for: id, text: SLOT_NAMES[i] }), tag),
+          { class: "ob-slot" },
+          el("div", { class: "ob-slot__head" }, el("label", { class: "r-label", for: id, text: `Nudge ${i + 1}` }), tag),
           select,
           el("p", { class: "r-bubble", text: chosen.text }),
         ),
       );
     }
-    $("#ob-own-nudge-lang").textContent = `(${LANGS[loc]})`;
-    $("#ob-own-nudge-text").lang = loc;
   }
 
   // ------------------------------------------------------------------------- 5 voice
@@ -512,72 +484,79 @@
     $$('input[name="get_to_know"]').forEach((r) => {
       r.checked = r.value === state.getToKnow;
     });
-    $("#ob-voice-lead").textContent =
-      state.getToKnow === "call"
-        ? "Used on every call: the get-to-know call and the check-in calls people ask for. Each voice reads the same sentence, so you can compare."
-        : "Used when someone asks Rudi to call them for a check-in. Each voice reads the same sentence, so you can compare.";
     const groups = $("#ob-voice-groups");
     groups.textContent = "";
     for (const loc of ordered(state.locales)) {
+      const group = el("div", { class: "ob-voice-lang", lang: loc }, el("p", { class: "ob-voice-lang__h" }, flag(loc), el("span", { text: LANGS[loc] })));
+      if (!VOICES[loc].length) {
+        group.append(el("p", { class: "ob-later", text: "Calls in this language come later; Rudi chats in it on WhatsApp." }));
+        groups.append(group);
+        continue;
+      }
       const grid = el("div", { class: "ob-voices", role: "radiogroup", "aria-label": `Voice for ${LANGS[loc]}` });
       for (const v of VOICES[loc]) {
-        const input = el("input", { type: "radio", name: `voice-${loc}`, value: v.key, checked: state.voices[loc] === v.key });
+        const id = `voice-${v.key}`;
+        const input = el("input", { type: "radio", name: `voice-${loc}`, value: v.key, id, checked: state.voices[loc] === v.key });
         input.dataset.locale = loc;
-        const text = el("span", {}, el("strong", { text: v.name }), el("small", { text: v.note }));
-        if (v.suggested) text.append(el("span", { class: "ob-tag", text: "Our suggestion" }));
-        const wave = el("span", { class: "ob-wave", "aria-hidden": "true" });
-        for (let i = 0; i < 5; i += 1) wave.append(el("i"));
-        const icon = el("span", { class: "ob-listen__icon", "aria-hidden": "true" });
-        icon.innerHTML =
-          '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6 3.5v17a1 1 0 0 0 1.5.9l14-8.5a1 1 0 0 0 0-1.8l-14-8.5A1 1 0 0 0 6 3.5Z"/></svg>';
-        const listen = el(
-          "button",
-          { type: "button", class: "ob-listen", "data-listen": v.key, "aria-pressed": "false" },
-          icon,
-          el("span", { class: "ob-listen__label", text: `Listen to ${v.name}` }),
-          wave,
-        );
-        grid.append(el("div", { class: "ob-voice" }, el("label", {}, input, text), listen));
+        const play = el("button", { type: "button", class: "ob-play", "data-listen": v.key, "aria-pressed": "false", "aria-label": `Listen to ${v.name}` });
+        play.append(icon("i-play", "ob-i ob-i--go"), icon("i-stop", "ob-i ob-i--stop"));
+        const label = el("label", { for: id }, el("strong", { text: v.name }), el("small", { text: v.note }));
+        grid.append(el("div", { class: "ob-voice" }, play, input, label));
       }
-      groups.append(
-        el(
-          "div",
-          { class: "ob-voice-lang", lang: loc },
-          el("h4", { text: LANGS[loc] }),
-          el("p", { class: "ob-sample", text: `Every voice reads: “${SAMPLE[loc]}”` }),
-          grid,
-        ),
-      );
+      group.append(grid);
+      groups.append(group);
     }
   }
 
-  let sampleTimer = 0;
+  // The samples: fetched from the welcome-zone service on the first press, then kept as blobs.
+  const audio = new Audio();
+  const fetched = new Map(); // voice key -> object URL
   function stopSample() {
-    clearTimeout(sampleTimer);
+    audio.pause();
     if (!state.playing) return;
     const btn = $(`[data-listen="${state.playing}"]`);
     if (btn) {
       btn.setAttribute("aria-pressed", "false");
-      btn.closest(".ob-voice").classList.remove("is-playing");
-      const name = btn.querySelector(".ob-listen__label");
-      name.textContent = name.textContent.replace(/^Stop /, "Listen to ");
+      btn.classList.remove("is-loading");
+      btn.style.setProperty("--p", "0");
     }
     state.playing = null;
   }
 
-  function playSample(btn) {
+  async function playSample(btn) {
     const key = btn.dataset.listen;
     const again = state.playing === key;
     stopSample();
     if (again) return;
+    if (!SAMPLES) {
+      say("Voice samples are not connected in this copy.");
+      return;
+    }
     state.playing = key;
     btn.setAttribute("aria-pressed", "true");
-    btn.closest(".ob-voice").classList.add("is-playing");
-    const name = btn.querySelector(".ob-listen__label");
-    name.textContent = name.textContent.replace(/^Listen to /, "Stop ");
-    say(`Playing ${name.textContent.replace(/^Stop /, "")}’s sample. Mock-up: no sound plays here.`);
-    sampleTimer = setTimeout(stopSample, 6000);
+    try {
+      let url = fetched.get(key);
+      if (!url) {
+        btn.classList.add("is-loading");
+        const res = await fetch(`${SAMPLES}/voice-sample?voice=${encodeURIComponent(key)}`);
+        if (!res.ok) throw new Error(String(res.status));
+        url = URL.createObjectURL(await res.blob());
+        fetched.set(key, url);
+        btn.classList.remove("is-loading");
+      }
+      if (state.playing !== key) return; // stopped while it loaded
+      audio.src = url;
+      await audio.play();
+    } catch {
+      if (state.playing === key) stopSample();
+      say("That sample didn’t load. Try again in a moment.");
+    }
   }
+  audio.addEventListener("timeupdate", () => {
+    const btn = state.playing && $(`[data-listen="${state.playing}"]`);
+    if (btn && audio.duration) btn.style.setProperty("--p", String(audio.currentTime / audio.duration));
+  });
+  audio.addEventListener("ended", stopSample);
 
   // ------------------------------------------------------------------------- summary
   function daysText() {
@@ -595,22 +574,18 @@
     const limit = $("#ob-limit").value;
     const perPerson = $("#ob-per-person").value;
     const atLimit = $('input[name="at_limit"]:checked').value;
+    const voiceName = (loc) => {
+      const v = VOICES[loc].find((x) => x.key === state.voices[loc]);
+      return v ? v.name : "later";
+    };
     const rows = [
-      ["Rudi’s character", state.persona === "change_asked" ? "You asked for a change; we’ll get back to you" : "Confirmed as agreed", 1],
-      ["Languages", langs.map((l, i) => LANGS[l] + (i === 0 ? " (starts in)" : "")).join(", "), 2],
-      [
-        "Who writes first",
-        state.firstContact === "person_first"
-          ? "Your participants"
-          : "Rudi, with an approved template, once their numbers are with us with their consent",
-        2,
-      ],
+      ["Rudi", state.persona === "change_asked" ? "Change asked; we’ll get back to you" : "As agreed", 1],
+      ["Languages", langs.map((l, i) => LANGS[l] + (i === 0 && langs.length > 1 ? " (starts)" : "")).join(", "), 2],
+      ["Who writes first", state.firstContact === "person_first" ? "Participants" : "Rudi, once numbers are in with consent", 2],
       [
         "First message",
         per((loc) =>
-          state.greeting[loc] === "own"
-            ? "your own text (our check first)"
-            : GREETINGS[loc].find((g) => g.key === state.greeting[loc]).label,
+          state.greeting[loc] === "own" ? "Your own text" : GREETINGS[loc].find((g) => g.key === state.greeting[loc]).label,
         ),
         2,
       ],
@@ -618,7 +593,9 @@
       ["Check-ins", `${state.weekMin} to ${state.weekMax} a week`, 3],
       [
         "When someone goes quiet",
-        `After ${QUIET_LABEL[state.quietAfter]}, ${w.label}${span ? ` (${hhmm(span[0])} to ${hhmm(span[1])})` : ""}, ${NUDGE_COUNT_LABEL[state.nudgeMax]}`,
+        `After ${QUIET_LABEL[state.quietAfter]}, ${w.label}` +
+          (span ? ` (${hhmm(span[0])} to ${hhmm(span[1])})` : "") +
+          `, ${NUDGE_COUNT_LABEL[state.nudgeMax]}`,
         3,
       ],
       [
@@ -626,34 +603,31 @@
         per((loc) =>
           state.nudges[loc]
             .slice(0, state.nudgeMax)
-            .map((k) => nudgeOptions(loc).find((o) => o.key === k))
-            .map((o) => o.label + (o.own ? " (waiting for Meta)" : ""))
+            .map((k) => nudgeOptions(loc).find((o) => o.key === k).label)
             .join(", "),
         ),
         3,
       ],
-      ["Getting to know", state.getToKnow === "chat" ? "A WhatsApp chat" : "A 5-minute call", 4],
-      ["Voices", per((loc) => VOICES[loc].find((v) => v.key === state.voices[loc]).name), 4],
+      ["Getting to know", state.getToKnow === "chat" ? "WhatsApp chat" : "5-minute call", 4],
+      ["Voices", per(voiceName), 4],
       [
-        "Payment and limit",
-        `Test card ending 4242\n€${limit} a month, we tell you at ${$("#ob-alert").value}%; ` +
-          (atLimit === "alert" ? "Rudi keeps going at the limit" : "check-ins pause at the limit") +
+        "Payment",
+        `Test card ending 4242 · €${limit} a month, alert at ${$("#ob-alert").value}%` +
+          (atLimit === "alert" ? "" : ", check-ins pause at the limit") +
           (perPerson ? `\nAt most €${perPerson} per participant a month` : ""),
         5,
       ],
       [
         "Agreements",
-        (state.dpaSigner
-          ? `Terms and acceptable use accepted, sub-processors read\nDPA: a copy to sign goes to ${state.dpaSigner}`
-          : "Terms, DPA and acceptable use accepted, sub-processors read") +
-          `\nBy ${ACCOUNT} as ${$("#ob-role").value}, ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`,
+        (state.dpaSigner ? `Accepted; DPA to sign by ${state.dpaSigner}` : "Accepted") +
+          `\n${ACCOUNT}, ${$("#ob-role").value}, ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`,
         5,
       ],
     ];
     const dl = $("#ob-summary");
     dl.textContent = "";
     for (const [label, value, step] of rows) {
-      const change = el("button", { type: "button", class: "ob-textbtn ob-textbtn--small", "data-goto": String(step) }, el("span", { text: "Change" }));
+      const change = el("button", { type: "button", class: "ob-link ob-link--sm", "data-goto": String(step), text: "Change" });
       change.setAttribute("aria-label", `Change: ${label}`);
       dl.append(el("div", {}, el("dt", { text: label }), el("dd", { text: value }), change));
     }
@@ -668,14 +642,6 @@
         first.reportValidity();
         return false;
       }
-    }
-    if (key === "rhythm") {
-      const firstDay = $('#ob-days input[name="days"]');
-      firstDay.setCustomValidity(state.days.length ? "" : "Choose at least one day.");
-      $("#ob-end").setCustomValidity(minutes(state.start) < minutes(state.end) ? "" : "The end comes after the start.");
-      $("#ob-week-max").setCustomValidity(state.weekMin <= state.weekMax ? "" : "At most can’t be lower than at least.");
-    }
-    if (key === "languages") {
       const own = state.locales.filter((l) => state.greeting[l] === "own" && !state.ownGreeting[l].trim());
       const area = $("#ob-own-greeting");
       area.setCustomValidity(own.length ? `Write the first message in ${own.map((l) => LANGS[l]).join(" and ")}, or pick one of ours.` : "");
@@ -685,6 +651,12 @@
         area.reportValidity();
         return false;
       }
+    }
+    if (key === "rhythm") {
+      const firstDay = $('#ob-days input[name="days"]');
+      firstDay.setCustomValidity(state.days.length ? "" : "Choose at least one day.");
+      $("#ob-end").setCustomValidity(minutes(state.start) < minutes(state.end) ? "" : "The end comes after the start.");
+      $("#ob-week-max").setCustomValidity(state.weekMin <= state.weekMax ? "" : "At most can’t be lower than at least.");
     }
     return form.reportValidity();
   }
@@ -698,11 +670,7 @@
     if (!validate(key, form)) return;
     if (key === "character" && state.persona === "pending") state.persona = "confirmed";
     state.saved.add(key);
-    say(
-      key === "agreements"
-        ? `Sent to the Rudi team at ${now()}. Mock-up: nothing left this page.`
-        : `Saved at ${now()}. Mock-up: only in this browser tab.`,
-    );
+    if (key === "agreements") say(`Sent at ${now()}. Mock-up: nothing left this page.`);
     show(Math.min(STEPS.findIndex((s) => s.key === key) + 1, DONE));
   });
 
@@ -717,14 +685,11 @@
       show(Math.max(state.current - 1, 0));
       return;
     }
-    if (t.closest("[data-later]")) {
-      say("Your choices so far are saved. Come back any time with the link in your invitation e-mail; the zone stays open until training starts.");
-      return;
-    }
     const open = t.closest("[data-open]");
     if (open) {
       const dlg = $("#" + open.dataset.open);
       dlg.returnValue = "";
+      if (dlg.id === "dlg-nudge") $("#ob-own-nudge-lang").textContent = `· ${LANGS[state.nudgeTab]}`;
       dlg.showModal();
       return;
     }
@@ -756,31 +721,6 @@
     const listen = t.closest("[data-listen]");
     if (listen) {
       playSample(listen);
-      return;
-    }
-    if (t.closest("[data-chapter]")) {
-      videoNote(t.closest("[data-chapter]").dataset.chapter);
-      return;
-    }
-    if (t.closest("#ob-play")) {
-      videoNote("");
-      return;
-    }
-    if (t.closest("#ob-add-nudge")) {
-      const area = $("#ob-own-nudge-text");
-      const text = area.value.trim();
-      if (!text) {
-        area.setCustomValidity("Write the nudge first.");
-        area.reportValidity();
-        return;
-      }
-      area.setCustomValidity("");
-      const loc = state.nudgeTab;
-      const n = state.ownNudges[loc].length + 1;
-      state.ownNudges[loc].push({ key: `own-${n}`, label: `Your nudge ${n}`, text, own: true });
-      area.value = "";
-      renderNudges();
-      say(`Your nudge is added to the list for ${LANGS[loc]}. It goes to Meta for approval once you finish.`);
       return;
     }
     if (t.closest("#ob-print")) window.print();
@@ -834,7 +774,6 @@
       $(`#ob-nudge-${t.dataset.slot}`).focus();
     } else if (t.name === "get_to_know") {
       state.getToKnow = t.value;
-      renderVoices();
     } else if (t.name && t.name.startsWith("voice-")) {
       state.voices[t.dataset.locale] = t.value;
     }
@@ -848,17 +787,27 @@
     }
   });
 
-  // The character change: recorded when the dialog is sent, not cancelled.
+  // Dialogs: each acts when it closes with its own button, never on cancel.
   $("#dlg-change").addEventListener("close", (e) => {
-    const dlg = e.target;
-    if (dlg.returnValue !== "send") return;
+    if (e.target.returnValue !== "send") return;
     state.persona = "change_asked";
     state.changeAskedAt = now();
     $("#ob-change-text").value = "";
     renderCharacter();
-    say("Thank you. Your request is with the Rudi team. Mock-up: nothing was sent.");
+    say("Sent to the Rudi team. Mock-up: nothing left this page.");
   });
-  // A DPA to sign outside the zone: the zone's DPA box gives way to the signed copy.
+  $("#dlg-nudge").addEventListener("close", (e) => {
+    const area = $("#ob-own-nudge-text");
+    const text = area.value.trim();
+    area.value = "";
+    if (e.target.returnValue !== "add" || !text) return;
+    const loc = state.nudgeTab;
+    const n = state.ownNudges[loc].length + 1;
+    state.ownNudges[loc].push({ key: `own-${n}`, label: `Your nudge ${n}`, text, own: true });
+    state.nudges[loc][Math.min(state.nudgeMax - 1, state.nudges[loc].length - 1)] = `own-${n}`;
+    renderNudges();
+    say(`Added for ${LANGS[loc]}; it goes to Meta once you finish.`);
+  });
   $("#dlg-signed").addEventListener("close", (e) => {
     const input = $("#ob-signer-email");
     if (e.target.returnValue === "send") {
@@ -867,17 +816,15 @@
       box.checked = false;
       box.required = false;
       box.disabled = true;
-      box.closest("label").querySelector("small").textContent =
-        `A copy to sign goes to ${state.dpaSigner}. Rudi starts training once it is back.`;
+      box.closest("label").querySelector("small").textContent = `A copy to sign goes to ${state.dpaSigner}`;
       $("#ob-dpa-copy").hidden = true;
       say(`A DPA to sign goes to ${state.dpaSigner}. Mock-up: no e-mail goes out.`);
     }
     input.value = "";
   });
   $("#dlg-invite").addEventListener("close", (e) => {
-    const dlg = e.target;
     const input = $("#ob-invite-email");
-    if (dlg.returnValue === "send") say(`Invitation ready for ${input.value}. Mock-up: no e-mail goes out.`);
+    if (e.target.returnValue === "send") say(`Invitation ready for ${input.value}. Mock-up: no e-mail goes out.`);
     input.value = "";
   });
 
@@ -888,7 +835,13 @@
   });
 
   // -------------------------------------------------------------------------- start
+  $$("[data-org]").forEach((n) => {
+    n.textContent = ORG;
+  });
+  $("#ob-legal-name").value = ORG;
+  document.title = `Welcome, ${ORG} · Rudi`;
   state.locales.forEach(ensureLocale);
+  renderLocales();
   buildRhythmControls();
   renderCharacter();
   renderLanguages();

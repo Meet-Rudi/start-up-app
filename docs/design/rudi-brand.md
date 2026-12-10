@@ -155,7 +155,13 @@ ivory footer. One petrol band and one butter band per page at most.
   site's faceless body pose gets its face from an animated SVG and is not used without it.
 - Never redraw, recolour or stretch the logo or mascot. Logo on light backgrounds only.
 - Icons: line icons in the Lucide style (1.5–2px stroke, round caps), petrol on light,
-  butter on petrol.
+  butter on petrol. Give a choice an icon instead of a line of explanation (the welcome zone,
+  `web/onboarding/`).
+- **Language flags** (decided 2026-12-10): round, 22px (30px on a language tile), in the
+  country's own colours, the only place other colours appear, with a `--hairline` ring.
+  Always beside the language's name, never alone. Dutch is half Dutch, half Belgian (split on the
+  diagonal); English is a simplified Union Jack; French and German their national flags. Inline
+  SVG symbols, no image files and no third-party flag sets.
 - Photos: real people, warm and candid, in rounded masks.
 
 ## 8. Motion

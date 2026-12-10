@@ -1,69 +1,119 @@
 #!/usr/bin/env python3
 """
-Build the GitHub Pages copy of the welcome zone mock-up into site/onboarding/tenant/:
+Build a tenant's GitHub Pages copy of the welcome zone mock-up into site/onboarding/{slug}/:
 
-    site/onboarding/tenant/index.html        web/onboarding/index.html, paths rewritten, with a CSP
-    site/onboarding/tenant/static/...        onboarding.js, onboarding.css and the brand
+    site/onboarding/{slug}/index.html       web/onboarding/index.html, paths rewritten, the tenant's
+                                            name in it, with a CSP
+    site/onboarding/{slug}/static/...       onboarding.js, onboarding.css, the brand and the video
 
 GitHub Pages publishes site/ on a push to main (.github/workflows/pages.yml), at
-https://meet-rudi.github.io/start-up-app/onboarding/tenant/. The page is a mock-up: it makes no
-request and holds no data, so its CSP allows nothing but its own files.
+https://meet-rudi.github.io/start-up-app/onboarding/{slug}/, the address the cockpit's invitation
+names (services/cockpit/src/onboarding.py). The page is a mock-up: it saves nothing. Its one
+request is a voice sample, from the welcome-zone service named in its rudi-samples meta tag
+(services/welcome-zone), so the CSP allows that origin and blob: audio, nothing else.
 
-    python web/onboarding/build_pages.py
+    python web/onboarding/build_pages.py                                  (Healthiest)
+    python web/onboarding/build_pages.py --slug synthetic-clinic --name "Synthetic Clinic"
+
+Any other copy under site/onboarding/ is kept; a slug's own folder is rebuilt from scratch.
 """
 
 from __future__ import annotations
 
+import argparse
+import html as htmllib
 import os
 import re
 import shutil
 import sys
+from urllib.parse import urlsplit
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
-OUT = os.path.join(ROOT, "site", "onboarding", "tenant")
-STATIC = os.path.join(OUT, "static")
+SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")  # the cockpit's rule (registry.py)
 
-CSP = (
-    "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' data:; font-src 'self'; connect-src 'none'; media-src 'self'; "
-    "form-action 'self'; base-uri 'none'"
-)
 MARKER = '<meta name="robots" content="noindex, nofollow">\n'
+ORG_RE = re.compile(r'<meta name="rudi-org" content="[^"]*">')
+SAMPLES_RE = re.compile(r'<meta name="rudi-samples" content="([^"]*)">')
 
 
-def main() -> None:
-    if os.path.isdir(OUT):
-        shutil.rmtree(OUT)
-    os.makedirs(os.path.join(STATIC, "brand"))
+def csp(samples: str) -> str:
+    parts = urlsplit(samples)
+    connect = (
+        f"{parts.scheme}://{parts.netloc}" if parts.scheme == "https" else "'none'"
+    )
+    return (
+        "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+        f"img-src 'self' data:; font-src 'self'; connect-src {connect}; "
+        "media-src 'self' blob:; form-action 'self'; base-uri 'none'"
+    )
+
+
+def build(slug: str, org: str) -> str:
+    out = os.path.join(ROOT, "site", "onboarding", slug)
+    static = os.path.join(out, "static")
+    if os.path.isdir(out):
+        shutil.rmtree(out)
+    os.makedirs(os.path.join(static, "brand"))
     for name in ("onboarding.js", "onboarding.css"):
-        shutil.copy(os.path.join(HERE, name), STATIC)
+        shutil.copy(os.path.join(HERE, name), static)
+    shutil.copytree(os.path.join(HERE, "media"), os.path.join(static, "media"))
     brand = os.path.join(ROOT, "web", "brand")
-    shutil.copy(os.path.join(brand, "rudi-brand.css"), os.path.join(STATIC, "brand"))
+    shutil.copy(os.path.join(brand, "rudi-brand.css"), os.path.join(static, "brand"))
     for folder in ("fonts", "assets"):
-        shutil.copytree(os.path.join(brand, folder), os.path.join(STATIC, "brand", folder))
+        shutil.copytree(
+            os.path.join(brand, folder), os.path.join(static, "brand", folder)
+        )
 
     with open(os.path.join(HERE, "index.html"), encoding="utf-8") as fh:
-        html = fh.read()
-    if MARKER not in html:
-        sys.exit("!! web/onboarding/index.html has no robots meta tag to place the CSP after")
-    html = html.replace(MARKER, MARKER + f'<meta http-equiv="Content-Security-Policy" content="{CSP}">\n'
-                        '<meta name="referrer" content="no-referrer">\n', 1)
-    html = html.replace('"../brand/', '"static/brand/')
-    html = html.replace('href="onboarding.css"', 'href="static/onboarding.css"')
-    html = html.replace('src="onboarding.js"', 'src="static/onboarding.js"')
-    with open(os.path.join(OUT, "index.html"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(html)
+        page = fh.read()
+    if MARKER not in page or not ORG_RE.search(page) or not SAMPLES_RE.search(page):
+        sys.exit(
+            "!! web/onboarding/index.html lacks its robots, rudi-org or rudi-samples meta tag"
+        )
+    samples = SAMPLES_RE.search(page).group(1)
+    page = page.replace(
+        MARKER,
+        MARKER
+        + f'<meta http-equiv="Content-Security-Policy" content="{csp(samples)}">\n'
+        + '<meta name="referrer" content="no-referrer">\n',
+        1,
+    )
+    page = ORG_RE.sub(
+        f'<meta name="rudi-org" content="{htmllib.escape(org, quote=True)}">', page, 1
+    )
+    page = page.replace('"../brand/', '"static/brand/')
+    page = page.replace('href="onboarding.css"', 'href="static/onboarding.css"')
+    page = page.replace('src="onboarding.js"', 'src="static/onboarding.js"')
+    page = page.replace('"media/', '"static/media/')
+    with open(
+        os.path.join(out, "index.html"), "w", encoding="utf-8", newline="\n"
+    ) as fh:
+        fh.write(page)
 
     # Every file the page names must be in the copy.
     missing = [
         ref
-        for ref in sorted(set(re.findall(r'"(static/[^"?#]+)', html)))
-        if not os.path.isfile(os.path.join(OUT, ref))
+        for ref in sorted(set(re.findall(r'"(static/[^"?#]+)', page)))
+        if not os.path.isfile(os.path.join(out, ref))
     ]
     if missing:
         sys.exit("!! the Pages copy lacks: " + ", ".join(missing))
-    print(f"Pages copy built: {OUT}")
+    return out
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("--slug", default="healthiest", help="the tenant's slug (cockpit)")
+    ap.add_argument("--name", default="Healthiest", help="the tenant's display name")
+    args = ap.parse_args()
+    if not SLUG_RE.match(args.slug) or len(args.slug) > 40:
+        sys.exit("!! a slug is lowercase letters, digits and single dashes")
+    out = build(args.slug, args.name.strip() or args.slug)
+    print(f"Pages copy built: {out}")
+    print(
+        f"   https://meet-rudi.github.io/start-up-app/onboarding/{args.slug}/ after a push to main"
+    )
 
 
 if __name__ == "__main__":

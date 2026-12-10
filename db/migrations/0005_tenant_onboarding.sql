@@ -5,7 +5,7 @@
 --
 -- A tenant gets a new lifecycle stage, onboarding, between shaping and training. Once the Rudi
 -- team has vetted the legal prerequisites (scope, acceptable use, the brief approved), the
--- Shaping → Onboarding move opens the tenant's welcome zone (www.meetrudi.eu/onboarding/, a test
+-- Shaping → Onboarding move opens the tenant's welcome zone (/onboarding/{tenant-slug}/, a test
 -- copy on GitHub Pages). There the tenant's representative confirms the character agreed with
 -- them and chooses the languages, the first message, contact hours and nudges, how Rudi gets to
 -- know people, the call voices, a payment method with spend limits, and accepts the terms, the
@@ -119,8 +119,9 @@ CREATE TABLE registry_templates (
 
 -- ---------------------------------------------------------------------------- voice line-up
 -- A call voice the platform offers, for one clone language: the provider and voice id of
--- rudi_platform.edge.voice_settings.VoiceChoice. The welcome zone plays voices/{voice_key}.mp3,
--- the same sentence for every voice of a language. Shared inventory: no tenant_id.
+-- rudi_platform.edge.voice_settings.VoiceChoice. The welcome zone plays the voice's sample,
+-- platform/voices/samples/{voice_key}.wav in the data bucket: the same sentence for every voice
+-- of a language, recorded on a real call (services/welcome-zone). Shared inventory: no tenant_id.
 CREATE TABLE registry_voices (
   id                 CHAR(36) NOT NULL CHECK (REGEXP_LIKE(id, '^vce_[0-9a-hjkmnp-tv-z]{32}$', 'c')),
   voice_key          VARCHAR(64) NOT NULL
