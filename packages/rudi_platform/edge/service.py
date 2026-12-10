@@ -9,7 +9,8 @@ MEET_RUDI platform — the tenant edge's Lambda entry points (docs/platform/edge
                                   at a time per person (the group). Returns batchItemFailures.
     SchedulerService.run(event)   every 30 minutes: enqueue a check-in job for each due contact.
     AdminService.handle(event)    direct invoke only: Twilio templates and senders, invitation
-                                  codes, a tenant's readiness, and synthetic conversations
+                                  codes, imported contacts (import_contacts, edge/outreach.py),
+                                  a tenant's readiness, and synthetic conversations
                                   (simulate / forget) to test a deployed stack without a phone.
 
 One inbound message, after routing and the tenant runtime (runtime.py):
@@ -42,6 +43,9 @@ One inbound message, after routing and the tenant runtime (runtime.py):
 
 A check-in job re-checks that it is due; inside the window it opens with TurnEngine.open,
 outside it sends the tenant's approved template for the person's language (or skips, logged).
+A nudge (re_engagement) or a first touch (first_touch, "Rudi writes first") is always the
+approved template of that purpose (cadence.py says when each is due). A new contact's first
+greeting is the tenant's own first message for their language, when it has one.
 
 Delivery is at most once: a failure before anything is sent is retried (batchItemFailures, and
 the provider ref is remembered so a retried message is not stored twice); after a successful
@@ -71,7 +75,7 @@ from ..gateway import AllRateLimited
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
 from ..memory.state import from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
-from . import admission, cadence, escalation, forget
+from . import admission, cadence, escalation, forget, outreach
 from .contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
@@ -99,12 +103,18 @@ from .runtime import (
 from .settings import (
     CHECK_IN_PURPOSES,
     E164_RE,
+    FIRST_TOUCH,
     GOAL_TOKEN,
+    ORG_TOKEN,
     PERSONA_TOKEN,
+    RE_ENGAGEMENT,
     SettingsError,
     TenantConfig,
+    first_message_for,
     log_event,
+    write_json,
 )
+from .voice_settings import flag_key, flag_to_dict
 
 __all__ = [
     "AdminService",
@@ -124,6 +134,8 @@ SIMULATED_HANDLE = "+10000000000"
 MAX_CODES = 500
 SCHEDULER_BUDGET_S = 600.0  # the 13-minute rule, with room to spare
 NO_REPLY_STATUSES = ("frozen", "stopped", "blocked")
+# Proactive kinds that are always an approved template, and the template purpose of each.
+OUTREACH_PURPOSE = {cadence.NUDGE: RE_ENGAGEMENT, cadence.FIRST_TOUCH: FIRST_TOUCH}
 
 log = logging.getLogger(__name__)
 Clock = Callable[[], datetime.datetime]
@@ -168,16 +180,19 @@ class TemplateChoice:
 
 
 def resolve_variables(
-    template: TemplateRef, contact: Contact, persona: str | None
+    template: TemplateRef, contact: Contact, persona: str | None, org: str = ""
 ) -> dict[str, str] | None:
     """`template.variables` with its tokens filled in, or None if one resolves to nothing (an
-    empty variable is never sent). `persona` None leaves {persona_name} as it is (a check only)."""
+    empty variable is never sent). `persona` None leaves {persona_name} as it is (a check only);
+    {org} is the organisation's name (settings.org_name)."""
     out: dict[str, str] = {}
     for var, value in template.variables.items():
         if value == PERSONA_TOKEN:
             filled = value if persona is None else persona
         elif value == GOAL_TOKEN:
             filled = goal_text(contact)
+        elif value == ORG_TOKEN:
+            filled = org
         else:
             filled = value
         if not filled.strip():
@@ -191,16 +206,19 @@ def choose_template(
     contact: Contact,
     locale: str,
     persona: str | None,
+    *,
+    purposes: tuple[str, ...] = CHECK_IN_PURPOSES,
+    org: str = "",
 ) -> TemplateChoice:
-    """The first check-in purpose (CHECK_IN_PURPOSES: the goal template, then the no-goal one)
-    with a template for `locale` whose variables all resolve."""
+    """The first of `purposes` (for a check-in: the goal template, then the no-goal one) with a
+    template for `locale` whose variables all resolve."""
     configured = False
-    for purpose in CHECK_IN_PURPOSES:
+    for purpose in purposes:
         template = templates.get(purpose, {}).get(locale)
         if template is None:
             continue
         configured = True
-        variables = resolve_variables(template, contact, persona)
+        variables = resolve_variables(template, contact, persona, org)
         if variables is not None:
             return TemplateChoice(template, purpose, variables)
     return TemplateChoice(reason="template_unresolved" if configured else "no_template")
@@ -859,6 +877,8 @@ class EdgeService:
         lang = o.lang if o.lang in settings.locales else None
         record = self._record_escalation(rt, contact, detection, turn_id, now)
         told, reply = "Rudi's usual reply", o.reply
+        if o.greeted and o.new_contact:
+            reply = self._first_message(rt, o.state, locale) or reply
         if record is not None and record.kind == escalation.MEDICAL_QUESTION and reply:
             line = self._handover_line(
                 rt, record.kind, lang or locale, contact.persona_key
@@ -906,6 +926,16 @@ class EdgeService:
         result.reason = "greeted" if o.greeted else ""
         self._alert(rt, contact, record, told, now)
         return result
+
+    @staticmethod
+    def _first_message(rt: TenantRuntime, state: Any, locale: str) -> str:
+        """The tenant's first message in `locale` ({org} filled in) in place of the clone's
+        first greeting, also in the model's copy of the conversation; "" when it has none."""
+        text = first_message_for(rt.settings, locale)
+        history = getattr(state, "history", None)
+        if text and history and isinstance(history[-1], dict):
+            history[-1]["content"] = text
+        return text
 
     def _fixed_reply(
         self,
@@ -1320,6 +1350,8 @@ class EdgeService:
         if not contact.handle:
             result.reason = "no_handle"
             return result
+        if kind in OUTREACH_PURPOSE:
+            return self._outreach(job, rt, contact, kind, now, result)
         if contact.in_window(now):
             return self._opening(job, rt, contact, kind, now, result)
         return self._template(job, rt, contact, kind, now, result)
@@ -1435,8 +1467,9 @@ class EdgeService:
         settings = rt.settings
         locale = contact.locale or settings.default_locale
         choice = choose_template(
-            settings.templates, contact, locale, rt.persona_name(contact.persona_key)
-        )
+            settings.templates, contact, locale, rt.persona_name(contact.persona_key),
+            org=settings.org_name,
+        )  # fmt: skip
         template, variables = choice.template, choice.variables
         if template is None:
             log_event(
@@ -1498,6 +1531,103 @@ class EdgeService:
             and promised <= now
         ):
             contact.commitment_at = ""  # the promise is kept
+
+    def _outreach(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        kind: str,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> TurnResult:
+        """A nudge (re_engagement) or Rudi's first message to an imported person (first_touch):
+        always the approved template for the person's language, never generated text (a nudge
+        comes `after_days` >= 1 day after their last message, when the window has closed; a
+        first touch goes to someone who has never written). No template: nothing is sent, one
+        log line. A first touch starts the conversation's state as the clone's greeting would,
+        so the person's answer goes straight into the conversation."""
+        settings = rt.settings
+        locale = contact.locale or settings.default_locale
+        purpose = OUTREACH_PURPOSE[kind]
+        choice = choose_template(
+            settings.templates, contact, locale, rt.persona_name(contact.persona_key),
+            purposes=(purpose,), org=settings.org_name,
+        )  # fmt: skip
+        template = choice.template
+        if template is None:
+            log_event(log, choice.reason, level=logging.WARNING, tenant=rt.slug,
+                      user=contact.user_id, locale=_label(locale), purpose=purpose)  # fmt: skip
+            result.reason = choice.reason
+            return result
+        turn_id = new_id(Cat.TURN)
+        sent = self.channel.send_template(
+            settings.sender, contact.handle, template, choice.variables
+        )
+        job.sent = job.sent or sent.ok
+        if not sent.ok:
+            log_event(
+                log, "send_failed", level=logging.WARNING, error=_label(sent.error)
+            )
+        stage_before = contact.stage or None
+        if sent.ok and kind == cadence.FIRST_TOUCH:
+            self._first_touch_state(rt, contact, locale, now)
+        rt.records.add_message(
+            contact,
+            self._out_message(contact, "", now, turn_id, sent, author="clone",
+                              template_key=template.template_key),
+        )  # fmt: skip
+        rt.records.add_turn(
+            contact,
+            self._turn_record(
+                rt, contact, turn_id, "proactive", "replied" if sent.ok else "failed", now,
+                stage_before, contact.stage or None,
+                {"check_in": kind, "template": template.template_key, "purpose": purpose},
+                None, "",
+            ),
+        )  # fmt: skip
+        if sent.ok:
+            self._mark_checked_in(contact, kind, now)
+        outreach.mark_outreach(contact, kind, now, sent.ok, template.template_key)
+        self._schedule(rt, contact, now)
+        rt.records.put_contact(contact)
+        result.outcome = "replied" if sent.ok else "failed"
+        result.reason, result.template_key = f"{kind}:template", template.template_key
+        result.stage = contact.stage
+        return result
+
+    def _first_touch_state(
+        self, rt: TenantRuntime, contact: Contact, locale: str, now: datetime.datetime
+    ) -> None:
+        """The conversation as the clone's first greeting starts it (TurnEngine.open: on
+        WhatsApp the canned greeting, no model call), with the tenant's first message as what
+        Rudi said when it has one. A failure leaves the state empty: their answer is then
+        greeted as a first message is."""
+        schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
+        extra: dict[str, Any] = {}
+        if accepts(rt.engine.open, "greet_locale"):
+            extra["greet_locale"] = locale
+        try:
+            o = rt.engine.open(
+                channel=CHANNEL_WHATSAPP,
+                now=now,
+                persona_key=contact.persona_key,
+                vault=AliasVault(),
+                locale=locale,
+                tz=contact.timezone or rt.settings.timezone,
+                end_user=contact.user_id,
+                **extra,
+            )
+        except Exception as e:  # noqa: BLE001 - the template went; the state can wait
+            log_event(log, "first_touch_state_failed", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+            return
+        self._first_message(rt, o.state, locale)
+        contact.state = to_flat(o.state, schema)
+        contact.vault = o.vault.to_dict()
+        contact.stage = o.state.stage or ""
+        contact.session_number = o.state.session
+        contact.clone_version_id = str(rt.clone.version_id)
 
     # -------------------------------------------------------------------------------- shared
     def _send_text(
@@ -1667,13 +1797,17 @@ class SchedulerService:
         if not contact.handle:
             totals["skipped"] += 1
             return
-        if not contact.in_window(now):
-            choice = choose_template(settings.templates, contact, locale, None)
+        purpose = OUTREACH_PURPOSE.get(p.kind)
+        if purpose is not None or not contact.in_window(now):
+            choice = choose_template(
+                settings.templates, contact, locale, None,
+                purposes=(purpose,) if purpose else CHECK_IN_PURPOSES,
+                org=settings.org_name,
+            )  # fmt: skip
             if choice.template is None:
                 totals["skipped"] += 1
-                log_event(
-                    log, choice.reason, tenant=slug, user=user_id, locale=_label(locale)
-                )
+                log_event(log, choice.reason, tenant=slug, user=user_id,
+                          locale=_label(locale), purpose=purpose or "check_in")  # fmt: skip
                 return
         since = p.since.astimezone(datetime.UTC).strftime("%Y%m%dT%H%M%SZ")
         self.sqs.send_message(
@@ -1707,6 +1841,7 @@ class AdminService:
         "get_sender",
         "set_sender_webhook",
         "issue_codes",
+        "import_contacts",
         "check_tenant",
         "simulate",
         "forget",
@@ -1913,6 +2048,27 @@ class AdminService:
             "form_version": form_version,
         }
 
+    def _import_contacts(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """For "Rudi writes first": the tenant's participants, enrolled with consent on its
+        own form, as contacts (edge/outreach.py). Every entry is checked before anything is
+        written; the answer holds counts, entry positions and usr_ ids, never a number."""
+        slug = _arg(event, "tenant")
+        rt = self.runtimes.get(slug)
+        now = self.clock()
+        entries, problems = outreach.parse_entries(
+            event.get("contacts"), rt.settings.locales, rt.settings.timezone, now
+        )
+        if problems:
+            log_event(log, "import_refused", tenant=slug, problems=len(problems))
+            return {"ok": False, "error": "bad_contacts", "tenant": slug,
+                    "problems": problems}  # fmt: skip
+
+        def put_flag(flag: Any) -> None:
+            write_json(self.s3, self.config.bucket, flag_key(slug, flag.code),
+                       flag_to_dict(flag))  # fmt: skip
+
+        return outreach.import_contacts(rt, entries, now, put_flag=put_flag)
+
     # -------------------------------------------------------------------------------- readiness
     def _check_tenant(self, event: Mapping[str, Any]) -> dict[str, Any]:
         slug = _arg(event, "tenant")
@@ -1929,6 +2085,12 @@ class AdminService:
                 "templates": {p: sorted(t) for p, t in settings.templates.items()},
                 "paused": settings.paused,
                 "checkins_paused": settings.checkins_paused,
+                "days": list(settings.cadence.days),
+                "first_contact": settings.first_contact,
+                "first_message": sorted(settings.first_message),
+                "re_engagement": dataclasses.asdict(settings.re_engagement)
+                if settings.re_engagement
+                else None,
             }
         except SettingsError as e:
             report["settings"] = {"present": False, "problems": e.problems}

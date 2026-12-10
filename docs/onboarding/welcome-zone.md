@@ -138,10 +138,10 @@ record last.
 | Choice | Into |
 |---|---|
 | Languages, primary language | `registry_personas.languages`; edge `settings.json` `locales`, `default_locale` |
-| Who writes first | `registry_clone_versions.settings` (the edge has no such setting yet, §8) |
-| First message, nudges, check-ins | `registry_templates`; edge `settings.json` `templates` (purpose → locale → `TemplateRef`; the edge knows only the check-in purposes today, §8) |
-| Days, hours, check-ins per week | `registry_clone_versions.settings`; edge `settings.json` `cadence` |
-| When someone goes quiet | `registry_clone_versions.settings`; edge `settings.json` (new keys, §8) |
+| Who writes first | `registry_clone_versions.settings`; edge `settings.json` `first_contact` (`person_first` or `rudi_first`) and `org_name` |
+| First message, nudges, check-ins | `registry_templates`; edge `settings.json` `first_message` (locale → the reply when the person writes first) and `templates` (purpose → locale → `TemplateRef`; purposes `check_in`, `check_in_no_goal`, `first_touch`, `re_engagement`) |
+| Days, hours, check-ins per week | `registry_clone_versions.settings`; edge `settings.json` `cadence` (`days`, `hours`, `per_week_min`, `per_week_max`) |
+| When someone goes quiet | `registry_clone_versions.settings`; edge `settings.json` `re_engagement` (`after_days`, `window`, `max_nudges`) |
 | Getting to know (chat or call) | `registry_clone_versions.settings`; with "call", edge `voice.json` `enabled` |
 | Voices | `registry_personas` voice; edge `voice.json` `voices` (locale → `VoiceChoice`) |
 | Spending limit | `metering_budgets` (month, whole tenant, `alert_pct`, `hold_proactive`; optional per-person row) |
@@ -177,11 +177,30 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
    `services/cockpit/src/registry.py`, and the moves in §2 to cockpit.md §2.
    The invitation goes to the team for now (§3); sending it straight to the representative is
    a switch to make once the zone saves cases.
-2. **Edge:** `Cadence` has one daily window and no days; add `days` and a re-addressing policy
-   (after hours, window, at most N) to `TenantSettings`, and teach the check-in scheduler both.
-   Template purposes are `check_in` and `check_in_no_goal` only: add `first_touch` and
-   `re_engagement`, the clone's first message as the reply when the person writes first, and a
-   send path for "Rudi writes first" (an approved template to consented, imported numbers).
+2. **Edge.** *Done* ([edge.md](../platform/edge.md) §5): `cadence.days`; the re-engagement
+   policy `re_engagement` (after 1–14 days, a window inside the contact hours and 08:00–21:00,
+   at most 0–5 nudges, then wait; nudges replace check-ins while someone is quiet); at most one
+   proactive message per person per day; `first_contact` and `org_name`; `first_message` as
+   the reply when the person writes first, checked (an AI, the organisation, a question, short);
+   the template purposes `first_touch` and `re_engagement`; the admin action `import_contacts`
+   (numbers with their recorded consent, idempotent, calls consent through a used code); the
+   first touch sent once by the scheduler on an allowed day; and the operator tool's `days`,
+   `re-engagement`, `first-contact`, `first-message` and `import`. The four template texts are
+   drafted in edge.md §5 (draft, not submitted).
+   *Left:*
+   - The zone's service (item 8) writes these keys when a case is confirmed (§6).
+   - Check-in calls keep their own days (`voice.json`, Monday to Friday by default) and do not
+     read `cadence.days`. Either the zone sets both, or the call placer intersects the two.
+   - The four templates are created in Twilio, approved by Meta, and set per language
+     (`templates --purpose first_touch|re_engagement`).
+   - One nudge template per language today. The library's other nudges, and a tenant's own,
+     need a rotation rule.
+   - A re-import leaves a known person's consent as it is. A change of their calls consent goes
+     through `enable_calls` / `disable_calls`; withdrawing consent through an import is not built.
+   - `edge/voice_service.py` keeps its own copy of the AI-mention check. Replace it with
+     `edge/language.mentions_ai` once the branches meet.
+   - The page's own checks of a first message (onboarding.js) should match
+     `settings.first_message_problems`.
 3. **Permissions:** add `onboarding.complete`, `billing.manage`, `agreements.accept` (tenant) and
    `platform.onboarding.confirm` (platform) to `access/catalogue.py`, seed them, and record the
    decision in project.md.

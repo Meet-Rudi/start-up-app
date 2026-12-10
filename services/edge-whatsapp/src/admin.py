@@ -2,8 +2,8 @@
 meetrudi-tenant-{stage}-{cell}-edge-whatsapp-admin (docs/platform/edge.md §5, Admin).
 
 Operator actions, by direct invoke only (no URL): list_templates, list_senders,
-set_sender_webhook, issue_codes, check_tenant. See services/edge-whatsapp/README.md for the
-commands. The work is rudi_platform.edge.service.AdminService.handle (the edge layer); this
+set_sender_webhook, issue_codes, import_contacts, check_tenant. See
+services/edge-whatsapp/README.md for the commands. The work is rudi_platform.edge.service.AdminService.handle (the edge layer); this
 handler only builds the AWS clients once per container and hands the event over.
 """
 

@@ -7,6 +7,10 @@ default. The guess counts a few very common Dutch and English words and gives up
 it only ever picks one of the tenant's own languages. The model's `lang` signal takes over from
 the second turn on.
 
+`mentions_ai` tells whether a text says Rudi is an AI, in any of the catalogue's languages: the
+check a tenant's first message must pass (edge/settings.py; the same pattern as the call opening's
+check in edge/voice_service.py).
+
 Standard library only.
 """
 
@@ -14,6 +18,12 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+
+AI_MENTION = re.compile(
+    r"\b(?:AI|A\.I\.|KI|IA)\b|artificial intelligence|kunstmatige intelligentie|"
+    r"künstliche intelligenz|intelligence artificielle",
+    re.IGNORECASE,
+)
 
 STOPWORDS = {
     "nl": frozenset(
@@ -36,3 +46,8 @@ def guess_locale(text: str, locales: Iterable[str]) -> str | None:
     if top == 0 or top == second:
         return None
     return best if best in set(locales) else None
+
+
+def mentions_ai(text: str) -> bool:
+    """Does a text say Rudi is an AI (in any of the catalogue's languages)?"""
+    return bool(AI_MENTION.search(text or ""))

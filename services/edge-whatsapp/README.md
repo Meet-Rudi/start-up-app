@@ -180,6 +180,77 @@ python deploy.py edge-scheduler
 bootstrap mints a new clone version id for the changed content and uploads the assets; the deploy
 ships the definition in the layer.
 
+## Outreach: days, nudges and "Rudi writes first"
+
+What each setting does: [docs/platform/edge.md](../../docs/platform/edge.md) §5. Absent
+settings keep today's behaviour (every day, no nudges, the person writes first). Each command
+prints what the settings now come to, and which templates are still missing. A change reaches the
+next scheduler run; no deploy.
+
+```cmd
+python tools/edge_tenant.py days healthiest mon,tue,wed,thu,fri
+python tools/edge_tenant.py re-engagement healthiest --after-days 2 --max 2 --window 17:00-20:00
+python tools/edge_tenant.py first-contact healthiest person_first --org-name "Healthiest"
+python tools/edge_tenant.py first-message healthiest ^
+  --text "en=Hi, I'm Rudi, an AI coach (not a person) in {org}'s healthy-lifestyle programme. Between your appointments I help you follow through on the plan you made with your care team. What would you like to work on first?" ^
+  --text "nl=Hoi, ik ben Rudi, een AI-coach (geen mens) in het programma voor een gezonde levensstijl van {org}. Tussen je afspraken door help ik je om vol te houden wat je met je zorgteam hebt afgesproken. Waar wil je eerst aan werken?"
+```
+
+- `days`: `all`, `weekdays` or a list (`mon,wed,fri`).
+- `re-engagement`: `--contact-hours` puts the nudges back in the contact hours; `--off` turns
+  nudges off. The window must lie inside the contact hours and 08:00–21:00.
+- `first-message`: the reply when someone writes first. It must say Rudi is an AI, name the
+  organisation (`{org}`), end with a question and stay under 320 characters. `--clear nl` goes
+  back to the clone's own greeting for Dutch.
+
+**Rudi writes first**, once Meta has approved the two templates (drafts in edge.md §5; the
+ContentSids come from `list_templates`, step 5 above):
+
+1. The templates per language. `{org}` is filled in with the organisation's name:
+
+   ```cmd
+   python tools/edge_tenant.py templates healthiest --purpose first_touch ^
+     --template nl=NL_FIRST_TOUCH_SID:rudi-first-touch-1@nl ^
+     --template en=EN_FIRST_TOUCH_SID:rudi-first-touch-1@en ^
+     --var nl:1={org} --var en:1={org}
+   python tools/edge_tenant.py templates healthiest --purpose re_engagement ^
+     --template nl=NL_NUDGE_SID:rudi-nudge-check-1@nl ^
+     --template en=EN_NUDGE_SID:rudi-nudge-check-1@en
+   ```
+
+2. Switch it on:
+
+   ```cmd
+   python tools/edge_tenant.py first-contact healthiest rudi_first --org-name "Healthiest"
+   ```
+
+3. Import the participants the tenant enrolled on its consent form. The CSV has these five
+   columns (comma or semicolon, as a spreadsheet saves it) and nothing else, no names:
+
+   ```text
+   number,locale,form_version,recorded_at,calls
+   +32470000001,nl,hc-consent-3,2026-12-01,ja
+   ```
+
+   `recorded_at` is when they consented: a date (`2026-12-01`) or a date and time (Brussels
+   time). `calls` is `ja`/`yes` or `nee`/`no`. The file holds phone numbers: keep it outside the
+   repository, or in its `imports\` folder, which git ignores (the tool refuses any other place
+   in the repository). Check it first, then send it:
+
+   ```cmd
+   python tools/edge_tenant.py import healthiest imports\healthiest-contacts.csv --dry-run
+   python tools/edge_tenant.py import healthiest imports\healthiest-contacts.csv
+   ```
+
+   The tool prints counts and, per row, the `usr_` id and what happened (`created`, `known`,
+   `upgraded`); a number only masked (`+3247…001`), only on a row with a problem. One wrong row
+   refuses the whole file before anything is sent. Running it again is safe: known people are
+   left as they are and get nothing twice. The scheduler sends each new person the first touch
+   once, on the next allowed day, inside the contact hours.
+
+The tool calls the admin function's `import_contacts` (edge.md §5) in batches of 50; the same
+action can be invoked directly with a payload of at most 100 contacts.
+
 ## If a deploy fails
 
 - `edge-whatsapp` at the event source mapping with "execution role does not have permissions to

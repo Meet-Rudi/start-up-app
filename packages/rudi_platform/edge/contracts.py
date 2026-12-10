@@ -27,7 +27,13 @@ WINDOW = datetime.timedelta(
 ADMISSIONS = ("open", "enrolled")
 ADMITTED_VIA = ("open", "code", "operator")
 CONTACT_STATUSES = ("active", "stopped", "frozen", "blocked")
-TEMPLATE_PURPOSES = ("check_in",)
+# Out-of-window template purposes: the check-in, Rudi's first message to an imported person
+# ("Rudi writes first"), and the nudge after a quiet spell (docs/onboarding/welcome-zone.md §4).
+TEMPLATE_PURPOSES = ("check_in", "first_touch", "re_engagement")
+WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+# Who writes first: the person (today's flow), or Rudi, to numbers imported with consent.
+PERSON_FIRST, RUDI_FIRST = "person_first", "rudi_first"
+FIRST_CONTACTS = (PERSON_FIRST, RUDI_FIRST)
 # What an inbound message can escalate to the tenant's team (edge/escalation.py), in the order
 # they are checked: safety before everything.
 ESCALATION_KINDS = ("safety", "asks-for-person", "medical-question", "unhappy")
@@ -81,6 +87,21 @@ class Cadence:
     min_gap_hours: int = 48
     hours: tuple[str, str] = ("09:00", "20:00")  # local time, tenant time zone
     commitment_followups: bool = True
+    # The days Rudi reaches out (check-ins, nudges, first touches), local; every day by default.
+    days: tuple[str, ...] = WEEKDAYS
+
+
+@dataclass(frozen=True)
+class ReEngagement:
+    """When someone goes quiet (docs/onboarding/welcome-zone.md §4, step 4): after `after_days`
+    days without a message from them, Rudi sends the approved `re_engagement` template inside
+    `window` (local; None = the contact hours), at most `max_nudges` times since they last
+    wrote, then waits for them. While they are quiet, these nudges replace the cadence's
+    check-ins; each one counts as one of the week's check-ins (edge/cadence.py)."""
+
+    after_days: int = 2
+    window: tuple[str, str] | None = None
+    max_nudges: int = 2
 
 
 @dataclass(frozen=True)
@@ -129,6 +150,13 @@ class TenantSettings:
         ""  # the tenant's alert address ("" = Rudi support's, ALERT_MAIL_TO)
     )
     escalation: EscalationSettings = field(default_factory=EscalationSettings)
+    # The organisation's name as participants know it: {org} in first messages and templates.
+    org_name: str = ""
+    first_contact: str = PERSON_FIRST  # one of FIRST_CONTACTS
+    # locale -> the reply a new contact gets when they write first ({org} filled in); a locale
+    # without one gets the clone's own first greeting.
+    first_message: Mapping[str, str] = field(default_factory=dict)
+    re_engagement: ReEngagement | None = None  # None: no nudges (the cadence alone)
 
 
 @dataclass(frozen=True)
@@ -260,6 +288,9 @@ class InvitationCode:
     form_version: str = ""  # the tenant's consent form that preceded the code
     used_by: str = ""  # usr_…
     used_at: str = ""
+    # "" = handed out to a person; "import" = minted, already used, for an imported person's
+    # calls consent (edge/outreach.py), never shown to anyone.
+    origin: str = ""
 
 
 # ------------------------------------------------------------------------------------------ ports
