@@ -1639,7 +1639,9 @@ class SimulatedCalls(Harness):
         self.assertIn("runtime_conversations", tables)
         self.statements_pass_the_guard()
 
-    def test_forget_counts_the_calls_pending_marker_honestly(self):
+    def test_forget_marks_the_calls_pending_marker_forgotten(self):
+        """The calls' pending-mirror marker is overwritten as "forgotten", never deleted
+        (decision #52), so no replay writes the deleted rows back."""
         self.transport.replies = ["Hoi!", env("Ik ben Rudi, een AI-coach.")]
         self.simulate(["Hallo"], "nl")
         marker = self.records.pending_key(uid(SIM))
@@ -1647,8 +1649,26 @@ class SimulatedCalls(Harness):
         before = self.s3.keys(uid(SIM))
         out = self.service.admin({"action": "forget", "tenant": SLUG, "handle": SIM})
         self.assertTrue(out["ok"], out)
-        self.assertEqual(out["objects"], len(before))
-        self.assertNotIn(marker, self.s3.objects)
+        self.assertEqual(out["markers_forgotten"], 1)
+        self.assertEqual(out["objects"], len(before) - 1)
+        self.assertIn(marker, self.s3.objects)
+        kept = self.s3.json(marker)
+        self.assertEqual(kept["status"], "forgotten")
+        self.assertEqual(kept["ops"], ["turn"])
+
+    def test_forget_stops_when_a_marker_cannot_be_marked(self):
+        self.transport.replies = ["Hoi!", env("Ik ben Rudi, een AI-coach.")]
+        self.simulate(["Hallo"], "nl")
+        self.s3.put_json(
+            self.records.pending_key(uid(SIM)), {"user_id": uid(SIM), "ops": ["turn"]}
+        )
+        refused = FakeS3Error("AccessDenied", 403)
+        with mock.patch.object(self.s3, "put_object", side_effect=refused):
+            out = self.service.admin(
+                {"action": "forget", "tenant": SLUG, "handle": SIM}
+            )
+        self.assertEqual((out["ok"], out["error"]), (False, "marker_failed"))
+        self.assertEqual(out["markers_failed"], 1)
 
     def test_the_voice_path_never_reads_planetscale(self):
         """Enable, place, a call with an escalation, hang-up, a simulation, forget and

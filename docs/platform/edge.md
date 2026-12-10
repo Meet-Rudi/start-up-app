@@ -143,7 +143,9 @@ only what they wrote since is mirrored.
 2. Processor: route by our address (`routes.json`); unknown → log `unrouted`, drop.
 3. Tenant runtime (cached per container): settings, identity, salt, clone (`rudi_tenants.load`),
    engine (`TurnEngine`, cascade from `settings.model_endpoints` only, no Groq fallback),
-   records (dual write), channel.
+   records (dual write), channel. Healthiest's WhatsApp cascade starts with gpt-oss-120b (replies
+   in 6–12 s); the user chose on 2026-12-10 to keep it first for quality rather than move the
+   faster 20b ahead (calls use 20b first, edge-voice.md §4).
 4. `usr_` = `pseudonym_id(salt, "whatsapp", E.164, scope=clone_id)`.
 5. Admission: an invitation code in the text admits (`code`, consent recorded `operator`);
    `admission = "open"` admits anyone (`open`); otherwise one fixed reply per 24 h, no AI.
@@ -314,7 +316,7 @@ the crisis signposting, then the freeze acknowledgement. The safety escalation i
 anything is sent, and the tenant's team gets the safety e-mail (Rudi support in copy) besides
 support's freeze e-mail. The same holds while the tenant is paused. A frozen or stopped person
 who writes a safety message later gets no reply (they asked not to be messaged); it is recorded
-and e-mailed.
+and e-mailed. The user confirmed this order on 2026-12-10: signposting first, then the stop line.
 
 | Kind | What Rudi does | E-mail |
 |---|---|---|

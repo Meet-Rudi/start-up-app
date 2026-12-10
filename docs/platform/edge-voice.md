@@ -181,7 +181,10 @@ would do now.
 (DELETEs only) and attempts every S3 delete. The runner role has no `s3:DeleteObject` (decided
 2026-12-10; deletion belongs to a future data-janitor role), so S3 refuses and the answer says so
 (`ok: false`, `objects_failed`, `object_errors`); nothing is counted as deleted that S3 did not
-delete.
+delete. Before the S3 deletes, the person's pending-mirror markers (`mirror/pending-voice/` and
+WhatsApp's `mirror/pending/`) are overwritten as `forgotten`, never deleted (decision #52), so no
+replay writes the rows back (`markers_forgotten`; a marker that cannot be written stops the forget
+with `marker_failed`: run it again).
 
 ## 8. Open
 

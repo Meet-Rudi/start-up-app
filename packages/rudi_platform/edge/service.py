@@ -132,7 +132,11 @@ MAX_COMMITMENT_MINUTES = 24 * 60  # CM: a promise past the window is not a check
 SIMULATED_PREFIXES = ("+1000", "+999")  # numbers no person has (simulate/forget only)
 SIMULATED_HANDLE = "+10000000000"
 MAX_CODES = 500
-SCHEDULER_BUDGET_S = 600.0  # the 13-minute rule, with room to spare
+# The check-in pass of one scheduler run. The function's timeout is 300 s
+# (services/edge-scheduler/template.yaml, mirror_replay.SCHEDULER_TIMEOUT_S); the replay of failed
+# mirror writes then gets at most 120 s of what is left (mirror_replay.SCHEDULED_SHARE_S), so the
+# run ends with room to spare. A pass cut short is picked up by the next run, 30 minutes later.
+SCHEDULER_BUDGET_S = 150.0
 NO_REPLY_STATUSES = ("frozen", "stopped", "blocked")
 # Proactive kinds that are always an approved template, and the template purpose of each.
 OUTREACH_PURPOSE = {cadence.NUDGE: RE_ENGAGEMENT, cadence.FIRST_TOUCH: FIRST_TOUCH}

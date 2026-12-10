@@ -70,7 +70,7 @@ from ..gateway import AIError, AllRateLimited
 from ..ids import Cat, is_id, new_id, pseudonym_id
 from ..memory.state import ConversationState, from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
-from . import escalation, forget
+from . import escalation, forget, mirror_replay
 from .contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
@@ -142,7 +142,6 @@ from .voice_store import (
     attempt_for,
     connection_hash,
     connection_route_key,
-    delete_keys,
 )
 from .voice_twilio import (
     TwilioVoice,
@@ -2269,24 +2268,26 @@ class VoiceService:
                     db, rt.identity.tenant_id, user_id, whatsapp.conversation_id
                 )
                 rows = {k: rows.get(k, 0) + more.get(k, 0) for k in {*rows, *more}}
-        s3_result = forget.delete_s3(self.s3, self.config.bucket, rt.slug, user_id)
-        # The calls' own pending-mirror marker sits outside the conversation folder.
-        extra = delete_keys(
-            self.s3,
-            self.config.bucket,
-            records.existing([records.pending_key(user_id)]),
+        # No replay may write the rows back: the person's mirror markers (calls' and WhatsApp's)
+        # are overwritten as "forgotten", never deleted (decision #52), as the WhatsApp forget.
+        markers = mirror_replay.mark_forgotten(
+            self.s3, self.config.bucket, rt.slug, user_id, iso(self.clock())
         )
-        errors = dict(s3_result["errors"])
-        for code, n in extra["errors"].items():
-            errors[code] = errors.get(code, 0) + n
+        s3_result = forget.delete_s3(self.s3, self.config.bucket, rt.slug, user_id)
         out: dict[str, Any] = {
             "tenant": rt.slug,
             "user_id": user_id,
-            "objects": s3_result["deleted"] + extra["deleted"],
-            "objects_failed": s3_result["failed"] + extra["failed"],
-            "object_errors": dict(sorted(errors.items())),
+            "objects": s3_result["deleted"],
+            "objects_failed": s3_result["failed"],
+            "object_errors": dict(sorted(s3_result["errors"].items())),
             "rows": rows,
+            "markers_forgotten": markers["forgotten"],
         }
+        if markers["failed"]:  # a replay could write the rows back: forget again
+            out.update(
+                ok=False, error="marker_failed", markers_failed=markers["failed"]
+            )
+            return out
         if out["objects_failed"]:
             log_event(log, "voice_forget_incomplete", level=logging.ERROR, tenant=rt.slug,
                       user=user_id, deleted=out["objects"], failed=out["objects_failed"],
