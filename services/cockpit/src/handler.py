@@ -249,6 +249,24 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
     )
 
 
+def onboarding_invite(params: dict[str, Any]) -> dict[str, Any]:
+    """A request's onboarding invitation, sent again or ahead of "Create tenant", to the team's
+    address (app.Cockpit.resend_onboarding_invite). Only a direct invoke of the function sends
+    {"onboarding_invite": {"request_id": "prs_...", "slug": "...", "name": "..."}}; a Function URL
+    request always carries requestContext. Answers ids and outcome only."""
+    try:
+        _accounts, cockpit = build({})
+        out = cockpit.resend_onboarding_invite(
+            str(params.get("request_id", "")),
+            str(params.get("slug", "")),
+            str(params.get("name", "")),
+        )
+    except Exception as e:  # noqa: BLE001 - the caller reads the outcome
+        print(f"onboarding.invite_invoke failed error={type(e).__name__}")
+        return {"release": RELEASE, "ok": False, "error": type(e).__name__}
+    return {"release": RELEASE, **out}
+
+
 def limits_check() -> dict[str, Any]:
     """The hourly check of the AI services' credits and limits (an EventBridge schedule sends
     {"limits_check": true}; nothing from the web can). Answers counts only."""
@@ -313,6 +331,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return selfcheck()
     if "requestContext" not in event and event.get("limits_check") is True:
         return limits_check()
+    if "requestContext" not in event and isinstance(
+        event.get("onboarding_invite"), dict
+    ):
+        return onboarding_invite(event["onboarding_invite"])
     out = _route(event)
     origin = _pages(event)
     if origin and (event.get("rawPath") or "").startswith("/api/"):

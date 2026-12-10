@@ -372,6 +372,49 @@ class StageTests(unittest.TestCase):
         self.assertNotIn(PROSPECT_EMAIL, json.dumps(events[0]))
         self.assertNotIn("team@meetrudi.example", json.dumps(events[0]))
 
+    def test_invitation_by_invoke_creates_nothing(self):
+        """The direct-invoke path sends a request's invitation to the team without a tenant."""
+        self.w.app.invite_to = "team@meetrudi.example"
+        before = len(self.w.app.registry.tenants())
+        out = self.w.app.resend_onboarding_invite(
+            self.w.prospect, "synthetic-clinic", "Synthetic Clinic"
+        )
+        self.assertTrue(out["ok"])
+        [(to, subject, text, _html)] = self.w.mailer.messages
+        self.assertEqual(to, "team@meetrudi.example")
+        self.assertIn("Synthetic Clinic", subject)
+        self.assertIn("/onboarding/synthetic-clinic/", text)
+        self.assertEqual(len(self.w.app.registry.tenants()), before)
+        self.assertEqual(
+            self.w.app.resend_onboarding_invite("prs_" + "b" * 32, "x")["why"],
+            "no_request",
+        )
+        self.assertEqual(
+            self.w.app.resend_onboarding_invite(self.w.prospect, "Not A Slug")["why"],
+            "bad_slug",
+        )
+
+    def test_invitation_invoke_event_is_not_reachable_from_the_web(self):
+        calls = []
+        real = handler.onboarding_invite
+        handler.onboarding_invite = lambda p: calls.append(p) or {"ok": True}
+        try:
+            handler.handler(
+                {
+                    "requestContext": {"http": {"method": "GET"}},
+                    "rawPath": "/x",
+                    "onboarding_invite": {"request_id": self.w.prospect, "slug": "s"},
+                },
+                None,
+            )
+            self.assertEqual(calls, [])
+            handler.handler(
+                {"onboarding_invite": {"request_id": "prs_x", "slug": "s"}}, None
+            )
+            self.assertEqual(len(calls), 1)
+        finally:
+            handler.onboarding_invite = real
+
     def test_invitation_failure_never_fails_the_tenant(self):
         self.w.app.invite_to = "team@meetrudi.example"
 

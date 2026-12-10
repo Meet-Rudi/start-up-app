@@ -32,6 +32,7 @@ from money import (
 from onboarding import send_invitation
 from prospects import Prospects
 from registry import (
+    SLUG_RE,
     STAGES,
     TARGET_DAYS,
     TARGETS,
@@ -1615,6 +1616,39 @@ class Cockpit:
                 }[invite["why"]],
             ),
         }
+
+    def resend_onboarding_invite(
+        self, request_id: str, slug: str, name: str = ""
+    ) -> dict[str, Any]:
+        """A sent request's invitation, again or ahead of "Create tenant". Only a direct invoke of
+        the function reaches it ({"onboarding_invite": {...}}, handler.py), never the web. Like
+        every invitation it goes to the team's address; no tenant is created and no stage moves."""
+        r = self.prospects.load(request_id)
+        if r is None or r.get("state") != "complete":
+            return {"ok": False, "sent": False, "why": "no_request"}
+        slug = (slug or "").strip().lower()
+        if not SLUG_RE.match(slug) or len(slug) > 40:
+            return {"ok": False, "sent": False, "why": "bad_slug"}
+        tenant = next((t for t in self.registry.tenants() if t["slug"] == slug), None)
+        if tenant is None:
+            org = name or self.prospects.summary(r)["organisation"] or slug
+            tenant = {"id": "", "slug": slug, "display_name": org[:120]}
+        out = send_invitation(
+            getattr(self.accounts, "mailer", None),
+            invite_to=self.invite_to,
+            base_url=self.onboarding_url,
+            tenant=tenant,
+            request=r,
+            contact=self.prospects.contact(r),
+        )
+        self.audit.add(
+            None,
+            "onboarding.invite",
+            tenant_id=tenant["id"],
+            target=tenant["id"] or r["id"],
+            decision={**out, "request": r["id"], "trigger": "invoke"},
+        )
+        return {"ok": out["sent"], **out}
 
     def _invite_to_onboarding(
         self, me: dict[str, Any], t: dict[str, Any], r: dict[str, Any]
