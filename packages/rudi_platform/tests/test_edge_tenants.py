@@ -152,8 +152,11 @@ class Catalogue(unittest.TestCase):
         clone = load()
         self.assertEqual(clone.catalogue.missing(["en", "nl"]), {})
         for locale in ("en", "nl"):
-            for key in SPECS:
-                text = clone.catalogue.text(key, locale, persona="Rudi", kind="photo")
+            for key, spec in SPECS.items():
+                # A value for every placeholder the key declares (team, when, helpline, …).
+                values = {name: "x" for name in spec.placeholders}
+                values.update(persona="Rudi", kind="photo")
+                text = clone.catalogue.text(key, locale, **values)
                 self.assertTrue(text.strip(), f"{key}@{locale}")
             for key in (clone.journey.greet_first, clone.journey.greet_again):
                 self.assertTrue(clone.catalogue.text(key, locale, persona="Rudi"))

@@ -5,14 +5,24 @@ docs/platform/edge.md §4). Implements edge.contracts.Mirror.
 S3 is the record (memory/tenant_s3.py); this writes the same records into the runtime tables of
 db/migrations/0003 so the console and, later, the read path can use them:
 
-    Contact        -> runtime_end_users (upsert), runtime_handles (once per handle),
+    Contact        -> runtime_end_users (upsert), runtime_handles (upsert per handle),
                       runtime_conversations (upsert; state_rev + 1 on every write)
     MessageRecord  -> runtime_messages   (body_enc is required: no envelope, no row)
     TurnRecord     -> runtime_turns
     ConsentRecord  -> runtime_consents
+    EscalationRecord -> runtime_escalations (a replay never resets what the cockpit changed)
 
 **Every statement goes through TenantBound(connect(), tenant_id)** (CLAUDE.md §0e): never a raw
-connection. Inserts are INSERT … ON DUPLICATE KEY UPDATE, which the tenant guard accepts on these
+connection.
+
+**Write-only: the mirror never reads.** The edge's credential
+(meetrudi/planetscale-backbone/primary-main-write) has PlanetScale's writer-only role, and Vitess
+checks the ACL by statement type: INSERT, UPDATE and DELETE pass, any SELECT is refused (errno
+1105, "Select command denied … planetscale-writer-only"). So every write here is one INSERT … ON
+DUPLICATE KEY UPDATE with no read before it: a handle row is inserted with a fresh hdl_ id and an
+existing one keeps its id, and a conversation's state_rev is counted up inside the upsert. Reads
+come from S3 (the record); a future PlanetScale read path uses the reader credential
+(primary-main-read), never this one. Inserts are INSERT … ON DUPLICATE KEY UPDATE, which the tenant guard accepts on these
 tables (their unique keys lead with tenant_id; ids are random or derived per tenant) as long as
 the update never names tenant_id. Updated values are bound again as %s rather than read with
 VALUES() (deprecated in MySQL 8) or a row alias, so the statements stay in the plain dialect the
@@ -41,8 +51,10 @@ from typing import Any
 from ..db.migrate import Database
 from ..db.tenant_guard import TenantBound
 from ..edge.contracts import (
+    ESCALATION_DETECTORS,
     ConsentRecord,
     Contact,
+    EscalationRecord,
     MessageRecord,
     TurnRecord,
     parse_iso,
@@ -56,6 +68,7 @@ CONVERSATIONS = "runtime_conversations"
 TURNS = "runtime_turns"
 MESSAGES = "runtime_messages"
 CONSENTS = "runtime_consents"
+ESCALATIONS = "runtime_escalations"
 
 # What 0003's CHECKs accept, so a value that would fail one is stored as NULL instead.
 LOCALE_RE = re.compile(r"^[a-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
@@ -71,15 +84,13 @@ SQL_END_USER = (
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
     "ON DUPLICATE KEY UPDATE locale = %s, time_zone = %s, status = %s, last_seen_at = %s"
 )
-SQL_FIND_HANDLE = (
-    "SELECT id FROM runtime_handles WHERE tenant_id = %s AND end_user_id = %s "
-    "AND channel = %s AND lookup_hash = %s"
-)
+# A fresh hdl_ id per insert; on the unique key (tenant_id, end_user_id, channel, lookup_hash)
+# the row that is there keeps its id and gets the newly sealed value (same handle, new envelope).
 SQL_HANDLE = (
     "INSERT INTO runtime_handles "
     "(id, tenant_id, end_user_id, channel, lookup_hash, value_enc) "
     "VALUES (%s, %s, %s, %s, %s, %s) "
-    "ON DUPLICATE KEY UPDATE id = id"
+    "ON DUPLICATE KEY UPDATE value_enc = %s"
 )
 SQL_CONVERSATION = (
     "INSERT INTO runtime_conversations "
@@ -110,6 +121,13 @@ SQL_CONSENT = (
     "(id, tenant_id, end_user_id, clone_id, purpose, is_granted, recorded_via, form_version, "
     "recorded_at) "
     "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON DUPLICATE KEY UPDATE id = id"
+)
+
+SQL_ESCALATION = (
+    "INSERT INTO runtime_escalations "
+    "(id, tenant_id, conversation_id, turn_id, kind, detected_by, status, created_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
     "ON DUPLICATE KEY UPDATE id = id"
 )
 
@@ -239,22 +257,19 @@ class PlanetScaleMirror:
         memo = (contact.user_id, contact.channel, digest)
         if memo in self._known_handles:
             return
-        found = db.query(
-            SQL_FIND_HANDLE, (self._tenant_id, contact.user_id, contact.channel, digest)
+        sealed = self._seal(HANDLES, contact.handle.encode("utf-8"))
+        db.execute(
+            SQL_HANDLE,
+            (
+                new_id(Cat.HANDLE),
+                self._tenant_id,
+                contact.user_id,
+                contact.channel,
+                digest,
+                sealed,
+                sealed,
+            ),
         )
-        if not found:
-            sealed = self._seal(HANDLES, contact.handle.encode("utf-8"))
-            db.execute(
-                SQL_HANDLE,
-                (
-                    new_id(Cat.HANDLE),
-                    self._tenant_id,
-                    contact.user_id,
-                    contact.channel,
-                    digest,
-                    sealed,
-                ),
-            )
         if len(self._known_handles) >= KNOWN_HANDLES_MAX:
             self._known_handles.clear()
         self._known_handles.add(memo)
@@ -386,5 +401,29 @@ class PlanetScaleMirror:
                 consent.recorded_via,
                 _or_none(consent.form_version),
                 _utc_or_now(consent.recorded_at),
+            ),
+        )
+
+    # --------------------------------------------------------------------------- escalations
+    def escalation(self, contact: Contact, escalation: EscalationRecord) -> None:
+        self._own(contact)
+        _require(escalation.id, Cat.ESCALATION, "an escalation id")
+        conversation_id = escalation.conversation_id or contact.conversation_id
+        _require(conversation_id, Cat.CONVERSATION, "a conversation id")
+        if not LABEL_RE.match(escalation.kind):
+            raise ValueError("an escalation kind is a lowercase label")
+        if escalation.detected_by not in ESCALATION_DETECTORS:
+            raise ValueError("unknown escalation detector")
+        self._db().execute(
+            SQL_ESCALATION,
+            (
+                escalation.id,
+                self._tenant_id,
+                conversation_id,
+                _id_or_none(escalation.turn_id, Cat.TURN),
+                escalation.kind,
+                escalation.detected_by,
+                escalation.status,
+                _utc_or_now(escalation.created_at),
             ),
         )

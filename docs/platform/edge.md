@@ -43,6 +43,8 @@ tenants/{slug}/conversations/{usr_…}/contact.json  Contact: the conversation r
 tenants/{slug}/conversations/{usr_…}/messages/{created_at}_{msg_…}.json
 tenants/{slug}/conversations/{usr_…}/turns/{started_at}_{trn_…}.json
 tenants/{slug}/conversations/{usr_…}/consents/{recorded_at}_{cns_…}.json
+tenants/{slug}/conversations/{usr_…}/escalations/{created_at}_{esc_…}.json   kind, ids, time (no text)
+tenants/{slug}/conversations/{usr_…}/alerts.json   when each kind was last e-mailed (the 12-hour limit)
 tenants/{slug}/mirror/pending/{usr_…}.json         a PlanetScale write that failed (ids only), for replay
 tenants/{slug}/unadmitted/{usr_…}.json             when a not-admitted number was last told so (no handle)
 ```
@@ -54,11 +56,21 @@ Everything under `tenants/{slug}/conversations/` is written with SSE-KMS under t
 
 S3 is the record and the read path. Every write goes to S3 first and must succeed; then the same
 record is mirrored to PlanetScale (`runtime_end_users`, `runtime_handles`, `runtime_conversations`,
-`runtime_turns`, `runtime_messages`, `runtime_consents`) through `TenantBound` (§0e). A failed
+`runtime_turns`, `runtime_messages`, `runtime_consents`, `runtime_escalations`) through
+`TenantBound` (§0e). A failed
 mirror write never fails a turn: it is logged (error kind only) and a pending marker is written,
 so a replay job can resync from S3. Personal columns (`value_enc`, `state_enc`, `body_enc`) hold
 AWS Encryption SDK messages under the tenant key; without a key, those rows/columns are skipped.
 Reads move to PlanetScale later, once the mirror has proven itself.
+
+**The mirror is write-only.** The edge's credential (`meetrudi/planetscale-backbone/primary-main-write`)
+is PlanetScale's writer role: INSERT, UPDATE and DELETE pass, and Vitess refuses every SELECT. So
+the mirror never reads: a handle is an `INSERT … ON DUPLICATE KEY UPDATE value_enc` with a fresh
+`hdl_` id (the unique key keeps the existing row's id), `state_rev` counts up in the statement,
+and escalations are replay-safe inserts. Erasure (`forget`) only deletes. A future PlanetScale
+read path uses `primary-main-read`. Failed mirror writes log the driver's error number (`code`)
+and its message with every quoted value, id and long number removed (`detail`, at most 200
+characters).
 
 ## 5. Flows
 
@@ -78,6 +90,7 @@ Reads move to PlanetScale later, once the mirror has proven itself.
 7. De-identify and run the turn exactly as CM's platform path does (`chat_engine._on_platform`).
    `halt` (objection gate) → freeze, fixed acknowledgement, e-mail Rudi support (tenant slug and
    pseudonym only, never text). Rate-limited → fixed "tired" reply; other error → fixed "error".
+   An escalation (§6) is detected after admission, once the objection gate has had its say.
 8. Restore names, send from `settings.sender`, record the reply, turn, state, vault, locale,
    commitment time and the next check-in.
 
@@ -91,16 +104,72 @@ that language → skip and log. Due means: local time inside `cadence.hours`; at
 week; a recorded commitment time comes first.
 
 **Admin** (direct invoke): `list_templates` (Twilio Content API, approved ones, with languages and
-variables), `list_senders`, `set_sender_webhook`, `issue_codes`, `check_tenant`.
+variables), `create_template` (a `twilio/text` template; with `"submit": true` also asks WhatsApp to
+approve it), `submit_template`, `template_status` (WhatsApp's approval status and rejection
+reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `check_tenant`,
+`simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail), `forget`.
+Template names are lowercase letters, digits and `_`; categories `UTILITY`, `MARKETING`,
+`AUTHENTICATION`; placeholders `{{1}}`…`{{n}}` without gaps, each with a sample in `variables`:
 
-## 6. Module ownership (parallel build)
+```json
+{"action": "create_template", "friendly_name": "rudi_checkin_goal_nl", "language": "nl",
+ "body": "Hoi, met {{1}}. Hoe gaat het met je doel?", "variables": {"1": "Rudi"},
+ "category": "UTILITY", "submit": true}
+```
+
+## 6. Alerts and hand-back
+
+Code: `edge/escalation.py` (detection, e-mail), `edge/service.py` (where it acts). CLAUDE.md §6.
+
+An inbound text is checked against four kinds, in this order; the first that matches wins. A
+message the objection gate would halt (wrong number, opt-out, hostility) is frozen as before and
+never escalated.
+
+| Kind | What Rudi does | E-mail |
+|---|---|---|
+| `safety`: suicide, self-harm, danger, acute symptoms (chest pain, fainting, cannot breathe, an overdose) | no AI turn: the crisis signposting (112 and the clone's helpline, `crisis-signposting.helpline_url`), then the hand-over line; also when the tenant is paused | any hour, Rudi support in CC |
+| `asks-for-person`: wants their coach, nurse, doctor or team, or a call back | the hand-over line instead of the AI reply (no line for that language: the usual reply) | inside the alert hours |
+| `medical-question`: results, lab values, medication or dosage, changing or stopping the plan or medication | the usual AI reply, then the hand-over line (added to the model's history too) | inside the alert hours |
+| `unhappy`: complaints, "dit helpt niet", "waste of time" | the usual AI reply | inside the alert hours |
+
+The hand-over line is the catalogue's `handover`: "I've passed this on to {team}; someone will get
+back to you {when}." (nl: "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je
+op."). Detection is deterministic: Dutch and English word lists matched on the objection gate's
+normalised text, kept conservative and tested against false positives ("ik wil stoppen met
+roken" is no escalation). A model classifier can replace it behind `escalation.Detector`.
+
+**Every escalation is recorded** before anything is sent (`EscalationRecord`: `esc_` id,
+conversation, turn, kind, `detected_by`, status `open`, time; S3 and `runtime_escalations`), also
+for a frozen, stopped or blocked person (no reply then) and for synthetic conversations. **The
+e-mail** goes from `ALERT_MAIL_FROM` to the tenant's `alert_email` (none: `ALERT_MAIL_TO`, Rudi
+support) and holds the tenant, the kind, the person's `usr_` id, the time, the escalation id,
+what Rudi told them and where to look (the cockpit's war room, `COCKPIT_URL/#warroom?t={slug}`).
+Never message text, never a number. At most one e-mail per person and kind every 12 hours
+(`alerts.json`); none for synthetic contacts or `simulate`. A kind turned off is recorded only (no
+e-mail, no hand-over line); safety cannot be turned off. Outside the alert hours a non-safety
+escalation is recorded and logged (`alert_outside_hours`), and the next one inside the hours is
+e-mailed.
+
+Settings (`settings.json`, block `escalation`), set with the tool:
+
+```
+python tools/edge_tenant.py alerts healthiest --alert-email <team address> ^
+    --team nl="het team van Healthiest" --team en="the Healthiest team" ^
+    --when nl="binnen 1 werkdag" --when en="within 1 working day" ^
+    --alert-hours 08:00-18:00 --off unhappy
+```
+
+`--no-alert-email`, `--any-hour` and `--on <kind>` undo. Bootstrap writes Healthiest's team name
+and response time on the first run (and once into a settings.json from before escalations).
+
+## 7. Module ownership (parallel build)
 
 | Area | Files |
 |---|---|
 | Tenants | `packages/rudi_tenants/__init__.py`, `healthiest.py`, `content/healthiest/`, optional explicit ids in `registry/memory.py` |
 | Storage | `packages/rudi_platform/memory/tenant_s3.py`, `memory/mirror.py`, `memory/dualwrite.py`, `privacy/envelope.py`, `db/driver.py` |
 | Channel | `packages/rudi_platform/channels/` (Twilio WhatsApp adapter, Twilio admin) |
-| Orchestration | `packages/rudi_platform/edge/` (routing, settings, admission, cadence, service), i18n keys |
+| Orchestration | `packages/rudi_platform/edge/` (routing, settings, admission, cadence, escalation, service), i18n keys |
 | Infra | `services/edge-whatsapp/`, `services/edge-scheduler/`, `services/tenant-keys/`, `deploy.py`, `tools/edge_tenant.py` |
 
 Tests: `python -m unittest discover -s packages/rudi_platform/tests -v` (new files `test_edge_*`).

@@ -7,15 +7,17 @@ Implements edge.contracts.RecordStore around a primary store (TenantS3Records) a
 - A write goes to the primary first; its exceptions propagate (FileExistsError included), and the
   mirror is not tried.
 - Then the same record goes to the mirror. A mirror failure never fails the caller's turn: it is
-  logged as one structured line (the operation and the exception's class name, never a value)
-  and a pending marker is written to tenants/{slug}/mirror/pending/{usr_…}.json:
+  logged as one structured line (the operation and the exception's class name; for a driver
+  error also its errno and its message with every quoted literal and long number removed, never
+  a value) and a pending marker is written to tenants/{slug}/mirror/pending/{usr_…}.json:
 
       {"user_id": "usr_…", "ops": ["contact", "message"], "first_failed_at": "…",
        "last_failed_at": "…", "count": 3}
 
   ids and operation names only, so a replay job can resync that user from S3. A failure writing
   the marker is logged and swallowed too.
-- Codes and unadmitted notices have no mirror counterpart and go to the primary only.
+- Codes, unadmitted notices and the alert marker (when each kind was last e-mailed) have no
+  mirror counterpart and go to the primary only.
 
 Standard library only; the S3 client is passed in.
 """
@@ -25,6 +27,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -32,6 +35,7 @@ from .. import naming
 from ..edge.contracts import (
     ConsentRecord,
     Contact,
+    EscalationRecord,
     InvitationCode,
     MessageRecord,
     Mirror,
@@ -44,6 +48,39 @@ from .tenant_s3 import is_missing
 
 PENDING = "mirror/pending"
 LOG_TAG = "EDGE_MIRROR"
+DETAIL_MAX = 200
+# A driver message can quote the row ("Duplicate entry 'usr_…' for key …", Vitess's BindVars):
+# every quoted literal goes, an unclosed one to the end, and any long digit run.
+# A quoted literal may hold escaped quotes (Vitess: value:\"usr_…\" inside "…").
+_QUOTED = re.compile(r"'(?:[^'\\]|\\.)*'|\"(?:[^\"\\]|\\.)*\"", re.DOTALL)
+_UNCLOSED = re.compile(r"['\"].*$", re.DOTALL)
+_IDS = re.compile(r"\b([a-z]{3})_[0-9a-z]{32}\b")
+_DIGITS = re.compile(r"\d{7,}")
+_HOLE = "\0"
+
+
+def scrub_detail(text: str) -> str:
+    """A driver's error message with no value of the row left in it: quoted literals become
+    '?', an unclosed quote hides the rest, ids become their category ("usr_…"), digit runs
+    longer than 6 become '#'; then cut to DETAIL_MAX characters (after scrubbing, so a cut
+    never leaves half a literal)."""
+    out = _QUOTED.sub(_HOLE, text.replace(_HOLE, ""))
+    out = _UNCLOSED.sub(_HOLE, out).replace(_HOLE, "'?'")
+    out = _IDS.sub(r"\1_…", out)
+    out = _DIGITS.sub("#", out)
+    return out[:DETAIL_MAX]
+
+
+def error_fields(error: BaseException) -> dict[str, Any]:
+    """{"code", "detail"} of a DB-API error whose args are (errno, message), as PyMySQL raises
+    them (a MySQL / Vitess errno); {} for any other error."""
+    args = getattr(error, "args", ())
+    if not args or not isinstance(args[0], int) or isinstance(args[0], bool):
+        return {}
+    out: dict[str, Any] = {"code": args[0]}
+    if len(args) > 1:
+        out["detail"] = scrub_detail(str(args[1]))
+    return out
 
 
 class DualWrite:
@@ -85,6 +122,9 @@ class DualWrite:
     def last_unadmitted_notice(self, user_id: str) -> str:
         return self._primary.last_unadmitted_notice(user_id)
 
+    def last_alerts(self, user_id: str) -> dict[str, str]:
+        return self._primary.last_alerts(user_id)
+
     # ------------------------------------------------------------------- mirrored writes
     def create_contact(self, contact: Contact) -> None:
         """Create; raises FileExistsError if the contact exists already (nothing mirrored)."""
@@ -111,6 +151,12 @@ class DualWrite:
             "consent", contact.user_id, lambda m: m.consent(contact, consent)
         )
 
+    def add_escalation(self, contact: Contact, escalation: EscalationRecord) -> None:
+        self._primary.add_escalation(contact, escalation)
+        self._mirrored(
+            "escalation", contact.user_id, lambda m: m.escalation(contact, escalation)
+        )
+
     # ------------------------------------------------------------------ primary-only writes
     def use_code(self, code: str, user_id: str, at: str) -> bool:
         return self._primary.use_code(code, user_id, at)
@@ -120,6 +166,9 @@ class DualWrite:
 
     def set_unadmitted_notice(self, user_id: str, at: str) -> None:
         self._primary.set_unadmitted_notice(user_id, at)
+
+    def set_alert_sent(self, user_id: str, kind: str, at: str) -> None:
+        self._primary.set_alert_sent(user_id, kind, at)
 
     # ------------------------------------------------------------------------------ mirror
     def _mirrored(self, op: str, user_id: str, call: Callable[[Mirror], None]) -> None:
@@ -132,9 +181,11 @@ class DualWrite:
             self._mark_pending(op, user_id)
 
     def _event(self, level: int, event: str, op: str, error: BaseException) -> None:
-        # The operation and the error's class only: an exception's text could hold a value.
-        line = json.dumps({"event": event, "op": op, "error": type(error).__name__})
-        self._log.log(level, "%s %s", LOG_TAG, line)
+        # The operation, the error's class and, for a driver error, its code and a scrubbed
+        # message (error_fields): never a value from the row.
+        fields = {"event": event, "op": op, "error": type(error).__name__}
+        fields.update(error_fields(error))
+        self._log.log(level, "%s %s", LOG_TAG, json.dumps(fields))
 
     def _mark_pending(self, op: str, user_id: str) -> None:
         try:

@@ -574,6 +574,135 @@ class AdminTemplatesTest(unittest.TestCase):
         self.assertEqual(len(fake.calls), 1)
 
 
+CONTENT_CREATE = "https://content.twilio.com/v1/Content"
+NEW_SID = "HX" + "a" * 32
+
+
+class AdminTemplateWritesTest(unittest.TestCase):
+    BODY = "Hoi {{1}}, hier is {{2}}. Zin om even bij te praten?"
+
+    def created(self) -> tuple[int, bytes]:
+        return _answer(
+            201,
+            {
+                "sid": NEW_SID,
+                "friendly_name": "rudi_readdress_nl",
+                "language": "nl",
+                "variables": {"1": "Sam", "2": "Rudi"},
+                "types": {"twilio/text": {"body": self.BODY}},
+                "links": {
+                    "approval_create": f"{CONTENT_CREATE}/{NEW_SID}/ApprovalRequests/whatsapp",
+                    "approval_fetch": f"{CONTENT_CREATE}/{NEW_SID}/ApprovalRequests",
+                },
+            },
+        )
+
+    def test_create_template_request_shape(self) -> None:
+        fake = FakeTransport({("POST", CONTENT_CREATE): self.created()})
+        row = admin(fake).create_template(
+            "rudi_readdress_nl", "nl", self.BODY, {"2": "Rudi", "1": "Sam"}
+        )
+        (call,) = fake.calls
+        headers = call["headers"]
+        assert isinstance(headers, dict) and isinstance(call["body"], bytes)
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertTrue(str(headers["Authorization"]).startswith("Basic "))
+        self.assertEqual(
+            json.loads(call["body"]),
+            {
+                "friendly_name": "rudi_readdress_nl",
+                "language": "nl",
+                "variables": {"1": "Sam", "2": "Rudi"},
+                "types": {"twilio/text": {"body": self.BODY}},
+            },
+        )
+        self.assertEqual((row["sid"], row["body"]), (NEW_SID, self.BODY))
+        self.assertEqual(row["whatsapp"]["status"], "")
+
+    def test_create_template_validates_before_calling(self) -> None:
+        fake = FakeTransport({})
+        bad = [
+            ("Rudi Readdress", "nl", "Hoi", {}),  # name: lowercase and _ only
+            ("rudi_x", "dutch", "Hoi", {}),  # language
+            ("rudi_x", "nl", "  ", {}),  # empty body
+            ("rudi_x", "nl", "Hoi {{1}}", {}),  # no sample for {{1}}
+            ("rudi_x", "nl", "Hoi {{2}}", {"2": "Sam"}),  # gap
+            ("rudi_x", "nl", "Hoi {{name}}", {"name": "Sam"}),  # not numbered
+            ("rudi_x", "nl", "Hoi", {"1": "Sam"}),  # unused sample
+            ("rudi_x", "nl", "Hoi {{1}}", {"1": " "}),  # empty sample
+            ("rudi_x", "nl", "x" * 1025, {}),  # too long
+        ]
+        for args in bad:
+            with self.subTest(args=args[:2]), self.assertRaises(ValueError):
+                admin(fake).create_template(*args)
+        self.assertEqual(fake.calls, [])
+
+    def test_submit_whatsapp_approval_shape(self) -> None:
+        url = f"{CONTENT_CREATE}/{NEW_SID}/ApprovalRequests/whatsapp"
+        fake = FakeTransport(
+            {
+                ("POST", url): _answer(
+                    201,
+                    {
+                        "category": "UTILITY",
+                        "status": "received",
+                        "rejection_reason": "",
+                        "name": "rudi_readdress_nl",
+                        "content_type": "twilio/text",
+                    },
+                )
+            }
+        )
+        out = admin(fake).submit_whatsapp_approval(
+            NEW_SID, "rudi_readdress_nl", "utility"
+        )
+        (call,) = fake.calls
+        assert isinstance(call["body"], bytes)
+        self.assertEqual(
+            json.loads(call["body"]),
+            {"name": "rudi_readdress_nl", "category": "UTILITY"},
+        )
+        self.assertEqual((out["status"], out["category"]), ("received", "UTILITY"))
+        for args in [
+            ("HX123", "rudi_x", "UTILITY"),
+            (NEW_SID, "Rudi-X", "UTILITY"),
+            (NEW_SID, "rudi_x", "PROMO"),
+        ]:
+            with self.assertRaises(ValueError):
+                admin(fake).submit_whatsapp_approval(*args)
+        self.assertEqual(len(fake.calls), 1)
+
+    def test_approval_status(self) -> None:
+        url = f"{CONTENT_CREATE}/{NEW_SID}/ApprovalRequests"
+        fake = FakeTransport(
+            {
+                ("GET", url): _answer(
+                    200,
+                    {
+                        "sid": NEW_SID,
+                        "account_sid": ACCOUNT,
+                        "whatsapp": {
+                            "type": "whatsapp",
+                            "name": "rudi_readdress_nl",
+                            "category": "UTILITY",
+                            "content_type": "twilio/text",
+                            "status": "APPROVED",
+                            "rejection_reason": "",
+                            "allow_category_change": True,
+                        },
+                        "url": url,
+                    },
+                )
+            }
+        )
+        out = admin(fake).approval_status(NEW_SID)
+        self.assertEqual(out["sid"], NEW_SID)
+        self.assertEqual(out["whatsapp"]["status"], "approved")
+        self.assertTrue(out["whatsapp"]["allow_category_change"])
+        with self.assertRaises(ValueError):
+            admin(fake).approval_status("XE" + "a" * 32)
+
+
 def sender_item(sid: str, number: str, callback: str = "") -> dict[str, object]:
     return {
         "sid": sid,

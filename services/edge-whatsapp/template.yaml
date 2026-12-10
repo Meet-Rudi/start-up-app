@@ -40,12 +40,18 @@ Parameters:
   # Where a freeze (objection gate) is announced: tenant slug and pseudonym only, never text.
   # The sender must match the ses:FromAddress condition on meetrudi-lambda-runner, as CM's
   # processor (deploy.local.json tester_mail_from / tester_support_email).
+  # Escalation alerts go to the tenant's alert_email (settings), else AlertMailTo; AlertMailTo
+  # (Rudi support) is in copy on every safety alert.
   AlertMailFrom:
     Type: String
     Default: support@meetrudi.eu
   AlertMailTo:
     Type: String
     Default: support@meetrudi.eu
+  # The cockpit's address, for the war-room link in alert e-mails. Empty: the e-mail names it.
+  CockpitUrl:
+    Type: String
+    Default: ""
   # Dual write: on = every S3 record is mirrored to PlanetScale (edge.md §4); off = S3 only.
   Mirror:
     Type: String
@@ -83,6 +89,7 @@ Globals:
         AI_ENDPOINTS_KEY: config/ai_endpoints.json
         ALERT_MAIL_FROM: !Ref AlertMailFrom
         ALERT_MAIL_TO: !Ref AlertMailTo
+        COCKPIT_URL: !Ref CockpitUrl
         MIRROR: !Ref Mirror
         LOG_LEVEL: !Ref LogLevel
     Tags:

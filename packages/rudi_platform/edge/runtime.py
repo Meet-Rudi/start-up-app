@@ -78,6 +78,7 @@ class EdgeConfig:
     endpoints_key: str = DEFAULT_ENDPOINTS_KEY
     alert_from: str = ""
     alert_to: str = ""
+    cockpit_url: str = ""  # alert e-mails link its war room when set (COCKPIT_URL)
     region: str = DEFAULT_REGION
     log_level: str = "INFO"
 
@@ -117,6 +118,7 @@ class EdgeConfig:
             endpoints_key=get("AI_ENDPOINTS_KEY", DEFAULT_ENDPOINTS_KEY),
             alert_from=get("ALERT_MAIL_FROM"),
             alert_to=get("ALERT_MAIL_TO"),
+            cockpit_url=get("COCKPIT_URL"),
             region=region_of(queue_url) or client_region or DEFAULT_REGION,
             log_level=get("LOG_LEVEL", "INFO").upper(),
         )

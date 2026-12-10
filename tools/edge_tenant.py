@@ -11,7 +11,16 @@ Run on the operator's machine, always with the rudi-deployer profile (any other 
     python tools/edge_tenant.py admission <slug> open|enrolled
     python tools/edge_tenant.py pause <slug> [--checkins-only]
     python tools/edge_tenant.py unpause <slug> [--checkins-only]
+    python tools/edge_tenant.py alerts <slug> [--alert-email <address> | --no-alert-email]
+                                       [--team <locale>=<text> ...] [--when <locale>=<text> ...]
+                                       [--alert-hours HH:MM-HH:MM | --any-hour]
+                                       [--on <kind> ...] [--off <kind> ...]
     python tools/edge_tenant.py show <slug>
+
+alerts (docs/platform/edge.md, "Alerts and hand-back"): where escalation e-mails go (the tenant
+team's address; none: Rudi support), the hand-over line's team name and response time per
+language ("I've passed this on to <team>; someone will get back to you <when>."), the local hours
+for e-mails other than safety, and which kinds are on (safety cannot be turned off).
 
 bootstrap, idempotent (a rerun changes only what changed):
   a. the cockpit has the tenant: if no cockpit record has the slug, it is created from the sent
@@ -56,7 +65,9 @@ from prospects import Prospects
 from registry import Registry, RegistryError
 from rudi_platform.edge.contracts import (
     CHANNEL_WHATSAPP,
+    ESCALATION_KINDS,
     Cadence,
+    EscalationSettings,
     Route,
     TemplateRef,
     TenantIdentity,
@@ -94,6 +105,13 @@ DEFAULT_LOCALE = "nl"
 DEFAULT_ADMISSION = "open"
 DEFAULT_MODEL_ENDPOINTS = ("ovh-gpt-oss-120b", "ovh-gpt-oss-20b", "ovh-llama-3.3-70b")
 ACTOR = {"id": "", "display_name": f"tools/edge_tenant.py ({PROFILE})"}
+# The hand-over line's first-run texts, per tenant (agreed with the tenant; `alerts` changes them).
+ESCALATION_DEFAULTS = {
+    "healthiest": EscalationSettings(
+        team_name={"nl": "het team van Healthiest", "en": "the Healthiest team"},
+        response_text={"nl": "binnen 1 werkdag", "en": "within 1 working day"},
+    ),
+}
 CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
                  ".json": "application/json"}
 
@@ -200,6 +218,16 @@ def build_settings(
     cadence = old.cadence if old is not None else Cadence()
     if from_module["hours"]:
         cadence = dataclasses.replace(cadence, hours=from_module["hours"])
+    # A settings.json from before escalations has no block: it gets the defaults once.
+    if old is not None and existing and "escalation" in existing:
+        escalation = old.escalation
+    else:
+        escalation = ESCALATION_DEFAULTS.get(slug, EscalationSettings())
+    escalation = dataclasses.replace(
+        escalation,
+        team_name={k: v for k, v in escalation.team_name.items() if k in locales},
+        response_text={k: v for k, v in escalation.response_text.items() if k in locales},
+    )
     new = TenantSettings(
         tenant_slug=slug,
         clone_slug=from_module["clone_slug"],
@@ -217,6 +245,7 @@ def build_settings(
         paused=old.paused if old is not None else False,
         checkins_paused=old.checkins_paused if old is not None else False,
         alert_email=old.alert_email if old is not None else "",
+        escalation=escalation,
     )
     return new, _settings_changes(old, new)
 
@@ -271,6 +300,51 @@ def parse_check_ins(
     return {
         loc: dataclasses.replace(t, variables=found.get(loc, {})) for loc, t in out.items()
     }
+
+
+def parse_texts(items: Iterable[str], flag: str, slug: str, locales: tuple[str, ...]
+                ) -> dict[str, str]:
+    """--team / --when <locale>=<text>: one text per language the tenant serves."""
+    out: dict[str, str] = {}
+    for item in items:
+        locale, sep, text = item.partition("=")
+        locale, text = locale.strip(), text.strip()
+        if not sep or not locale or not text:
+            raise ToolError(f"{flag} {item!r}: expected <locale>=<text>")
+        if locale not in locales:
+            raise ToolError(f"{flag} {locale!r}: {slug} serves {', '.join(locales)}")
+        if locale in out:
+            raise ToolError(f"{flag} names {locale!r} twice")
+        out[locale] = text
+    return out
+
+
+def apply_alerts(s: TenantSettings, args: argparse.Namespace) -> TenantSettings:
+    """`alerts`' flags over the current settings; what is not named stays."""
+    e = s.escalation
+    team = {**e.team_name, **parse_texts(args.team or [], "--team", s.tenant_slug, s.locales)}
+    when = {**e.response_text,
+            **parse_texts(args.when or [], "--when", s.tenant_slug, s.locales)}
+    hours = e.alert_hours
+    if args.any_hour:
+        hours = None
+    elif args.alert_hours:
+        start, sep, end = str(args.alert_hours).partition("-")
+        if not sep:
+            raise ToolError(f"--alert-hours {args.alert_hours!r}: expected HH:MM-HH:MM")
+        hours = (start.strip(), end.strip())
+    on, off = set(args.on or []), set(args.off or [])
+    if on & off:
+        raise ToolError(f"--on and --off both name {', '.join(sorted(on & off))}")
+    kinds = {kind: (kind in on) or (e.is_on(kind) and kind not in off)
+             for kind in ESCALATION_KINDS}
+    email = s.alert_email
+    if args.no_alert_email:
+        email = ""
+    elif args.alert_email is not None:
+        email = str(args.alert_email).strip()
+    return dataclasses.replace(s, alert_email=email, escalation=dataclasses.replace(
+        e, team_name=team, response_text=when, alert_hours=hours, kinds=kinds))
 
 
 # --------------------------------------------------------------------------------- pure: routes
@@ -539,6 +613,25 @@ def cmd_pause(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
           "(reaches the next message within a minute)")
 
 
+def cmd_alerts(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    _old, new = change_settings(docs, args.slug, lambda s: apply_alerts(s, args))
+    e = new.escalation
+    print("alert e-mails to :", new.alert_email or "Rudi support (the edge's ALERT_MAIL_TO)",
+          "(Rudi support in copy on safety)")
+    hours = f"{e.alert_hours[0]}-{e.alert_hours[1]} {new.timezone}" if e.alert_hours else "any"
+    print("alert hours      :", hours, "(safety: any hour)")
+    print("kinds            :", ", ".join(f"{k} {'on' if e.is_on(k) else 'off'}"
+                                          for k in ESCALATION_KINDS))
+    for loc in new.locales:
+        team, when = e.team_name.get(loc, ""), e.response_text.get(loc, "")
+        if team and when:
+            print(f"hand-over @{loc}    : {team!r}, {when!r}")
+        else:
+            print(f"hand-over @{loc}    : none (give --team {loc}=… and --when {loc}=…); a "
+                  "request for a person gets Rudi's usual reply there")
+
+
 def cmd_show(args: argparse.Namespace, docs: Docs, s3: Any, cfn: Any = None) -> None:
     slug = args.slug
     _edge_module(slug)
@@ -606,6 +699,23 @@ def _parser() -> argparse.ArgumentParser:
         x = sub.add_parser(name, help=text)
         x.add_argument("slug")
         x.add_argument("--checkins-only", action="store_true")
+    al = sub.add_parser("alerts", help="escalation e-mails and the hand-over line")
+    al.add_argument("slug")
+    mail = al.add_mutually_exclusive_group()
+    mail.add_argument("--alert-email", help="the tenant team's address for alert e-mails")
+    mail.add_argument("--no-alert-email", action="store_true",
+                      help="no tenant address: alerts go to Rudi support")
+    al.add_argument("--team", action="append", metavar="LOCALE=TEXT",
+                    help='who follows up, e.g. nl="het team van Healthiest"')
+    al.add_argument("--when", action="append", metavar="LOCALE=TEXT",
+                    help='when, e.g. nl="binnen 1 werkdag"')
+    hours = al.add_mutually_exclusive_group()
+    hours.add_argument("--alert-hours", metavar="HH:MM-HH:MM",
+                       help="local hours for e-mails other than safety")
+    hours.add_argument("--any-hour", action="store_true", help="e-mails at any hour")
+    al.add_argument("--on", action="append", choices=ESCALATION_KINDS)
+    al.add_argument("--off", action="append", choices=ESCALATION_KINDS,
+                    help="recorded only: no e-mail, no hand-over line (not safety)")
     s = sub.add_parser("show", help="identity, settings and route (our number masked)")
     s.add_argument("slug")
     return p
@@ -633,7 +743,7 @@ def _guarded(s3: Any) -> None:
 
 
 COMMANDS = {"bootstrap": cmd_bootstrap, "templates": cmd_templates, "admission": cmd_admission,
-            "pause": cmd_pause, "unpause": cmd_pause}
+            "pause": cmd_pause, "unpause": cmd_pause, "alerts": cmd_alerts}
 
 
 def main(argv: list[str] | None = None) -> int:

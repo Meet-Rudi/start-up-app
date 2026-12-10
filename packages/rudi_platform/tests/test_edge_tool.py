@@ -230,6 +230,91 @@ class SettingsTest(unittest.TestCase):
             tool.change_settings(Docs(FakeS3(), BUCKET), "healthiest", lambda s: s)
 
 
+class AlertsTest(unittest.TestCase):
+    """Escalation settings: Healthiest's first-run hand-over texts and the `alerts` command."""
+
+    def setUp(self) -> None:
+        self.s3 = FakeS3()
+        self.docs = Docs(self.s3, BUCKET)
+        tool.write_settings(self.docs, "healthiest", fake_module(), SENDER, None)
+
+    def alerts(self, **flags: Any) -> str:
+        args = argparse.Namespace(slug="healthiest", alert_email=None, no_alert_email=False,
+                                  team=None, when=None, alert_hours=None, any_hour=False,
+                                  on=None, off=None)
+        for k, v in flags.items():
+            setattr(args, k, v)
+        return quiet(tool.cmd_alerts, args, self.docs, self.s3)
+
+    def stored(self) -> dict[str, Any]:
+        return self.s3.json(settings_key("healthiest"))
+
+    def test_first_run_defaults(self) -> None:
+        s, _ = tool.build_settings(None, fake_module(), "healthiest", SENDER)
+        self.assertEqual(dict(s.escalation.team_name),
+                         {"en": "the Healthiest team", "nl": "het team van Healthiest"})
+        self.assertEqual(dict(s.escalation.response_text),
+                         {"en": "within 1 working day", "nl": "binnen 1 werkdag"})
+        self.assertIsNone(s.escalation.alert_hours)
+        self.assertTrue(all(s.escalation.is_on(k) for k in tool.ESCALATION_KINDS))
+        self.assertEqual(tool.validate_settings(s), [])
+        other, _ = tool.build_settings(None, fake_module(), "otherclinic", SENDER)
+        self.assertEqual(dict(other.escalation.team_name), {})
+        only_nl, _ = tool.build_settings(None, fake_module(("nl",)), "healthiest", SENDER)
+        self.assertEqual(set(only_nl.escalation.team_name), {"nl"})
+
+    def test_settings_from_before_escalations_get_the_defaults_once(self) -> None:
+        legacy = self.stored()
+        legacy.pop("escalation")
+        s, changes = tool.build_settings(legacy, fake_module(), "healthiest", SENDER)
+        self.assertEqual(s.escalation.team_name["nl"], "het team van Healthiest")
+        self.assertTrue(any(c.startswith("escalation") for c in changes))
+        emptied = self.stored()
+        emptied["escalation"]["team_name"] = {}
+        s, changes = tool.build_settings(emptied, fake_module(), "healthiest", SENDER)
+        self.assertEqual(dict(s.escalation.team_name), {})  # an operator's choice is kept
+        self.assertEqual(changes, [])
+
+    def test_alerts_command(self) -> None:
+        out = self.alerts(alert_email="team@example.invalid", team=["en=the care team"],
+                          alert_hours="08:00-18:00", off=["unhappy"])
+        data = self.stored()
+        self.assertEqual(data["alert_email"], "team@example.invalid")
+        self.assertEqual(data["escalation"]["team_name"]["en"], "the care team")
+        self.assertEqual(data["escalation"]["team_name"]["nl"], "het team van Healthiest")
+        self.assertEqual(data["escalation"]["alert_hours"], ["08:00", "18:00"])
+        self.assertFalse(data["escalation"]["kinds"]["unhappy"])
+        self.assertTrue(data["escalation"]["kinds"]["safety"])
+        self.assertIn("unhappy off", out)
+        self.assertNotIn(SENDER, out)
+        self.alerts(no_alert_email=True, any_hour=True, on=["unhappy"])
+        data = self.stored()
+        self.assertEqual(data["alert_email"], "")
+        self.assertIsNone(data["escalation"]["alert_hours"])
+        self.assertTrue(data["escalation"]["kinds"]["unhappy"])
+
+    def test_refusals_write_nothing(self) -> None:
+        before = self.s3.objects[settings_key("healthiest")]
+        for flags in ({"off": ["safety"]}, {"alert_hours": "18:00-08:00"},
+                      {"alert_hours": "8"}, {"team": ["fr=l'équipe"]}, {"team": ["nl="]},
+                      {"team": ["nl=a {x}"]}, {"when": ["nl=" + "x" * 81]},
+                      {"alert_email": "not-an-address"}, {"on": ["unhappy"], "off": ["unhappy"]},
+                      {"team": ["nl=a", "nl=b"]}):
+            with self.subTest(flags=flags), self.assertRaises(tool.ToolError):
+                self.alerts(**flags)
+        self.assertEqual(self.s3.objects[settings_key("healthiest")], before)
+
+    def test_parser(self) -> None:
+        args = tool._parser().parse_args(
+            ["alerts", "healthiest", "--team", "nl=het team", "--when", "nl=vandaag",
+             "--off", "unhappy", "--alert-hours", "09:00-17:00"])
+        self.assertEqual(args.command, "alerts")
+        self.assertIn(args.command, tool.COMMANDS)
+        self.assertEqual(args.team, ["nl=het team"])
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            tool._parser().parse_args(["alerts", "healthiest", "--off", "everything"])
+
+
 class CheckInTemplatesTest(unittest.TestCase):
     SID = "HX" + "0123456789abcdef" * 2
 

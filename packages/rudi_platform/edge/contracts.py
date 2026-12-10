@@ -28,6 +28,14 @@ ADMISSIONS = ("open", "enrolled")
 ADMITTED_VIA = ("open", "code", "operator")
 CONTACT_STATUSES = ("active", "stopped", "frozen", "blocked")
 TEMPLATE_PURPOSES = ("check_in",)
+# What an inbound message can escalate to the tenant's team (edge/escalation.py), in the order
+# they are checked: safety before everything.
+ESCALATION_KINDS = ("safety", "asks-for-person", "medical-question", "unhappy")
+ESCALATION_DETECTORS = (
+    "lexicon",
+    "model",
+    "operator",
+)  # runtime_escalations.detected_by
 
 
 def iso(at: datetime.datetime) -> str:
@@ -76,6 +84,30 @@ class Cadence:
 
 
 @dataclass(frozen=True)
+class EscalationSettings:
+    """Alerts and hand-back to the tenant's team (docs/platform/edge.md, "Alerts and hand-back").
+
+    The hand-over line tells the person who follows up and when: "I've passed this on to
+    {team_name}; someone will get back to you {response_text}." Both are per locale; a locale
+    without both gets no hand-over line (asks-for-person then gets the normal reply)."""
+
+    team_name: Mapping[str, str] = field(
+        default_factory=dict
+    )  # "het team van Healthiest"
+    response_text: Mapping[str, str] = field(default_factory=dict)  # "binnen 1 werkdag"
+    # Local time (tenant time zone) when alert e-mails other than safety are sent; outside it the
+    # escalation is recorded (cockpit) and logged, no e-mail. None: any hour. Safety: any hour.
+    alert_hours: tuple[str, str] | None = None
+    # kind -> on. Off: recorded only (no e-mail, no hand-over line). Safety cannot be off.
+    kinds: Mapping[str, bool] = field(
+        default_factory=lambda: dict.fromkeys(ESCALATION_KINDS, True)
+    )
+
+    def is_on(self, kind: str) -> bool:
+        return bool(self.kinds.get(kind, True))
+
+
+@dataclass(frozen=True)
 class TenantSettings:
     """tenants/{slug}/config/settings.json, written by tools/edge_tenant.py."""
 
@@ -93,7 +125,10 @@ class TenantSettings:
     cadence: Cadence = Cadence()
     paused: bool = False  # no replies and no check-ins (messages are still recorded)
     checkins_paused: bool = False
-    alert_email: str = ""  # the tenant's alert address (checkpoint 2)
+    alert_email: str = (
+        ""  # the tenant's alert address ("" = Rudi support's, ALERT_MAIL_TO)
+    )
+    escalation: EscalationSettings = field(default_factory=EscalationSettings)
 
 
 @dataclass(frozen=True)
@@ -197,6 +232,22 @@ class ConsentRecord:
 
 
 @dataclass(frozen=True)
+class EscalationRecord:
+    """Something the tenant's team should look at (runtime_escalations). Ids, a kind and times
+    only: never the message text, the matched words or the number."""
+
+    id: str  # esc_…
+    conversation_id: str
+    kind: str  # one of ESCALATION_KINDS
+    created_at: str
+    turn_id: str | None = (
+        None  # the turn it came with; None when no AI turn ran (safety)
+    )
+    detected_by: str = "lexicon"  # one of ESCALATION_DETECTORS
+    status: str = "open"  # open | acknowledged | closed (the cockpit moves it on)
+
+
+@dataclass(frozen=True)
 class InvitationCode:
     """tenants/{slug}/enrolment/codes/{code}.json — no personal data."""
 
@@ -228,6 +279,15 @@ class RecordStore(Protocol):
 
     def add_consent(self, contact: Contact, consent: ConsentRecord) -> None: ...
 
+    def add_escalation(
+        self, contact: Contact, escalation: EscalationRecord
+    ) -> None: ...
+
+    def last_alerts(self, user_id: str) -> dict[str, str]:
+        """kind -> when the last alert e-mail of that kind went out for this person."""
+
+    def set_alert_sent(self, user_id: str, kind: str, at: str) -> None: ...
+
     def user_ids(self) -> Iterator[str]: ...
 
     def get_code(self, code: str) -> InvitationCode | None: ...
@@ -252,6 +312,8 @@ class Mirror(Protocol):
     def turn(self, contact: Contact, turn: TurnRecord) -> None: ...
 
     def consent(self, contact: Contact, consent: ConsentRecord) -> None: ...
+
+    def escalation(self, contact: Contact, escalation: EscalationRecord) -> None: ...
 
 
 @dataclass(frozen=True)

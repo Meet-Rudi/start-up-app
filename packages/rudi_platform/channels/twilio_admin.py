@@ -1,9 +1,10 @@
 """
 MEET_RUDI platform — Twilio administration for the edge's admin function (docs/platform/edge.md §5).
 
-Read-only except `set_sender_webhook`. What it returns goes to an operator, so the dicts carry
-numbers and URLs as Twilio holds them; nothing here logs, and an error carries only a kind and
-the HTTP status in its message (Twilio's own explanation is on `.detail`, for the operator).
+Read-only except `set_sender_webhook`, `create_template` and `submit_whatsapp_approval`. What it
+returns goes to an operator, so the dicts carry numbers and URLs as Twilio holds them; nothing
+here logs, and an error carries only a kind and the HTTP status in its message (Twilio's own
+explanation is on `.detail`, for the operator).
 
 APIs, as documented by Twilio (checked 9 December 2026):
   - Content API, `GET https://content.twilio.com/v1/ContentAndApprovals` — list key "contents",
@@ -26,6 +27,11 @@ APIs, as documented by Twilio (checked 9 December 2026):
     messages. The docs say this of phone numbers; we assume it holds for WhatsApp channel
     senders and show it as `messaging_service.overrides_sender_webhook`, so an operator can see
     why a webhook change had no effect.
+  - Content API writes (twilio.com/docs/content/content-api-resources, modified 17 Nov 2026,
+    read 9 Dec 2026): create `POST https://content.twilio.com/v1/Content`, JSON
+    {friendly_name, language, variables, types}; submit for WhatsApp approval
+    `POST …/v1/Content/{HX…}/ApprovalRequests/whatsapp`, JSON {name, category}; approval state
+    `GET …/v1/Content/{HX…}/ApprovalRequests` (a "whatsapp" object). See `create_template`.
 
 Standard library only.
 """
@@ -52,6 +58,7 @@ from .twilio_whatsapp import (
 )
 
 CONTENT_API = "https://content.twilio.com/v1/ContentAndApprovals"
+CONTENT_CREATE_API = "https://content.twilio.com/v1/Content"
 SENDERS_API = "https://messaging.twilio.com/v2/Channels/Senders"
 SERVICES_API = "https://messaging.twilio.com/v1/Services"
 PAGE_SIZE = 100
@@ -67,6 +74,72 @@ WEBHOOK_FIELDS = (
 )
 
 _SENDER_SID = re.compile(r"^XE[0-9a-fA-F]{32}$")
+_CONTENT_SID = re.compile(r"^HX[0-9a-fA-F]{32}$")
+
+# WhatsApp approval (Twilio Content API docs, see the module docstring).
+TEMPLATE_CATEGORIES = ("UTILITY", "MARKETING", "AUTHENTICATION")
+# "Accepts only lowercase alphanumeric characters and underscores" (Twilio gives no length;
+# 512 is Meta's limit for a template name).
+_TEMPLATE_NAME = re.compile(r"^[a-z0-9_]{1,512}$")
+# Twilio: an ISO 639-1 code; WhatsApp also takes a region ("en_US", "pt_BR").
+_LANGUAGE = re.compile(r"^[a-z]{2}(_[A-Z]{2})?$")
+_PLACEHOLDER = re.compile(r"\{\{\s*([^}]*?)\s*\}\}")
+MAX_TEMPLATE_BODY = 1024  # WhatsApp's limit for a template body
+
+
+def _check_content_sid(content_sid: str) -> str:
+    if not _CONTENT_SID.match(content_sid or ""):
+        raise ValueError("a Content SID is HX followed by 32 hex characters")
+    return content_sid
+
+
+def _check_template_name(name: str) -> str:
+    if not _TEMPLATE_NAME.match(name or ""):
+        raise ValueError(
+            "a template name is 1–512 lowercase letters, digits and underscores"
+        )
+    return name
+
+
+def check_category(category: str) -> str:
+    value = (category or "").strip().upper()
+    if value not in TEMPLATE_CATEGORIES:
+        raise ValueError(f"the category is one of {', '.join(TEMPLATE_CATEGORIES)}")
+    return value
+
+
+def _check_text_template(body: str, variables: Mapping[str, Any]) -> dict[str, str]:
+    """The body's placeholders are {{1}}…{{n}}, each with a sample value in `variables` (Meta
+    reviews the samples), and every variable is used. Returns the variables as {str: str}."""
+    if not isinstance(body, str) or not body.strip():
+        raise ValueError("the template body is empty")
+    if len(body) > MAX_TEMPLATE_BODY:
+        raise ValueError(f"the template body is longer than {MAX_TEMPLATE_BODY}")
+    if not isinstance(variables, Mapping):
+        raise TypeError('variables is an object like {"1": "sample"}')
+    samples = {str(k).strip(): v for k, v in variables.items()}
+    used = set(_PLACEHOLDER.findall(body))
+    if any(not p.isdigit() for p in used):
+        raise ValueError("placeholders are numbered: {{1}}, {{2}}, …")
+    expected = {str(n) for n in range(1, len(used) + 1)}
+    if used != expected:
+        raise ValueError("placeholders are numbered from {{1}} without gaps")
+    if set(samples) != used:
+        raise ValueError("variables holds one sample for each placeholder, no more")
+    if any(not isinstance(v, str) or not v.strip() for v in samples.values()):
+        raise ValueError("each variable's sample is a non-empty text")
+    return {k: samples[k] for k in sorted(samples, key=int)}
+
+
+def _approval_result(item: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "name": _text(item.get("name")),
+        "category": _text(item.get("category")),
+        "status": _text(item.get("status")).lower(),
+        "rejection_reason": _text(item.get("rejection_reason")),
+        "content_type": _text(item.get("content_type")),
+        "allow_category_change": bool(item.get("allow_category_change")),
+    }
 
 
 class TwilioAdminError(Exception):
@@ -216,6 +289,79 @@ class TwilioAdmin:
         if approved_only:
             rows = [row for row in rows if row["whatsapp"]["status"] == "approved"]
         return rows
+
+    def create_template(
+        self,
+        friendly_name: str,
+        language: str,
+        body: str,
+        variables: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """WRITE: create a twilio/text content template (not yet submitted to WhatsApp).
+
+        Followed: twilio.com/docs/content/content-api-resources ("Create templates", page
+        modified 17 Nov 2026, read 9 Dec 2026): `POST https://content.twilio.com/v1/Content`
+        with a JSON body {"friendly_name", "language" (ISO 639-1), "variables" ({"1": sample,
+        …}), "types": {"twilio/text": {"body": …}}}. The name follows WhatsApp's template-name
+        rule, so it can be submitted as is. Everything is checked before Twilio is called.
+        Returns the new template in list_templates' shape (sid HX…; whatsapp status "").
+        """
+        name = _check_template_name(friendly_name)
+        lang = (language or "").strip()
+        if not _LANGUAGE.match(lang):
+            raise ValueError('the language is an ISO 639-1 code ("nl", "en", "en_US")')
+        samples = _check_text_template(body, variables or {})
+        created = self._request(
+            "POST",
+            CONTENT_CREATE_API,
+            json_body={
+                "friendly_name": name,
+                "language": lang,
+                "variables": samples,
+                "types": {"twilio/text": {"body": body}},
+            },
+        )
+        return _template(created)
+
+    def submit_whatsapp_approval(
+        self, content_sid: str, name: str, category: str
+    ) -> dict[str, Any]:
+        """WRITE: ask WhatsApp (Meta) to approve a content template.
+
+        Followed: twilio.com/docs/content/content-api-resources ("Submit template approval for
+        WhatsApp", page modified 17 Nov 2026, read 9 Dec 2026):
+        `POST https://content.twilio.com/v1/Content/{HX…}/ApprovalRequests/whatsapp` (the
+        reference lists the path as …/WhatsApp, its curl example as …/whatsapp; we use the
+        example), JSON {"name": lowercase letters, digits and underscores, "category":
+        UTILITY | MARKETING | AUTHENTICATION}. The optional direct_send, send_ttl_seconds and
+        bid_amount are not sent. Returns {name, category, status ("received" at first),
+        rejection_reason, content_type, allow_category_change}.
+        """
+        sid = _check_content_sid(content_sid)
+        payload = {
+            "name": _check_template_name(name),
+            "category": check_category(category),
+        }
+        answer = self._request(
+            "POST",
+            f"{CONTENT_CREATE_API}/{sid}/ApprovalRequests/whatsapp",
+            json_body=payload,
+        )
+        return _approval_result(answer)
+
+    def approval_status(self, content_sid: str) -> dict[str, Any]:
+        """A template's WhatsApp approval: `GET …/v1/Content/{HX…}/ApprovalRequests` (same
+        page as above). Returns {sid, whatsapp: {name, category, status, rejection_reason,
+        content_type, allow_category_change}}; status is "" when never submitted."""
+        sid = _check_content_sid(content_sid)
+        answer = self._request("GET", f"{CONTENT_CREATE_API}/{sid}/ApprovalRequests")
+        approval = answer.get("whatsapp")
+        return {
+            "sid": _text(answer.get("sid")) or sid,
+            "whatsapp": _approval_result(
+                approval if isinstance(approval, Mapping) else {}
+            ),
+        }
 
     # --------------------------------------------------------------------------------- senders
     def list_senders(self) -> list[dict[str, Any]]:

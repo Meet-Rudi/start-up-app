@@ -5,11 +5,15 @@ The admin `simulate` action runs the real inbound and check-in paths for a made-
 (+1000… or +999…, which no person can have) and marks the contact `extra["synthetic"]`. `forget`
 removes such a conversation again, from both stores of the dual write:
 
-    S3           tenants/{slug}/conversations/{usr_…}/ (contact, messages, turns, consents),
-                 tenants/{slug}/mirror/pending/{usr_…}.json, tenants/{slug}/unadmitted/{usr_…}.json
-    PlanetScale  runtime_messages, runtime_turns, runtime_consents, runtime_conversations,
-                 runtime_handles, runtime_end_users — through TenantBound, every statement with
-                 `tenant_id = %s` (CLAUDE.md §0e)
+    S3           tenants/{slug}/conversations/{usr_…}/ (contact, messages, turns, consents,
+                 escalations and the alert marker), tenants/{slug}/mirror/pending/{usr_…}.json,
+                 tenants/{slug}/unadmitted/{usr_…}.json. Needs s3:DeleteObject there
+                 (infra/iam/meetrudi-lambda-runner.edge-erasure-add.json): without it S3 answers
+                 200 with an AccessDenied per key, which is reported, never counted as deleted.
+    PlanetScale  runtime_escalations, runtime_messages, runtime_turns, runtime_consents,
+                 runtime_conversations, runtime_handles, runtime_end_users — DELETEs only (the
+                 edge's writer-only credential allows no SELECT), through TenantBound, every
+                 statement with `tenant_id = %s` (CLAUDE.md §0e)
 
 It is not the erasure of a real person (CLAUDE.md §5, a separate job with its receipt): the
 caller (AdminService.forget) refuses any contact that is not synthetic.
@@ -28,6 +32,7 @@ from ..ids import Cat, require
 
 # (table, the column naming this conversation), children first.
 ROW_DELETES = (
+    ("runtime_escalations", "conversation_id"),
     ("runtime_messages", "conversation_id"),
     ("runtime_turns", "conversation_id"),
     ("runtime_consents", "end_user_id"),
@@ -63,19 +68,45 @@ def _keys(s3: Any, bucket: str, prefix: str) -> Iterator[str]:
         token = page.get("NextContinuationToken")
 
 
-def delete_s3(s3: Any, bucket: str, tenant_slug: str, user_id: str) -> int:
-    """Delete the conversation's objects; the number deleted."""
+def delete_s3(s3: Any, bucket: str, tenant_slug: str, user_id: str) -> dict[str, Any]:
+    """Delete the conversation's objects.
+
+    Returns {"found", "deleted", "failed", "errors": {code: count}}. DeleteObjects answers HTTP
+    200 even when it deleted nothing (e.g. AccessDenied per key: the role lacks
+    s3:DeleteObject), so only the keys S3 lists under "Deleted" count; every key under "Errors"
+    is counted by its code, and a key in neither (an answer without it) is failed as "Unknown".
+    No key is returned: they hold the usr_ id, and the caller reports counts only."""
     require(user_id, Cat.USER)
     keys = list(_keys(s3, bucket, conversation_prefix(tenant_slug, user_id)))
     for marker in marker_keys(tenant_slug, user_id):
         keys += [k for k in _keys(s3, bucket, marker) if k == marker]
+    deleted = 0
+    errors: dict[str, int] = {}
     for start in range(0, len(keys), DELETE_BATCH):
         batch = keys[start : start + DELETE_BATCH]
-        s3.delete_objects(
+        answer = s3.delete_objects(
             Bucket=bucket,
-            Delete={"Objects": [{"Key": k} for k in batch], "Quiet": True},
+            Delete={"Objects": [{"Key": k} for k in batch], "Quiet": False},
         )
-    return len(keys)
+        answer = answer if isinstance(answer, dict) else {}
+        done = {str(d.get("Key")) for d in answer.get("Deleted") or []} & set(batch)
+        refused = {}
+        for e in answer.get("Errors") or []:
+            key = str(e.get("Key"))
+            if key in batch and key not in done:
+                refused[key] = str(e.get("Code") or "Unknown")[:64]
+        for key in batch:
+            if key in done:
+                deleted += 1
+            else:
+                code = refused.get(key, "Unknown")
+                errors[code] = errors.get(code, 0) + 1
+    return {
+        "found": len(keys),
+        "deleted": deleted,
+        "failed": len(keys) - deleted,
+        "errors": dict(sorted(errors.items())),
+    }
 
 
 def delete_rows(

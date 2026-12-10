@@ -2,7 +2,8 @@
 MEET_RUDI platform — a tenant's edge settings and identity (docs/platform/edge.md §3).
 
     tenants/{slug}/config/settings.json   TenantSettings: sender, languages, admission, templates,
-                                          cadence, models (written by tools/edge_tenant.py)
+                                          cadence, models, alert address and escalation texts
+                                          (written by tools/edge_tenant.py)
     tenants/{slug}/config/identity.json   TenantIdentity: ten_, cln_, cvr_ and the content hash
 
 Both hold no personal data. The sender is our own number: configuration, never code or git.
@@ -30,8 +31,10 @@ from ..i18n import PLATFORM_STRINGS, normalize_locale
 from ..ids import Cat, is_id
 from .contracts import (
     ADMISSIONS,
+    ESCALATION_KINDS,
     TEMPLATE_PURPOSES,
     Cadence,
+    EscalationSettings,
     TemplateRef,
     TenantIdentity,
     TenantSettings,
@@ -64,6 +67,8 @@ SETTINGS_FILE = "settings.json"
 IDENTITY_FILE = "identity.json"
 CACHE_TTL_S = 60.0
 MAX_PER_WEEK = 14
+MAX_ESCALATION_TEXT = 80  # a team name or a response time, inside one sentence
+SAFETY = "safety"  # the escalation kind that cannot be turned off
 
 T = TypeVar("T")
 
@@ -185,6 +190,16 @@ def settings_to_dict(s: TenantSettings) -> dict[str, Any]:
         "paused": s.paused,
         "checkins_paused": s.checkins_paused,
         "alert_email": s.alert_email,
+        "escalation": escalation_to_dict(s.escalation),
+    }
+
+
+def escalation_to_dict(e: EscalationSettings) -> dict[str, Any]:
+    return {
+        "team_name": dict(sorted(e.team_name.items())),
+        "response_text": dict(sorted(e.response_text.items())),
+        "alert_hours": list(e.alert_hours) if e.alert_hours else None,
+        "kinds": {kind: e.is_on(kind) for kind in ESCALATION_KINDS},
     }
 
 
@@ -243,6 +258,52 @@ def _cadence_from(data: Any, problems: list[str]) -> Cadence:
     )
 
 
+def _texts(data: Mapping[str, Any], key: str, problems: list[str]) -> dict[str, str]:
+    value = data.get(key) or {}
+    if not isinstance(value, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in value.items()
+    ):
+        problems.append(f"escalation.{key} must map locale -> text")
+        return {}
+    return dict(value)
+
+
+def _escalation_from(data: Any, problems: list[str]) -> EscalationSettings:
+    if data is None:
+        return EscalationSettings()
+    if not isinstance(data, Mapping):
+        problems.append("escalation must be an object")
+        return EscalationSettings()
+    hours = data.get("alert_hours")
+    alert_hours: tuple[str, str] | None = None
+    if hours is not None:
+        if (
+            not isinstance(hours, list | tuple)
+            or len(hours) != 2
+            or not all(isinstance(h, str) for h in hours)
+        ):
+            problems.append('escalation.alert_hours must be null or ["HH:MM", "HH:MM"]')
+        else:
+            alert_hours = (str(hours[0]), str(hours[1]))
+    kinds = data.get("kinds")
+    if kinds is None:
+        kinds = {}
+    if not isinstance(kinds, Mapping) or not all(
+        isinstance(v, bool) for v in kinds.values()
+    ):
+        problems.append("escalation.kinds must map kind -> true or false")
+        kinds = {}
+    return EscalationSettings(
+        team_name=_texts(data, "team_name", problems),
+        response_text=_texts(data, "response_text", problems),
+        alert_hours=alert_hours,
+        kinds={
+            **dict.fromkeys(ESCALATION_KINDS, True),
+            **{str(k): v for k, v in kinds.items()},
+        },
+    )
+
+
 def _templates_from(
     data: Any, problems: list[str]
 ) -> dict[str, dict[str, TemplateRef]]:
@@ -296,6 +357,7 @@ def settings_from_dict(data: Any) -> TenantSettings:
         paused=_flag(data, "paused", False, problems),
         checkins_paused=_flag(data, "checkins_paused", False, problems),
         alert_email=str(data.get("alert_email") or ""),
+        escalation=_escalation_from(data.get("escalation"), problems),
     )
     problems += validate_settings(settings)
     if problems:
@@ -335,8 +397,47 @@ def validate_settings(s: TenantSettings) -> list[str]:
         problems.append("model_endpoints lists an endpoint twice")
     problems += _template_problems(s)
     problems += _cadence_problems(s.cadence)
-    if s.alert_email and "@" not in s.alert_email:
+    if s.alert_email and not EMAIL_RE.match(s.alert_email):
         problems.append("alert_email is not an e-mail address")
+    problems += _escalation_problems(s)
+    return problems
+
+
+EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
+
+
+def _escalation_problems(s: TenantSettings) -> list[str]:
+    e = s.escalation
+    problems: list[str] = []
+    for what, texts in (("team_name", e.team_name), ("response_text", e.response_text)):
+        for loc, text in texts.items():
+            where = f"escalation.{what}.{loc}"
+            if loc not in s.locales:
+                problems.append(f"{where}: {loc!r} is not one of the tenant's locales")
+            if (
+                not text.strip()
+                or len(text) > MAX_ESCALATION_TEXT
+                or any(c in text for c in "{}\n\r\t")
+            ):
+                problems.append(
+                    f"{where} must be one line of 1–{MAX_ESCALATION_TEXT} characters "
+                    "without { or }"
+                )
+    if e.alert_hours is not None:
+        start, end = e.alert_hours
+        if not (HHMM_RE.match(start) and HHMM_RE.match(end)):
+            problems.append("escalation.alert_hours must be two HH:MM times")
+        elif start >= end:
+            problems.append(
+                "escalation.alert_hours must start before they end (same day)"
+            )
+    for kind in e.kinds:
+        if kind not in ESCALATION_KINDS:
+            problems.append(
+                f"escalation kind {kind!r} is not one of {', '.join(ESCALATION_KINDS)}"
+            )
+    if not e.is_on(SAFETY):
+        problems.append("escalation.kinds.safety cannot be turned off")
     return problems
 
 

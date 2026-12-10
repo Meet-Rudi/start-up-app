@@ -26,6 +26,15 @@ One inbound message, after routing and the tenant runtime (runtime.py):
       halt                         freeze first, then the fixed acknowledgement, then an e-mail
                                    to Rudi support with tenant slug, usr_ id and kind only
       rate-limited / failed        the fixed "tired" / "error" reply
+    escalations (escalation.py)    after admission, once the objection gate has had its say:
+      safety                       no AI turn: crisis signposting + the hand-over line (also
+                                   while the tenant is paused: safety is never paused)
+      asks-for-person              the hand-over line instead of the AI reply
+      medical-question             the AI reply with the hand-over line appended
+      unhappy                      the AI reply; an alert only
+      every escalation is recorded (EscalationRecord, ids and kind only), then e-mailed to the
+      tenant's team (Rudi support in copy on safety), at most once per person and kind per 12 h,
+      never for a synthetic contact
     send from settings.sender, record the reply, the turn and the contact (state, vault, locale,
     stage, commitment time, next check-in)
 
@@ -60,10 +69,12 @@ from ..gateway import AllRateLimited
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
 from ..memory.state import from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
-from . import admission, cadence, forget
+from . import admission, cadence, escalation, forget
 from .contracts import (
     CHANNEL_WHATSAPP,
+    ESCALATION_KINDS,
     Contact,
+    EscalationRecord,
     Inbound,
     MessageRecord,
     SendResult,
@@ -295,13 +306,42 @@ def accepts(fn: Callable[..., Any], keyword: str) -> bool:
     )
 
 
-def _objection(text: str) -> dict[str, Any] | None:
-    """The objection gate's word lists, for a paused tenant (whose turns do not run)."""
+def _objection(text: str, identity_questions: bool = True) -> dict[str, Any] | None:
+    """The objection gate's word lists: for a paused tenant (whose turns do not run), and
+    before an escalation is acted on (a halt comes first)."""
     try:
         from rudi_skills.objection_gate.skill import check
     except ImportError:
         return None
-    return check(text)
+    return check(text, identity_questions=identity_questions)
+
+
+def _append_to_last_reply(state: Any, line: str) -> None:
+    """Add a line we appended to the reply to the model's own copy of it (the last assistant
+    entry of the history), so the next turn knows it was said."""
+    history = getattr(state, "history", None)
+    if (
+        history
+        and isinstance(history[-1], dict)
+        and history[-1].get("role") == "assistant"
+    ):
+        history[-1]["content"] = f"{history[-1].get('content', '')}\n\n{line}"
+
+
+def _skill_setting(rt: TenantRuntime, slug: str, key: str, default: Any) -> Any:
+    """One setting of one of the clone's skills (defaults overlaid with the clone's), or
+    `default` when the clone has no such skill."""
+    try:
+        bound = rt.clone.skill(slug)
+        value = bound.resolved.settings.get(key) if bound is not None else None
+    except Exception:  # noqa: BLE001 - a clone without the skill or the setting
+        value = None
+    return default if value is None else value
+
+
+def _identity_questions(rt: TenantRuntime) -> bool:
+    """The clone's objection-gate setting: does "is this a bot?" halt the conversation?"""
+    return _skill_setting(rt, "objection-gate", "identity_questions", True) is not False
 
 
 # ------------------------------------------------------------------------------------- results
@@ -322,6 +362,7 @@ class TurnResult:
     template_key: str = ""
     model: str = ""
     latency_ms: int | None = None
+    escalation: str = ""  # the escalation kind, when the message raised one
 
     def log_fields(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
@@ -408,6 +449,7 @@ class EdgeService:
         ses: Any = None,
         clock: Clock = timeline.now_utc,
         alerts: bool = True,
+        detector: escalation.Detector | None = None,
     ) -> None:
         self.config = config
         self.routes = routes
@@ -417,6 +459,7 @@ class EdgeService:
         self.ses = ses
         self.clock = clock
         self.alerts = alerts
+        self.detector: escalation.Detector = detector or escalation.LexiconDetector()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], clients: AwsClients) -> EdgeService:
@@ -643,17 +686,29 @@ class EdgeService:
             _remember(contact, "seen", ref)
             rt.records.put_contact(contact)
 
+        # ---- escalations: detected here, acted on below (the objection gate comes first) --
+        detection = self._detect(rt, masked) if inbound.text.strip() else None
+        if detection is not None:
+            result.escalation = detection.kind
+
         # ---- no reply: frozen, stopped, blocked, paused -----------------------------------
         hold = contact.status if contact.status in NO_REPLY_STATUSES else ""
         if not hold and settings.paused:
-            hit = _objection(masked)
+            hit = _objection(masked, _identity_questions(rt))
             if (
                 hit
             ):  # safety is never paused (CM: the objection gate runs before the pause)
                 ack = rt.text("frozen_ack", locale, contact.persona_key)
                 return self._freeze(job, rt, contact, hit, ack, ref, now, result, None)
             hold = "paused"
+            if detection is not None and detection.kind == escalation.SAFETY:
+                return self._safety(
+                    job, rt, contact, detection, locale, ref, now, result
+                )
         if hold or contact.status != "active":
+            if detection is not None:  # no reply, but the team still hears of it
+                record = self._record_escalation(rt, contact, detection, None, now)
+                self._alert(rt, contact, record, "nothing (replies are held)", now)
             _remember(contact, "done", ref)
             rt.records.put_contact(contact)
             result.outcome, result.reason = "no_reply", hold or contact.status
@@ -666,11 +721,22 @@ class EdgeService:
                 job, rt, contact, text, ref, now, result, "text_only"
             )
 
+        # ---- escalations that replace the AI reply ----------------------------------------
+        if detection is not None and detection.kind == escalation.SAFETY:
+            return self._safety(job, rt, contact, detection, locale, ref, now, result)
+        if detection is not None and detection.kind == escalation.ASKS_FOR_PERSON:
+            line = self._handover_line(rt, detection.kind, locale, contact.persona_key)
+            if line:
+                return self._handover(
+                    job, rt, contact, detection, line, ref, now, result
+                )
+
         # ---- the turn -------------------------------------------------------------------
         greet = contact.locale if first_turn and contact.locale else None
         return self._turn(
-            job, rt, contact, masked, vault, locale, tz, ref, now, result, greet
-        )
+            job, rt, contact, masked, vault, locale, tz, ref, now, result, greet,
+            detection,
+        )  # fmt: skip
 
     def _new_contact(
         self,
@@ -721,6 +787,7 @@ class EdgeService:
         now: datetime.datetime,
         result: TurnResult,
         greet_locale: str | None = None,
+        detection: escalation.Detection | None = None,
     ) -> TurnResult:
         schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
         state = from_flat(contact.state, schema)
@@ -744,9 +811,12 @@ class EdgeService:
             )
         except AllRateLimited:
             text = rt.text("tired", locale, contact.persona_key)
-            return self._fixed_reply(
+            record = self._record_escalation(rt, contact, detection, turn_id, now)
+            out = self._fixed_reply(
                 job, rt, contact, text, ref, now, result, "rate_limited", turn_id
             )
+            self._alert(rt, contact, record, "a fixed 'try again later' note", now)
+            return out
         except Exception as e:  # noqa: BLE001 - any failure of the turn: the fixed error reply
             log_event(
                 log,
@@ -756,9 +826,12 @@ class EdgeService:
                 error=type(e).__name__,
             )
             text = rt.text("error", locale, contact.persona_key)
-            return self._fixed_reply(
+            record = self._record_escalation(rt, contact, detection, turn_id, now)
+            out = self._fixed_reply(
                 job, rt, contact, text, ref, now, result, "error", turn_id
             )
+            self._alert(rt, contact, record, "a fixed 'try again later' note", now)
+            return out
         latency = int((time.monotonic() - started) * 1000)
         gen = o.generation
         result.model = gen.endpoint if gen else ""
@@ -774,15 +847,28 @@ class EdgeService:
                 (turn_id, state.stage, latency, guard),
             )  # fmt: skip
 
-        sent = self._send_text(job, rt, contact.handle, o.reply) if o.reply else None
         settings = rt.settings
         lang = o.lang if o.lang in settings.locales else None
+        record = self._record_escalation(rt, contact, detection, turn_id, now)
+        told, reply = "Rudi's usual reply", o.reply
+        if record is not None and record.kind == escalation.MEDICAL_QUESTION and reply:
+            line = self._handover_line(
+                rt, record.kind, lang or locale, contact.persona_key
+            )
+            if line:
+                reply = f"{reply}\n\n{line}"
+                _append_to_last_reply(o.state, line)
+                told = (
+                    "Rudi's usual reply (results, medication and the plan are for the "
+                    f"care team), then: {line}"
+                )
+        sent = self._send_text(job, rt, contact.handle, reply) if reply else None
         promised = commitment_from_signals(o.signals or {}, now)
         rt.records.add_message(
             contact,
-            self._out_message(contact, o.reply, now, turn_id, sent, author="clone"),
+            self._out_message(contact, reply, now, turn_id, sent, author="clone"),
         )
-        outcome = "blocked" if o.leak_blocked else ("replied" if o.reply else "skipped")
+        outcome = "blocked" if o.leak_blocked else ("replied" if reply else "skipped")
         rt.records.add_turn(
             contact,
             self._turn_record(
@@ -808,8 +894,9 @@ class EdgeService:
         rt.records.put_contact(contact)
         if promised:
             log_event(log, "commitment", user=contact.user_id, at=promised)
-        result.outcome, result.stage, result.reply = outcome, contact.stage, o.reply
+        result.outcome, result.stage, result.reply = outcome, contact.stage, reply
         result.reason = "greeted" if o.greeted else ""
+        self._alert(rt, contact, record, told, now)
         return result
 
     def _fixed_reply(
@@ -939,6 +1026,200 @@ class EdgeService:
             log_event(
                 log, "alert_mail_failed", level=logging.ERROR, error=type(e).__name__
             )
+
+    # ---------------------------------------------------------------------------- escalations
+    def _detect(self, rt: TenantRuntime, masked: str) -> escalation.Detection | None:
+        """What the message escalates to, or None. None too when the objection gate would halt
+        it (with the clone's own setting): the halt comes first, and freezes."""
+        try:
+            found = self.detector.detect(masked)
+        except Exception as e:  # noqa: BLE001 - a broken detector never stops a reply
+            log_event(log, "escalation_detect_failed", level=logging.ERROR,
+                      error=type(e).__name__)  # fmt: skip
+            return None
+        if found is None or found.kind not in ESCALATION_KINDS:
+            return None
+        if _objection(masked, _identity_questions(rt)):
+            return None
+        return found
+
+    def _handover_line(
+        self, rt: TenantRuntime, kind: str, locale: str, persona_key: str
+    ) -> str:
+        """Who follows up and when, in `locale`; "" when the kind is off or the tenant has no
+        team name and response time for that language."""
+        e = rt.settings.escalation
+        team, when = e.team_name.get(locale, ""), e.response_text.get(locale, "")
+        if not e.is_on(kind) or not team or not when:
+            return ""
+        return rt.text("handover", locale, persona_key, team=team, when=when)
+
+    def _safety(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        detection: escalation.Detection,
+        locale: str,
+        ref: str,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> TurnResult:
+        """No AI turn: the crisis signposting (112 and the clone's helpline) and the hand-over
+        line. Recorded before anything is sent; the e-mail goes after the reply."""
+        helpline = str(
+            _skill_setting(rt, "crisis-signposting", "helpline_url", "")
+            or escalation.DEFAULT_HELPLINE
+        )
+        text = rt.text(
+            "crisis_signpost", locale, contact.persona_key, helpline=helpline
+        )
+        line = self._handover_line(rt, detection.kind, locale, contact.persona_key)
+        if line:
+            text = f"{text}\n\n{line}"
+        record = self._record_escalation(rt, contact, detection, None, now)
+        out = self._fixed_reply(job, rt, contact, text, ref, now, result, "escalated")
+        told = "the crisis signposting (112 and a helpline)" + (
+            f", then: {line}" if line else ""
+        )
+        self._alert(rt, contact, record, told, now)
+        out.reason = f"escalated:{detection.kind}"
+        return out
+
+    def _handover(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        detection: escalation.Detection,
+        line: str,
+        ref: str,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> TurnResult:
+        """asks-for-person: the hand-over line instead of the AI reply."""
+        record = self._record_escalation(rt, contact, detection, None, now)
+        out = self._fixed_reply(job, rt, contact, line, ref, now, result, "handover")
+        self._alert(rt, contact, record, line, now)
+        out.reason = f"escalated:{detection.kind}"
+        return out
+
+    def _record_escalation(
+        self,
+        rt: TenantRuntime,
+        contact: Contact,
+        detection: escalation.Detection | None,
+        turn_id: str | None,
+        now: datetime.datetime,
+    ) -> EscalationRecord | None:
+        """Always written, whatever the e-mail does: ids, kind and time only."""
+        if detection is None:
+            return None
+        record = EscalationRecord(
+            id=new_id(Cat.ESCALATION),
+            conversation_id=contact.conversation_id,
+            kind=detection.kind,
+            created_at=iso(now),
+            turn_id=turn_id,
+            detected_by=detection.detected_by,
+        )
+        rt.records.add_escalation(contact, record)
+        log_event(log, "escalation", level=logging.WARNING, tenant=rt.slug,
+                  user=contact.user_id, kind=record.kind, escalation=record.id)  # fmt: skip
+        return record
+
+    def _alert(
+        self,
+        rt: TenantRuntime,
+        contact: Contact,
+        record: EscalationRecord | None,
+        told: str,
+        now: datetime.datetime,
+    ) -> str:
+        """E-mail the tenant's team about one escalation (Rudi support in copy on safety):
+        tenant, kind, usr_ id, time and where to look; never text or a number. Returns what
+        happened (sent | off | suppressed | outside_hours | limited | mail_off | failed); never
+        raises: the record is what counts."""
+        if record is None:
+            return ""
+        kind, user = record.kind, contact.user_id
+        fields = {
+            "tenant": rt.slug,
+            "user": user,
+            "kind": kind,
+            "escalation": record.id,
+        }
+        settings = rt.settings
+        try:
+            if not settings.escalation.is_on(kind):
+                outcome = "off"
+            elif not self.alerts or contact.extra.get("synthetic") is True:
+                outcome = "suppressed"
+            elif kind != escalation.SAFETY and not escalation.in_alert_hours(
+                settings, now
+            ):
+                outcome = "outside_hours"
+            else:
+                outcome = self._mail_alert(rt, contact, record, told, now)
+        except Exception as e:  # noqa: BLE001 - the reply and the record stand regardless
+            log_event(log, "alert_error", level=logging.ERROR, error=type(e).__name__)
+            outcome = "failed"
+        level = logging.ERROR if outcome == "failed" else logging.INFO
+        log_event(log, f"alert_{outcome}", level=level, **fields)
+        return outcome
+
+    def _mail_alert(
+        self,
+        rt: TenantRuntime,
+        contact: Contact,
+        record: EscalationRecord,
+        told: str,
+        now: datetime.datetime,
+    ) -> str:
+        kind, user = record.kind, contact.user_id
+        try:
+            last = rt.records.last_alerts(user)
+        except Exception as e:  # noqa: BLE001 - unknown: rather one e-mail too many
+            log_event(log, "alert_marker_unreadable", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+            last = {}
+        if not escalation.mail_due(last, kind, now):
+            return "limited"
+        to, cc = escalation.recipients(rt.settings, kind, self.config.alert_to)
+        if not (self.ses and self.config.alert_from and to):
+            return "mail_off"
+        subject, body = escalation.alert_message(
+            tenant_slug=rt.slug,
+            kind=kind,
+            user_id=user,
+            escalation_id=record.id,
+            at=now,
+            timezone=contact.timezone or rt.settings.timezone,
+            told=told,
+            cockpit_url=self.config.cockpit_url,
+        )
+        destination: dict[str, list[str]] = {"ToAddresses": to}
+        if cc:
+            destination["CcAddresses"] = cc
+        try:
+            self.ses.send_email(
+                Source=self.config.alert_from,
+                Destination=destination,
+                Message={
+                    "Subject": {"Data": subject, "Charset": "UTF-8"},
+                    "Body": {"Text": {"Data": body, "Charset": "UTF-8"}},
+                },
+            )
+        except Exception as e:  # noqa: BLE001 - a bounce must not undo the reply or the record
+            log_event(log, "alert_mail_failed", level=logging.ERROR,
+                      error=type(e).__name__)  # fmt: skip
+            return "failed"
+        try:
+            rt.records.set_alert_sent(user, kind, iso(now))
+        except Exception as e:  # noqa: BLE001 - the e-mail went; at worst one more later
+            log_event(log, "alert_marker_failed", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+        return "sent"
 
     # ------------------------------------------------------------------------------ check-ins
     def check_in(
@@ -1379,6 +1660,9 @@ class AdminService:
 
     ACTIONS = (
         "list_templates",
+        "create_template",
+        "submit_template",
+        "template_status",
         "list_senders",
         "get_sender",
         "set_sender_webhook",
@@ -1470,8 +1754,8 @@ class AdminService:
                       error=type(e).__name__)  # fmt: skip
             return {"ok": False, "action": action, "error": type(e).__name__,
                     "detail": str(e)[:300]}  # fmt: skip
-        log_event(log, "admin", action=action)
-        return {"ok": True, "action": action, **_jsonable(out)}
+        log_event(log, "admin", action=action, ok=out.get("ok", True))
+        return {"ok": True, "action": action, **_jsonable(out)}  # out may say ok: false
 
     # ---------------------------------------------------------------------------------- twilio
     def _list_templates(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -1481,6 +1765,55 @@ class AdminService:
                 approved_only=approved_only
             )
         }
+
+    def _create_template(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Create a twilio/text template and, with submit: true, ask WhatsApp to approve it
+        under the same name. A failed submission keeps the created template in the answer
+        (approval {"error", "detail"}); retry with submit_template."""
+        from ..channels.twilio_admin import TwilioAdminError, check_category
+
+        submit = event.get("submit") is True
+        variables = event.get("variables") or {}
+        if not isinstance(variables, Mapping):
+            raise AdminError("bad_template", 'variables is an object like {"1": "…"}')
+        category = str(event.get("category") or "")
+        admin = self._twilio_admin()
+        try:
+            if submit or category:  # refused before anything is created
+                category = check_category(category)
+            template = admin.create_template(
+                _arg(event, "friendly_name"),
+                _arg(event, "language"),
+                str(event.get("body") or ""),
+                variables,
+            )
+        except ValueError as e:
+            raise AdminError("bad_template", str(e)) from None
+        out: dict[str, Any] = {"template": template, "approval": None}
+        if submit:
+            try:
+                out["approval"] = admin.submit_whatsapp_approval(
+                    template["sid"], template["friendly_name"], category
+                )
+            except TwilioAdminError as e:
+                out["approval"] = {"error": e.kind, "detail": e.detail}
+        return out
+
+    def _submit_template(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        content_sid = _arg(event, "content_sid")
+        try:
+            approval = self._twilio_admin().submit_whatsapp_approval(
+                content_sid, _arg(event, "name"), _arg(event, "category")
+            )
+        except ValueError as e:
+            raise AdminError("bad_template", str(e)) from None
+        return {"content_sid": content_sid, "approval": approval}
+
+    def _template_status(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        try:
+            return self._twilio_admin().approval_status(_arg(event, "content_sid"))
+        except ValueError as e:
+            raise AdminError("bad_content_sid", str(e)) from None
 
     def _list_senders(self, event: Mapping[str, Any]) -> dict[str, Any]:
         return {"senders": self._twilio_admin().list_senders()}
@@ -1663,6 +1996,7 @@ class AdminService:
             "template_key": result.template_key,
             "model": result.model,
             "latency_ms": result.latency_ms,
+            "escalation": result.escalation,
             "sends": len(channel.sent),
         }
 
@@ -1687,9 +2021,23 @@ class AdminService:
             rows = forget.delete_rows(
                 self.database(), identity.tenant_id, user_id, contact.conversation_id
             )
-        objects = forget.delete_s3(self.s3, self.config.bucket, slug, user_id)
-        log_event(log, "forgotten", tenant=slug, user=user_id, objects=objects)
-        return {"tenant": slug, "user_id": user_id, "objects": objects, "rows": rows}
+        s3_result = forget.delete_s3(self.s3, self.config.bucket, slug, user_id)
+        out: dict[str, Any] = {
+            "tenant": slug,
+            "user_id": user_id,
+            "objects": s3_result["deleted"],
+            "objects_failed": s3_result["failed"],
+            "object_errors": s3_result["errors"],
+            "rows": rows,
+        }
+        if s3_result["failed"]:
+            log_event(log, "forget_incomplete", level=logging.ERROR, tenant=slug,
+                      user=user_id, deleted=s3_result["deleted"],
+                      failed=s3_result["failed"], errors=s3_result["errors"])  # fmt: skip
+            out.update(ok=False, error="s3_delete_failed")
+            return out
+        log_event(log, "forgotten", tenant=slug, user=user_id, objects=out["objects"])
+        return out
 
 
 def _arg(event: Mapping[str, Any], name: str) -> str:

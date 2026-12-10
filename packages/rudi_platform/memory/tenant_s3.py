@@ -9,6 +9,8 @@ Layout, inside the tenant's folder (keys only through naming.tenant_s3_key):
     conversations/{usr_…}/messages/{stamp}_{msg_…}.json  MessageRecord
     conversations/{usr_…}/turns/{stamp}_{trn_…}.json     TurnRecord
     conversations/{usr_…}/consents/{stamp}_{cns_…}.json  ConsentRecord
+    conversations/{usr_…}/escalations/{stamp}_{esc_…}.json EscalationRecord (ids, kind, times)
+    conversations/{usr_…}/alerts.json                    when each kind was last e-mailed
     unadmitted/{usr_…}.json                              when a not-admitted number was last told so
 
 {stamp} is the record's time as a compact UTC stamp, 20261209T101500Z (key_stamp): S3 key
@@ -43,6 +45,7 @@ from .. import naming
 from ..edge.contracts import (
     ConsentRecord,
     Contact,
+    EscalationRecord,
     InvitationCode,
     MessageRecord,
     TurnRecord,
@@ -54,6 +57,7 @@ CONVERSATIONS = "conversations"
 CODES = "enrolment/codes"
 UNADMITTED = "unadmitted"
 CONTACT_FILE = "contact.json"
+ALERTS_FILE = "alerts.json"
 STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 # An invitation code as stored: upper-case letters and digits (Crockford base32, 8 characters
 # when we issue it; written to people as XXXX-XXXX, so '-' and spaces are dropped first).
@@ -248,6 +252,14 @@ def consent_from_dict(data: Mapping[str, Any]) -> ConsentRecord:
     return from_dict(ConsentRecord, data)
 
 
+def escalation_to_dict(escalation: EscalationRecord) -> dict[str, Any]:
+    return to_dict(escalation)
+
+
+def escalation_from_dict(data: Mapping[str, Any]) -> EscalationRecord:
+    return from_dict(EscalationRecord, data)
+
+
 def code_to_dict(code: InvitationCode) -> dict[str, Any]:
     return to_dict(code)
 
@@ -310,6 +322,18 @@ class TenantS3Records:
         return naming.tenant_s3_key(
             self._slug, CONVERSATIONS, user_id, "consents", name
         )
+
+    def escalation_key(self, user_id: str, escalation: EscalationRecord) -> str:
+        _require(user_id, Cat.USER, "an end-user id")
+        _require(escalation.id, Cat.ESCALATION, "an escalation id")
+        name = f"{key_stamp(escalation.created_at)}_{escalation.id}.json"
+        return naming.tenant_s3_key(
+            self._slug, CONVERSATIONS, user_id, "escalations", name
+        )
+
+    def alerts_key(self, user_id: str) -> str:
+        _require(user_id, Cat.USER, "an end-user id")
+        return naming.tenant_s3_key(self._slug, CONVERSATIONS, user_id, ALERTS_FILE)
 
     def code_key(self, code: str) -> str:
         normal = normalize_code(code)
@@ -388,6 +412,28 @@ class TenantS3Records:
     def add_consent(self, contact: Contact, consent: ConsentRecord) -> None:
         key = self.consent_key(contact.user_id, consent)
         self._put(key, consent_to_dict(consent), personal=True)
+
+    def add_escalation(self, contact: Contact, escalation: EscalationRecord) -> None:
+        key = self.escalation_key(contact.user_id, escalation)
+        self._put(key, escalation_to_dict(escalation), personal=True)
+
+    # ------------------------------------------------------------------------------- alerts
+    def last_alerts(self, user_id: str) -> dict[str, str]:
+        """kind -> when that kind was last e-mailed for this person ({} when never)."""
+        data, _ = self._get(self.alerts_key(user_id))
+        sent = (data or {}).get("sent")
+        if not isinstance(sent, Mapping):
+            return {}
+        return {str(k): str(v) for k, v in sent.items() if isinstance(v, str)}
+
+    def set_alert_sent(self, user_id: str, kind: str, at: str) -> None:
+        sent = self.last_alerts(user_id)
+        sent[str(kind)] = at
+        self._put(
+            self.alerts_key(user_id),
+            {"user_id": user_id, "sent": dict(sorted(sent.items()))},
+            personal=True,
+        )
 
     def user_ids(self) -> Iterator[str]:
         """Every end-user with a conversation folder, page by page."""

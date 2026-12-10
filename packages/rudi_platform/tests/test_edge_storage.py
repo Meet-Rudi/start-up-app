@@ -37,16 +37,18 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 from rudi_platform.db import driver
 from rudi_platform.db.keywords import clashes
 from rudi_platform.db.tenant_guard import UnscopedStatement, check_statement
+from rudi_platform.edge import forget
 from rudi_platform.edge.contracts import (
     ConsentRecord,
     Contact,
+    EscalationRecord,
     InvitationCode,
     MessageRecord,
     TurnRecord,
 )
 from rudi_platform.ids import Cat, new_id, pseudonym_id
 from rudi_platform.memory import tenant_s3
-from rudi_platform.memory.dualwrite import DualWrite
+from rudi_platform.memory.dualwrite import DualWrite, error_fields, scrub_detail
 from rudi_platform.memory.mirror import PlanetScaleMirror, lookup_hash, utc
 from rudi_platform.memory.tenant_s3 import TenantS3Records, key_stamp
 from rudi_platform.privacy import envelope as envelope_module
@@ -144,6 +146,17 @@ def make_consent(contact: Contact) -> ConsentRecord:
     )
 
 
+def make_escalation(contact: Contact, **changes: Any) -> EscalationRecord:
+    escalation = EscalationRecord(
+        id=new_id(Cat.ESCALATION),
+        conversation_id=contact.conversation_id,
+        kind="medical-question",
+        created_at="2026-12-09T11:15:02+01:00",
+        turn_id=new_id(Cat.TURN),
+    )
+    return dataclasses.replace(escalation, **changes) if changes else escalation
+
+
 # ------------------------------------------------------------------------------------- fakes
 class FakeS3Error(Exception):
     def __init__(self, code: str, status: int) -> None:
@@ -233,10 +246,12 @@ class FakeDb:
 
     def __init__(self, answers: list[list[tuple[Any, ...]]] | None = None) -> None:
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
+        self.queried: list[str] = []
         self.answers = list(answers or [])
 
     def query(self, sql: str, params: Any = ()) -> list[tuple[Any, ...]]:
         self.calls.append((sql, tuple(params)))
+        self.queried.append(sql)
         return self.answers.pop(0) if self.answers else []
 
     def execute(self, sql: str, params: Any = ()) -> int:
@@ -270,9 +285,24 @@ def row_of(sql: str, params: tuple[Any, ...]) -> dict[str, Any]:
 
 
 def table_of(sql: str) -> str:
-    found = re.match(r"(?:INSERT INTO|SELECT .*? FROM) (\w+)", sql)
+    found = re.match(r"(?:INSERT INTO|SELECT .*? FROM|DELETE FROM) (\w+)", sql)
     assert found, sql
     return found.group(1)
+
+
+def statement_verb(sql: str) -> str:
+    """The first keyword of a statement, after whitespace and comments (-- …, /* … */)."""
+    rest = sql
+    while True:
+        rest = rest.lstrip()
+        if rest.startswith("--"):
+            rest = rest.partition("\n")[2]
+        elif rest.startswith("/*"):
+            rest = rest.partition("*/")[2]
+        else:
+            break
+    found = re.match(r"[A-Za-z]+", rest)
+    return found.group(0).upper() if found else ""
 
 
 # ------------------------------------------------------------------------------- S3 records
@@ -318,6 +348,11 @@ class TenantS3RecordsTest(unittest.TestCase):
         turn = make_turn(self.contact)
         consent = make_consent(self.contact)
         code = InvitationCode(code="ABCD2345", created_at="2026-12-09T10:00:00+00:00")
+        escalation = make_escalation(self.contact)
+        back_escalation = tenant_s3.escalation_from_dict(
+            json.loads(json.dumps(tenant_s3.escalation_to_dict(escalation)))
+        )
+        self.assertEqual(back_escalation, escalation)
         for record in (message, turn, consent, code):
             data = json.loads(json.dumps(tenant_s3.to_dict(record)))
             data["unknown_field"] = "ignored"
@@ -361,6 +396,14 @@ class TenantS3RecordsTest(unittest.TestCase):
         self.assertIn(
             f"/consents/20261209T101500Z_{consent.id}.json", "".join(self.s3.objects)
         )
+        escalation = make_escalation(self.contact)
+        self.store.add_escalation(self.contact, escalation)
+        self.assertIn(
+            f"tenants/{SLUG}/conversations/{self.contact.user_id}/escalations/"
+            f"20261209T101502Z_{escalation.id}.json",
+            self.s3.objects,
+        )
+        self.assertEqual(self.store.last_alerts(user_of(OTHER_HANDLE)), {})
 
         self.assertIsNone(self.store.get_contact(user_of(OTHER_HANDLE)))
         self.assertIsNone(self.store.get_code("ZZZZ9999"))
@@ -383,6 +426,10 @@ class TenantS3RecordsTest(unittest.TestCase):
         self.store.add_message(self.contact, make_message(self.contact))
         self.store.add_turn(self.contact, make_turn(self.contact))
         self.store.add_consent(self.contact, make_consent(self.contact))
+        self.store.add_escalation(self.contact, make_escalation(self.contact))
+        self.store.set_alert_sent(
+            self.contact.user_id, "safety", "2026-12-09T10:15:00+00:00"
+        )
         self.store.set_unadmitted_notice(
             self.contact.user_id, "2026-12-09T10:15:00+00:00"
         )
@@ -408,6 +455,34 @@ class TenantS3RecordsTest(unittest.TestCase):
         plain = FakeS3()
         TenantS3Records(plain, BUCKET, SLUG, kms_key_id=None).put_contact(self.contact)
         self.assertNotIn("ServerSideEncryption", plain.puts[0])
+
+    def test_escalations_and_the_alert_marker(self) -> None:
+        user = self.contact.user_id
+        escalation = make_escalation(self.contact, kind="safety", turn_id=None)
+        self.store.add_escalation(self.contact, escalation)
+        stored = self.s3.json(self.store.escalation_key(user, escalation))
+        self.assertEqual(
+            set(stored),
+            {"id", "conversation_id", "turn_id", "kind", "detected_by", "status",
+             "created_at"},
+        )  # fmt: skip
+        self.assertEqual((stored["status"], stored["detected_by"]), ("open", "lexicon"))
+        self.store.set_alert_sent(user, "unhappy", "2026-12-09T10:00:00+00:00")
+        self.store.set_alert_sent(user, "safety", "2026-12-09T11:00:00+00:00")
+        self.store.set_alert_sent(user, "unhappy", "2026-12-09T12:00:00+00:00")
+        self.assertEqual(
+            self.store.last_alerts(user),
+            {
+                "safety": "2026-12-09T11:00:00+00:00",
+                "unhappy": "2026-12-09T12:00:00+00:00",
+            },
+        )
+        key = self.store.alerts_key(user)
+        self.assertEqual(key, f"tenants/{SLUG}/conversations/{user}/alerts.json")
+        self.assertEqual(self.s3.json(key)["user_id"], user)
+        self.assertEqual(list(self.store.user_ids()), [user])  # no extra folder
+        with self.assertRaises(ValueError):
+            self.store.escalation_key(user, dataclasses.replace(escalation, id="esc_x"))
 
     def test_unadmitted_notice(self) -> None:
         user = user_of(OTHER_HANDLE)
@@ -506,6 +581,8 @@ class MirrorTest(unittest.TestCase):
         )
         mirror.turn(self.contact, make_turn(self.contact))
         mirror.consent(self.contact, make_consent(self.contact))
+        mirror.escalation(self.contact, make_escalation(self.contact))
+        mirror.escalation(self.contact, make_escalation(self.contact, turn_id=None))
         mirror.contact(self.contact)
 
     def calls_on(self, table: str) -> list[tuple[str, tuple[Any, ...]]]:
@@ -523,6 +600,7 @@ class MirrorTest(unittest.TestCase):
                 "runtime_messages",
                 "runtime_turns",
                 "runtime_consents",
+                "runtime_escalations",
             },
         )
         for sql, params in self.db.calls:
@@ -572,8 +650,8 @@ class MirrorTest(unittest.TestCase):
         )
         self.assertEqual(user["last_seen_at"], datetime.datetime(2026, 12, 9, 10, 15))
 
-        find, insert = self.calls_on("runtime_handles")
-        self.assertTrue(find[0].startswith("SELECT id FROM runtime_handles"))
+        (insert,) = self.calls_on("runtime_handles")
+        self.assertTrue(insert[0].endswith("ON DUPLICATE KEY UPDATE value_enc = %s"))
         handle = row_of(*insert)
         self.assertTrue(handle["id"].startswith("hdl_"))
         self.assertEqual(handle["lookup_hash"], lookup_hash(SALT, HANDLE))
@@ -617,21 +695,39 @@ class MirrorTest(unittest.TestCase):
             row = row_of(*self.calls_on("runtime_conversations")[0])
             self.assertEqual(row["status"], conversation_status)
 
-    def test_handle_id_is_minted_once(self) -> None:
+    def test_handle_is_an_upsert_once_per_container(self) -> None:
         self.mirror.contact(self.contact)
         self.mirror.contact(self.contact)
-        self.assertEqual(
-            len(self.calls_on("runtime_handles")), 2
-        )  # one SELECT, one INSERT
+        (insert,) = self.calls_on("runtime_handles")  # remembered after the first write
+        sql, params = insert
+        # On the unique key the existing row keeps its id: only the sealed value is updated.
+        update = sql.split("ON DUPLICATE KEY UPDATE", 1)[1]
+        self.assertEqual(re.findall(r"(\w+) = ", update), ["value_enc"])
+        self.assertEqual(params[-1], row_of(sql, params)["value_enc"])
 
-        db = FakeDb(answers=[[("hdl_existing",)]])
+        db = FakeDb()
         fresh = PlanetScaleMirror(
             lambda: db, TENANT, lookup_key=SALT, envelope=self.envelope
         )
-        fresh.contact(self.contact)
+        fresh.contact(self.contact)  # another container: a fresh hdl_ id, same upsert
         handle_calls = [c for c in db.calls if table_of(c[0]) == "runtime_handles"]
         self.assertEqual(len(handle_calls), 1)
-        self.assertTrue(handle_calls[0][0].startswith("SELECT"))
+        self.assertNotEqual(row_of(*handle_calls[0])["id"], row_of(sql, params)["id"])
+
+    def test_the_mirror_never_reads(self) -> None:
+        # The edge's credential is PlanetScale's writer-only role: Vitess refuses any SELECT.
+        self.run_everything(self.mirror)
+        PlanetScaleMirror(
+            lambda: self.db, TENANT, lookup_key=SALT, envelope=None
+        ).contact(self.contact)
+        forget.delete_rows(
+            self.db, TENANT, self.contact.user_id, self.contact.conversation_id
+        )
+        self.assertTrue(self.db.calls)
+        self.assertEqual(self.db.queried, [])
+        for sql, _ in self.db.calls:
+            self.assertNotEqual(statement_verb(sql), "SELECT", sql)
+            self.assertNotRegex(sql.upper(), r"\bSELECT\b", sql)
 
     def test_message_turn_and_consent_columns(self) -> None:
         message = make_message(self.contact)
@@ -670,6 +766,36 @@ class MirrorTest(unittest.TestCase):
         self.assertEqual(
             (row["purpose"], row["recorded_via"]), ("health-data", "operator")
         )
+
+    def test_escalation_columns(self) -> None:
+        escalation = make_escalation(self.contact)
+        self.mirror.escalation(self.contact, escalation)
+        (call,) = self.calls_on("runtime_escalations")
+        self.assertTrue(call[0].endswith("ON DUPLICATE KEY UPDATE id = id"))  # a replay
+        row = row_of(*call)
+        self.assertEqual(
+            (row["id"], row["tenant_id"], row["conversation_id"], row["turn_id"]),
+            (escalation.id, TENANT, self.contact.conversation_id, escalation.turn_id),
+        )
+        self.assertEqual(
+            (row["kind"], row["detected_by"], row["status"]),
+            ("medical-question", "lexicon", "open"),
+        )
+        self.assertEqual(row["created_at"], datetime.datetime(2026, 12, 9, 10, 15, 2))
+        self.db.calls.clear()
+        for bad in (
+            make_escalation(self.contact, kind="Medical Question"),
+            make_escalation(self.contact, detected_by="guess"),
+            make_escalation(self.contact, id="esc_short"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.mirror.escalation(self.contact, bad)
+        self.assertEqual(self.db.calls, [])
+        # A turn id that is not one is written as NULL, as for messages (the turn is optional).
+        self.mirror.escalation(
+            self.contact, make_escalation(self.contact, turn_id="usr_" + "0" * 32)
+        )
+        self.assertIsNone(row_of(*self.calls_on("runtime_escalations")[0])["turn_id"])
 
     def test_without_an_envelope(self) -> None:
         mirror = PlanetScaleMirror(
@@ -719,6 +845,9 @@ class RecordingMirror:
 
     def consent(self, contact: Contact, consent: ConsentRecord) -> None:
         self._record("consent")
+
+    def escalation(self, contact: Contact, escalation: EscalationRecord) -> None:
+        self._record("escalation")
 
 
 class FailingPrimary(TenantS3Records):
@@ -770,6 +899,48 @@ class DualWriteTest(unittest.TestCase):
         for value in (HANDLE, TEXT, "boom", self.contact.user_id):
             self.assertNotIn(value, text)
 
+    def test_driver_errors_log_their_code_and_a_scrubbed_message(self) -> None:
+        user = self.contact.user_id
+        message = (
+            "target: meetrudi.-.primary: vttablet: rpc error: code = PermissionDenied "
+            f"desc = Select command denied to user 'pscale_api_x' for table 'runtime_handles' "
+            f'(ACL check error), BindVars: {{vtg1: "type:VARCHAR value:\\"{user}\\""}} '
+            f"at 3247000000123 ending in 'unclosed {TEXT}"
+        )
+
+        class OperationalError(Exception):
+            pass
+
+        class Failing(RecordingMirror):
+            def _record(self, op: str) -> None:
+                raise OperationalError(1105, message)
+
+        store = self.dual(Failing())
+        with self.assertLogs(self.log, level="WARNING") as logs:
+            store.put_contact(self.contact)
+        line = json.loads(logs.output[0].split("EDGE_MIRROR ", 1)[1])
+        self.assertEqual(
+            (line["event"], line["error"], line["code"]),
+            ("mirror_failed", "OperationalError", 1105),
+        )
+        self.assertIn("Select command denied to user '?' for table '?'", line["detail"])
+        self.assertIn("(ACL check error)", line["detail"])
+        self.assertIn("BindVars: {vtg1: '?'}", line["detail"])
+        self.assertLessEqual(len(line["detail"]), 200)
+        self.assertEqual(
+            scrub_detail(f"at 3247000000123 for {user} ending in 'unclosed {TEXT}"),
+            "at # for usr_… ending in '?'",
+        )
+        for value in (user, TEXT, "3247000000123", "pscale_api_x"):
+            self.assertNotIn(value, logs.output[0])
+
+        self.assertEqual(error_fields(RuntimeError("boom")), {})
+        self.assertEqual(error_fields(OperationalError(2003)), {"code": 2003})
+        self.assertEqual(error_fields(OperationalError(True, "x")), {})
+        long = "'" + "x" * 300 + "' then (errno 1105)"
+        self.assertEqual(scrub_detail(long), "'?' then (errno 1105)")
+        self.assertEqual(len(scrub_detail("a" * 500)), 200)
+
     def test_marker_failure_is_swallowed(self) -> None:
         self.s3.fail_puts_under = "/mirror/pending/"
         store = self.dual(RecordingMirror(fail=True))
@@ -802,8 +973,10 @@ class DualWriteTest(unittest.TestCase):
         store.add_message(self.contact, make_message(self.contact))
         store.add_turn(self.contact, make_turn(self.contact))
         store.add_consent(self.contact, make_consent(self.contact))
+        store.add_escalation(self.contact, make_escalation(self.contact))
         self.assertEqual(
-            mirror.calls, ["contact", "contact", "message", "turn", "consent"]
+            mirror.calls,
+            ["contact", "contact", "message", "turn", "consent", "escalation"],
         )
 
         at = "2026-12-09T10:20:00+00:00"
@@ -813,7 +986,9 @@ class DualWriteTest(unittest.TestCase):
         store.set_unadmitted_notice(self.contact.user_id, at)
         self.assertEqual(store.last_unadmitted_notice(self.contact.user_id), at)
         self.assertEqual(list(store.user_ids()), [self.contact.user_id])
-        self.assertEqual(len(mirror.calls), 5)
+        store.set_alert_sent(self.contact.user_id, "safety", at)  # S3 only
+        self.assertEqual(store.last_alerts(self.contact.user_id), {"safety": at})
+        self.assertEqual(len(mirror.calls), 6)
         self.assertFalse(any("/mirror/pending/" in k for k in self.s3.objects))
 
     def test_without_a_mirror(self) -> None:

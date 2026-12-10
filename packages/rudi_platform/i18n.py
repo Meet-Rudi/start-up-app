@@ -83,6 +83,18 @@ SPECS: dict[str, StringSpec] = {
             frozenset({"persona"}),
             "Edge: a message without text (photo, voice note) the clone cannot read",
         ),
+        StringSpec(
+            "crisis_signpost",
+            frozenset({"persona", "helpline"}),
+            "Edge: a safety escalation (crisis, danger, acute symptoms): 112 and the clone's "
+            "helpline, sent instead of an AI reply",
+        ),
+        StringSpec(
+            "handover",
+            frozenset({"persona", "team", "when"}),
+            "Edge: who follows up and when (tenant settings: escalation.team_name, "
+            "response_text), after an escalation",
+        ),
     )
 }
 
@@ -100,6 +112,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "leak_redirect": "Let's keep the focus on you. How are things going with what you're working on?",
         "not_admitted": "Hi! This number only answers people who have been invited. If you received an invitation code, please send it here in a message. Your message has not been saved.",
         "text_only": "I can only read text messages for now. Could you write it out for me? 🙂",
+        "crisis_signpost": "I'm sorry, this sounds serious, and I'm an AI, not a person who can help with this. If you or someone else is in danger, or you have severe symptoms such as chest pain or trouble breathing, call 112 now. If you're struggling and want to talk to someone, help is there at any hour: {helpline}",
+        "handover": "I've passed this on to {team}; someone will get back to you {when}.",
     },
     "de": {
         "intro": "👋 Hallo, schön dich kennenzulernen! Ich bin {persona}. Ich helfe Menschen, ihre Ziele zu erreichen. Wie heißt du und wie kann ich dir helfen?",
@@ -114,6 +128,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "leak_redirect": "Lass uns bei dir bleiben. Wie läuft es mit dem, woran du gerade arbeitest?",
         "not_admitted": "Hallo! Diese Nummer antwortet nur Menschen, die eingeladen wurden. Wenn du einen Einladungscode bekommen hast, schick ihn bitte hier als Nachricht. Deine Nachricht wurde nicht gespeichert.",
         "text_only": "Ich kann im Moment nur Textnachrichten lesen. Kannst du es mir kurz aufschreiben? 🙂",
+        "crisis_signpost": "Es tut mir leid, das klingt ernst, und ich bin eine KI, kein Mensch, der dir dabei helfen kann. Wenn du oder jemand anderes in Gefahr ist oder du starke Beschwerden wie Brustschmerzen oder Atemnot hast, ruf jetzt die 112 an. Wenn es dir schlecht geht und du mit jemandem reden möchtest, gibt es rund um die Uhr Hilfe: {helpline}",
+        "handover": "Ich habe das an {team} weitergegeben; jemand meldet sich {when} bei dir.",
     },
     "fr": {
         "intro": "👋 Bonjour, ravi de te rencontrer ! Je suis {persona}. J'aide les gens à atteindre leurs objectifs. Comment t'appelles-tu et comment puis-je t'aider ?",
@@ -128,6 +144,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "leak_redirect": "Restons concentrés sur toi. Comment ça avance de ton côté ?",
         "not_admitted": "Bonjour ! Ce numéro ne répond qu'aux personnes invitées. Si tu as reçu un code d'invitation, envoie-le ici dans un message. Ton message n'a pas été enregistré.",
         "text_only": "Pour l'instant, je ne peux lire que les messages texte. Tu peux me l'écrire ? 🙂",
+        "crisis_signpost": "Je suis désolé, cela semble grave, et je suis une IA, pas une personne qui peut t'aider avec ça. Si toi ou quelqu'un d'autre êtes en danger, ou si tu as des symptômes graves comme une douleur à la poitrine ou du mal à respirer, appelle le 112 maintenant. Si tu traverses un moment difficile et veux parler à quelqu'un, de l'aide est disponible à toute heure : {helpline}",
+        "handover": "J'ai transmis cela à {team} ; quelqu'un te recontactera {when}.",
     },
     "nl": {
         "intro": "👋 Hoi, leuk je te ontmoeten! Ik ben {persona}. Ik help mensen hun doelen te bereiken. Hoe heet je en hoe kan ik je helpen?",
@@ -142,6 +160,8 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "leak_redirect": "Laten we de focus bij jou houden. Hoe gaat het met waar je mee bezig bent?",
         "not_admitted": "Hoi! Dit nummer antwoordt alleen aan mensen die uitgenodigd zijn. Heb je een uitnodigingscode gekregen? Stuur die dan hier in een bericht. Je bericht is niet bewaard.",
         "text_only": "Ik kan voorlopig alleen tekstberichten lezen. Wil je het even voor me uitschrijven? 🙂",
+        "crisis_signpost": "Het spijt me, dit klinkt ernstig, en ik ben een AI, geen mens die je hiermee kan helpen. Ben jij of iemand anders in gevaar, of heb je ernstige klachten zoals pijn op de borst of moeite met ademen? Bel dan nu 112. Zit je het moeilijk en wil je met iemand praten? Er is op elk uur hulp: {helpline}",
+        "handover": "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je op.",
     },
 }  # fmt: skip
 

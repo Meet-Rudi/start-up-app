@@ -138,6 +138,7 @@ class NotFoundException(Exception):
 class FakeS3:
     def __init__(self):
         self.objects: dict[str, bytes] = {}
+        self.deny_delete_under = ""  # S3's 200 with a per-key AccessDenied
 
     def get_object(self, **kw):
         if kw["Key"] not in self.objects:
@@ -156,8 +157,18 @@ class FakeS3:
         return {"Contents": [{"Key": k} for k in keys], "IsTruncated": False}
 
     def delete_objects(self, **kw):
+        deleted, errors = [], []
         for item in kw["Delete"]["Objects"]:
-            self.objects.pop(item["Key"], None)
+            key = item["Key"]
+            if self.deny_delete_under and self.deny_delete_under in key:
+                errors.append({"Key": key, "Code": "AccessDenied", "Message": "denied"})
+                continue
+            self.objects.pop(key, None)
+            deleted.append({"Key": key})
+        out = {"Errors": errors} if errors else {}
+        if not kw["Delete"].get("Quiet"):
+            out["Deleted"] = deleted
+        return out
 
 
 class FakeSecrets:
@@ -1248,6 +1259,73 @@ class Admin(Harness):
         bad = self.admin.handle({"action": "issue_codes", "tenant": SLUG, "count": 3})
         self.assertEqual(bad["error"], "bad_form_version")
 
+    def test_create_template_and_submit(self):
+        from rudi_platform.channels.twilio_admin import TwilioAdminError
+
+        calls = []
+        fail_submit = []
+
+        class Twilio:
+            def create_template(tw, name, language, body, variables):
+                calls.append(("create", name, language, body, dict(variables)))
+                return {"sid": "HX" + "a" * 32, "friendly_name": name}
+
+            def submit_whatsapp_approval(tw, sid, name, category):
+                calls.append(("submit", sid, name, category))
+                if fail_submit:
+                    raise TwilioAdminError("21656", status=400, detail="name taken")
+                return {"name": name, "category": category, "status": "received"}
+
+            def approval_status(tw, sid):
+                calls.append(("status", sid))
+                return {"sid": sid, "whatsapp": {"status": "approved"}}
+
+        self.admin._twilio_admin = Twilio
+        event = {
+            "action": "create_template",
+            "friendly_name": "rudi_readdress_nl",
+            "language": "nl",
+            "body": "Hoi {{1}}, zin om bij te praten?",
+            "variables": {"1": "Sam"},
+            "category": "UTILITY",
+            "submit": True,
+        }
+        out = self.admin.handle(event)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["approval"]["status"], "received")
+        self.assertEqual([c[0] for c in calls], ["create", "submit"])
+        self.assertEqual(
+            calls[1][1:], ("HX" + "a" * 32, "rudi_readdress_nl", "UTILITY")
+        )
+        # Without submit nothing is sent for approval.
+        calls.clear()
+        out = self.admin.handle({**event, "submit": False})
+        self.assertEqual((out["approval"], [c[0] for c in calls]), (None, ["create"]))
+        # A bad category is refused before anything is created.
+        calls.clear()
+        out = self.admin.handle({**event, "category": "promo"})
+        self.assertEqual((out["ok"], out["error"], calls), (False, "bad_template", []))
+        # A failed submission keeps the created template, with the reason.
+        fail_submit.append(True)
+        out = self.admin.handle(event)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["template"]["sid"], "HX" + "a" * 32)
+        self.assertEqual(out["approval"], {"error": "21656", "detail": "name taken"})
+        status = self.admin.handle(
+            {"action": "template_status", "content_sid": "HX" + "a" * 32}
+        )
+        self.assertEqual(status["whatsapp"]["status"], "approved")
+        fail_submit.clear()
+        retry = self.admin.handle(
+            {
+                "action": "submit_template",
+                "content_sid": "HX" + "a" * 32,
+                "name": "rudi_readdress_nl",
+                "category": "UTILITY",
+            }
+        )
+        self.assertEqual(retry["approval"]["status"], "received")
+
     def test_check_tenant_masks_the_sender(self):
         out = self.admin.handle({"action": "check_tenant", "tenant": SLUG})
         self.assertTrue(out["ok"], out)
@@ -1308,6 +1386,31 @@ class Admin(Harness):
         for sql, args in self.statements:  # every statement names its tenant (§0e)
             check_statement(sql, args, SEEDED.tenant_id)
             self.assertEqual(args[0], SEEDED.tenant_id)
+
+    def test_forget_reports_objects_s3_refused_to_delete(self):
+        sim = self.admin.handle({"action": "simulate", "tenant": SLUG, "text": "Hello"})
+        user = sim["user_id"]
+        extra = [
+            f"tenants/{SLUG}/conversations/{user}/messages/20261209T100000Z_msg_x.json",
+            f"tenants/{SLUG}/mirror/pending/{user}.json",
+        ]
+        for key in extra:
+            self.s3.put_json(key, {})
+        self.s3.deny_delete_under = "/conversations/"
+        out = self.admin.handle({"action": "forget", "tenant": SLUG, "user_id": user})
+        self.assertEqual((out["ok"], out["error"]), (False, "s3_delete_failed"))
+        conversation = [k for k in self.s3.objects if f"/conversations/{user}/" in k]
+        self.assertEqual(out["objects"], 1)  # only the pending marker went
+        self.assertEqual(out["objects_failed"], len(conversation))
+        self.assertEqual(out["object_errors"], {"AccessDenied": len(conversation)})
+        self.assertNotIn(f"tenants/{SLUG}/mirror/pending/{user}.json", self.s3.objects)
+        # An answer that names neither Deleted nor Errors deletes nothing as far as we know.
+        self.s3.deny_delete_under = ""
+        self.s3.delete_objects = lambda **kw: {}
+        found = forget.delete_s3(self.s3, "bucket", SLUG, user)
+        self.assertEqual(
+            (found["deleted"], found["errors"]), (0, {"Unknown": found["found"]})
+        )
 
     def test_unknown_action(self):
         self.assertEqual(
