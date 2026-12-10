@@ -365,6 +365,10 @@ class TurnResult:
     model: str = ""
     latency_ms: int | None = None
     escalation: str = ""  # the escalation kind, when the message raised one
+    # The short-term user memory's reflection on this message (TurnOutcome.reflection):
+    # updated | unchanged | skipped | failed | timeout; and the error type when it failed.
+    memory: str = ""
+    memory_error: str = ""
 
     def log_fields(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
@@ -844,6 +848,8 @@ class EdgeService:
         gen = o.generation
         result.model = gen.endpoint if gen else ""
         result.latency_ms = latency
+        result.memory = str(getattr(o, "reflection", "") or "")
+        result.memory_error = str(getattr(o, "reflection_error", "") or "")
         guard = {
             k: v
             for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
@@ -2026,6 +2032,15 @@ class AdminService:
                 rt.salt, CHANNEL_WHATSAPP, handle, scope=rt.identity.clone_id
             )
             result = edge.check_in(slug, user_id, force=True, synthetic=True)
+        # The synthetic person's short-term memory (made-up data, de-identified, no names), so an
+        # operator can see what the memory kept; never for a real conversation (simulate refuses
+        # every handle but the synthetic ranges above).
+        sheet: Any = None
+        if is_id(result.user_id, Cat.USER):
+            contact = rt.records.get_contact(result.user_id)
+            if contact is not None and contact.extra.get("synthetic") is True:
+                state = contact.state if isinstance(contact.state, Mapping) else {}
+                sheet = state.get("user_memory")
         return {
             "user_id": result.user_id,
             "admitted_via": result.admitted_via,
@@ -2038,6 +2053,9 @@ class AdminService:
             "latency_ms": result.latency_ms,
             "escalation": result.escalation,
             "sends": len(channel.sent),
+            "memory": result.memory,
+            "memory_error": result.memory_error,
+            "user_memory": sheet,
         }
 
     def _forget(self, event: Mapping[str, Any]) -> dict[str, Any]:

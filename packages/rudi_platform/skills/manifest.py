@@ -33,7 +33,10 @@ through `slug@version`.
 Hooks (real-time skills, run in the engine process): `on_inbound` (gates the inbound message),
 `on_enter` (the conversation enters the journey stage this skill serves), `contribute` (prompt
 parts), `on_reply` (gates the model's reply), `on_signals` (reads the reply's signals; a stage
-skill reports one of its `outcomes`, which the journey maps to the next stage).
+skill reports one of its `outcomes`, which the journey maps to the next stage), and the pair
+`reflect` / `on_reflection` (a reflector: `reflect` reconsiders every inbound message and asks
+the engine for one model call, `on_reflection` reads its answer and writes memory, e.g. the
+short-term user memory). A skill declares both reflection hooks or neither.
 
 `memory.session` lists written fields that belong to one session: they are cleared when a new
 session opens, the rest of the conversation's memory carries over. A prompt section whose locales
@@ -58,7 +61,17 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 NAME_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 REQUIRE_RE = re.compile(r"^(?P<slug>[a-z0-9]+(?:-[a-z0-9]+)*)@(?P<major>\d+)$")
 
-HOOKS = ("on_inbound", "on_enter", "contribute", "on_reply", "on_signals")
+HOOKS = (
+    "on_inbound",
+    "on_enter",
+    "contribute",
+    "on_reply",
+    "on_signals",
+    "reflect",
+    "on_reflection",
+)
+# A reflector declares both or neither.
+REFLECTION_HOOKS = frozenset({"reflect", "on_reflection"})
 ANY_LOCALE = "*"
 TRIGGERS = (
     "turn.completed",
@@ -318,6 +331,10 @@ def parse_manifest(raw: Mapping[str, Any]) -> SkillManifest:
 
     hooks = _strings(raw.get("hooks"), "hooks", problems)
     _subset(hooks, HOOKS, "hooks", problems)
+    if len(REFLECTION_HOOKS & set(hooks)) == 1:
+        problems.append(
+            "a skill that reflects implements both reflect and on_reflection"
+        )
     triggers = _strings(raw.get("triggers"), "triggers", problems)
     _subset(triggers, TRIGGERS, "triggers", problems)
     tool = raw.get("tool")

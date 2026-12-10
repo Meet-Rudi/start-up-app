@@ -53,6 +53,7 @@ SKILL_CATEGORY = {
     "commitment-securing": "journey",
     "check-in-follow-up": "journey",
     "check-in-promise": "journey",
+    "short-term-user-memory": "journey",
     "acceptable-use": "safety",
     "medical-advice-refusal": "safety",
     "crisis-signposting": "safety",

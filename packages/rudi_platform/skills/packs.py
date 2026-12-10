@@ -10,6 +10,8 @@ MEET_RUDI platform — skill packs: named bundles a clone starts from (blueprint
   Voice call    today's call brain cut into skills: the opening and AI disclosure, speech style,
                 the call brief with its goals and WhatsApp hand-off, closing and time budget.
                 Voicemail screening and dial rules stay in the voice adapter.
+  Memory        what the clone remembers about the person between messages; switch on per clone.
+                Not part of CM's clone (its live engines have no such memory).
 
 Real-time skills only for now. The Coaching pack's background skills (keep-warm reach-out,
 profile summary) join it with the scheduler (Phase 2).
@@ -52,9 +54,12 @@ VOICE_CALL_SKILLS: tuple[str, ...] = (
     "call-closing-and-time-budget",
 )
 
+MEMORY_SKILLS: tuple[str, ...] = ("short-term-user-memory",)
+
 PACKS: dict[str, tuple[str, ...]] = {
     "baseline": BASELINE_SKILLS,
     "conversation": CONVERSATION_SKILLS,
     "coaching": COACHING_SKILLS,
     "voice-call": VOICE_CALL_SKILLS,
+    "memory": MEMORY_SKILLS,
 }

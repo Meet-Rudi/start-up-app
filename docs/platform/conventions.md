@@ -221,8 +221,16 @@ AWS kills a Lambda at 15 minutes. **No instance does work past 13 minutes.**
   or to `concluded`. `channels` holds per-channel variants (another start, other transitions:
   a call ends when the person commits). It is checked against the skill mix at every publish.
 - **Prompt slots:** skills contribute parts to fixed slots (`engine.prompt.SLOTS`: rules,
-  policies, persona, style, stage, call, stage_note, budget, channel, language, check_in, time),
-  ordered by `order` inside a slot. Safety text goes in `rules` or `policies`, never later.
+  policies, persona, style, stage, call, memory, stage_note, budget, channel, language, check_in,
+  time), ordered by `order` inside a slot. Safety text goes in `rules` or `policies`, never later.
+  `memory` holds what the clone remembers about the person (the short-term user memory).
+- **Reflection:** a skill that declares the hooks `reflect` and `on_reflection` (both or neither)
+  gets every inbound message once more: `reflect` returns the model messages to send (or
+  nothing), the engine makes that one JSON call through the gateway, tagged with the skill's ref,
+  and `on_reflection` turns the answer into memory writes. `timing` "parallel" (default) runs it
+  beside the reply, so the turn waits no longer; "before" lets the same turn's prompt see the
+  result. A reflection that fails or runs out of time never fails the turn
+  (`TurnOutcome.reflection`: updated, unchanged, skipped, failed, timeout).
 - **Composition:** a clone version's `composition` pins `{skill, major}` with optional
   `settings`, `prompt_overrides` and `channels` (narrowing where the skill runs in this clone)
   per skill, plus `channels` and `locales`. The default language comes first.
@@ -247,6 +255,14 @@ pattern, behind the `MemoryStore` seam:
   is live and migrated.
 - **Fast memory:** a pre-built per-conversation snapshot in S3, written by a background skill
   and read by real-time skills in one GET, with no database round trip.
+- **Short-term user memory** (skill `short-term-user-memory`, the Memory pack; decision #53): a
+  bounded fact sheet about the person (field `user_memory` of the conversation state: kind,
+  topic, one sentence, the day noted and, for a passing situation, until when), updated by a
+  reflection on every inbound message and rendered into every reply's prompt. It lives in the
+  conversation's state, so it is stored, mirrored and erased with it; it carries no names
+  (roles only) and, by default, no medical details. Settings: `timing`, `max_facts`, `window`,
+  `categories`, `exclude_medical`, `reflect_channels`, `max_fact_chars`. A clone switches it on
+  by composing the pack; calls read the WhatsApp sheet and do not write it yet.
 - **PlanetScale (Vitess, MySQL 8; decision #46)** is the system of record once live, reached
   only through the tenant guard (§8).
 - Derived stores (snapshots, vectors, summaries) must be rebuildable from the record and covered

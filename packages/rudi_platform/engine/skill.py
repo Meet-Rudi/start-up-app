@@ -132,6 +132,12 @@ class RealTimeSkill:
     def on_signals(self, req: SkillRequest) -> SkillResult:
         raise NotImplementedError
 
+    def reflect(self, req: SkillRequest) -> SkillResult:
+        raise NotImplementedError
+
+    def on_reflection(self, req: SkillRequest) -> SkillResult:
+        raise NotImplementedError
+
 
 class SkillRuntime:
     """The real-time skills one build ships, by exact version."""

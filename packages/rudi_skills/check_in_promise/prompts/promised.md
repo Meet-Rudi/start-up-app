@@ -1,0 +1,1 @@
+[Already promised: you told them you'll check in {when}. Keep to that time. You may remind them of it, but name no other time and do not report check_in_minutes again, unless they ask to change it or their plan changed: then agree the new time and report it in check_in_minutes.]

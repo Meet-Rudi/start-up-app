@@ -307,14 +307,34 @@ class FakeTwilio:
         return dict(urllib.parse.parse_qsl(query))
 
 
+NOTHING_NEW = '{"new_information": false, "add": [], "update": [], "remove": []}'
+
+
+def is_reflection(messages: list[dict[str, Any]]) -> bool:
+    """The short-term user memory's reflection (Healthiest composes the Memory pack): it runs
+    beside the reply, so a scripted model answers it apart from the reply queue."""
+    return bool(messages) and str(messages[0].get("content", "")).startswith("You keep")
+
+
 class Transport:
-    """The model: scripted replies ("FAIL" raises); records the endpoint and messages."""
+    """The model: scripted replies ("FAIL" raises); records the endpoint and messages.
+    Reflections of the short-term memory are answered apart (nothing new) and kept in
+    `reflections`."""
 
     def __init__(self) -> None:
         self.replies: list[str] = []
         self.calls: list[dict[str, Any]] = []
+        self.reflections: list[Any] = []
 
     def post_json(self, url, headers, payload, timeout):
+        if is_reflection(payload["messages"]):  # the short-term memory's own call
+            self.reflections.append(payload["messages"])
+            return {
+                "choices": [
+                    {"message": {"content": NOTHING_NEW}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            }
         self.calls.append({"url": url, "messages": payload["messages"]})
         reply = self.replies.pop(0) if self.replies else "FAIL"
         if reply == "FAIL":

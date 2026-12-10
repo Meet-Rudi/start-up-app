@@ -10,7 +10,13 @@ and channel profiles. One turn, in order:
     opening                never spoken → `greet.first`; session concluded → `greet.again` and a
                            new session (no model call). On a channel that does not restart (a
                            call), a concluded conversation is simply over.
-    prompt                 the active stage's skill and every non-stage skill contribute parts;
+    reflect                every reflector (a skill with reflect / on_reflection: the short-term
+                           user memory) reconsiders the message with one model call of its own
+                           and writes memory. "before": ahead of the prompt, so this reply sees
+                           the update; "parallel" (the default): in a worker thread while the
+                           reply is written, applied last, so the next turn sees it. A greeting
+                           has no model call to overlap: its reflection runs at once.
+    prompt                the active stage's skill and every non-stage skill contribute parts;
                            the channel adds its brief; render_system orders them
     model                  one JSON-mode generation through the ModelGateway, within the
                            channel's time budget
@@ -39,16 +45,33 @@ What a hook receives:
     on_reply adds:    reply, system, lang, markers, strings {catalogue key: text in lang}
     on_signals adds:  reply, signals
     on_enter adds:    from_stage
+    reflect adds:     history: the stored history (de-identified) and this message, the last
+                      REFLECT_HISTORY entries
+    on_reflection adds: history, reflection (the generation's raw text)
 A hook's `memory_writes` may only name fields its manifest writes; a None value clears the field.
 On_signals output `{"conclude": true}` ends the session after this turn.
 
+Reflection. `reflect` returns `{}` (nothing to reflect on: "skipped") or `{"messages": [chat
+messages], "timing": "parallel" | "before", "max_tokens": int, "budget_s": float}` (the last
+three optional; an unknown timing is "parallel"). The engine runs one JSON-mode generation within
+budget_s (default REFLECT_BUDGET_S; the gateway attempts nothing with under MIN_ATTEMPT_S left),
+its usage tagged with the reflector, and hands the text to `on_reflection`, whose memory writes
+land whole or not at all; its output `{"changed": true}` reports "updated", else "unchanged". In
+the base a reflector gets, memory is the conversation's before this turn (on a greeting: the new
+session's). Only the gateway call leaves the main thread; every hook runs on it. A cleared
+history (a journey transition) leaves memory alone: that is how what was said survives it.
+
 Errors from the gateway (AllRateLimited, AIError) propagate: the channel decides what to say.
+A reflection's never do: any error, bad output or late answer is recorded in
+`TurnOutcome.reflection` ("failed" with the error's type, "timeout") and the turn goes on.
 """
 
 from __future__ import annotations
 
 import datetime
+import time
 from collections.abc import Mapping, Sequence
+from concurrent import futures
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -72,6 +95,18 @@ from .clone import BoundSkill, LoadedClone
 from .prompt import PromptPart, fill, render_system
 
 MAX_INPUT_CHARS = 4000
+REFLECT_HISTORY = 40  # history entries a reflector sees, this turn's message included
+REFLECT_BUDGET_S = 20.0  # a reflection's time budget when its reflector names none
+BEFORE, PARALLEL = "before", "parallel"
+SKIPPED, UNCHANGED, UPDATED, TIMEOUT, FAILED = (
+    "skipped",
+    "unchanged",
+    "updated",
+    "timeout",
+    "failed",
+)
+# Least to most notable: with several reflectors, the turn reports the most notable.
+REFLECTION_RANK = ("", SKIPPED, UNCHANGED, UPDATED, TIMEOUT, FAILED)
 
 
 class EngineError(Exception):
@@ -102,11 +137,90 @@ class TurnOutcome:
     # The system prompt sent (for the arena and parity tests; never logged).
     system: str = ""
     messages: list[dict[str, Any]] = field(default_factory=list)
+    # The reflection step, safe to log (no content): "" no reflector, "skipped", "unchanged",
+    # "updated", "timeout" or "failed" (reflection_error: the error's type name).
+    reflection: str = ""
+    reflection_error: str = ""
 
     @property
     def ended(self) -> bool:
         """The session is over after this turn (on a call: hang up after the reply)."""
         return self.stage == CONCLUDED
+
+
+@dataclass
+class _Reflection:
+    """One reflector's work in one turn."""
+
+    skill: BoundSkill
+    data: dict[str, Any]  # what reflect was given; on_reflection gets it too
+    messages: list[dict[str, str]] = field(default_factory=list)
+    timing: str = PARALLEL
+    budget_s: float = REFLECT_BUDGET_S
+    max_tokens: int | None = None
+    status: str = ""
+    error: str = ""
+
+    @property
+    def ready(self) -> bool:
+        """It asked for a model call whose answer has not been read yet."""
+        return not self.status
+
+    def fail(self, error: Exception) -> None:
+        self.status, self.error = FAILED, type(error).__name__
+
+    def read_plan(self, out: Mapping[str, Any]) -> None:
+        """Take in reflect's output. No messages: nothing to reflect on this turn."""
+        asked = out.get("messages")
+        if not asked:
+            self.status = SKIPPED
+            return
+        who = f"{self.skill.ref}.reflect"
+        if not isinstance(asked, list) or not all(
+            isinstance(m, Mapping)
+            and isinstance(m.get("role"), str)
+            and isinstance(m.get("content"), str)
+            for m in asked
+        ):
+            raise EngineError(f"{who}: messages must be [{{role, content}}] strings")
+        cap, budget = out.get("max_tokens"), out.get("budget_s")
+        if cap is not None and (
+            not isinstance(cap, int) or isinstance(cap, bool) or cap <= 0
+        ):
+            raise EngineError(f"{who}: max_tokens must be a positive integer")
+        if budget is not None and (
+            not isinstance(budget, int | float)
+            or isinstance(budget, bool)
+            or budget <= 0
+        ):
+            raise EngineError(f"{who}: budget_s must be a positive number")
+        self.messages = [{"role": m["role"], "content": m["content"]} for m in asked]
+        self.timing = BEFORE if out.get("timing") == BEFORE else PARALLEL
+        self.max_tokens = cap
+        self.budget_s = REFLECT_BUDGET_S if budget is None else float(budget)
+
+
+@dataclass
+class _Background:
+    """The parallel reflections of one turn, generating in worker threads (one each) while the
+    reply is written."""
+
+    started: float
+    pool: futures.ThreadPoolExecutor | None = None
+    jobs: list[tuple[_Reflection, futures.Future[Generation]]] = field(
+        default_factory=list
+    )
+
+    def close(self) -> None:
+        """Never wait for a late reflection: its thread ends with its own gateway call."""
+        if self.pool is not None:
+            self.pool.shutdown(wait=False, cancel_futures=True)
+
+
+def _summary(reflections: Sequence[_Reflection]) -> tuple[str, str]:
+    """TurnOutcome's (reflection, reflection_error) for this turn's reflections."""
+    status = max((r.status for r in reflections), key=REFLECTION_RANK.index, default="")
+    return status, next((r.error for r in reflections if r.error), "")
 
 
 class TurnEngine:
@@ -241,6 +355,8 @@ class _Turn:
         # The model's `lang` signal counts only where a skill asks for it (language mirroring);
         # elsewhere the conversation's language stands (a call is in the language it was placed in).
         self.lang_signal = any("lang" in b.resolved.manifest.signals for b in self.here)
+        # The skills that reconsider every inbound message (the short-term user memory).
+        self.reflectors = [b for b in self.here if b.has("reflect")]
 
     # ---------------------------------------------------------------------------- the turn
     def run(
@@ -253,26 +369,46 @@ class _Turn:
                 if halt:
                     return self._halted(state, vault, dict(halt), redacted)
 
+        heard = [*state.history, self._inbound()]
         if state.is_new:
-            return self.greet(state, vault, first=True, redacted=redacted)
+            greeted = self.greet(state, vault, first=True, redacted=redacted)
+            return self._reflect_greeted(greeted, heard)
         if state.stage == CONCLUDED or state.stage not in self.journey.stages:
             if not self.profile.restart_after_conclusion:
                 return self._over(state, vault)
             # A concluded session, or a stage a newer clone version no longer has: start over
             # politely rather than fail every turn of that conversation.
-            return self.greet(state, vault, first=False, redacted=redacted)
+            greeted = self.greet(state, vault, first=False, redacted=redacted)
+            return self._reflect_greeted(greeted, heard)
+        if not self.reflectors:
+            return self._answer(state, vault, redacted, base)
 
+        reflections = self._plan(base, heard)
+        background = self._reflect_start(reflections)
+        try:
+            before = [r for r in reflections if r.ready and r.timing == BEFORE]
+            if before:  # this reply's prompt sees the update
+                self._reflect_now(before, state)
+                base = self._base(state)
+            outcome = self._answer(state, vault, redacted, base)
+            self._reflect_finish(background, outcome.state)
+        finally:
+            background.close()
+        outcome.reflection, outcome.reflection_error = _summary(reflections)
+        return outcome
+
+    def _answer(
+        self,
+        state: ConversationState,
+        vault: AliasVault,
+        redacted: str,
+        base: dict[str, Any],
+    ) -> TurnOutcome:
+        """The reply: prompt, model, reply gates, signals and the journey."""
         journey = self.journey
         stage = journey.stage(state.stage)
         stage_skill = self.c.skill(stage.skill)
-        history = [
-            *state.history,
-            {
-                "role": "user",
-                "content": self.masked[:MAX_INPUT_CHARS],
-                "at": self._stamp,
-            },
-        ]
+        history = [*state.history, self._inbound()]
         system = self._system(base, stage.key)
         messages = [{"role": "system", "content": system}] + timeline.render(
             history[-self.profile.max_history :], self.now, self.tz
@@ -431,6 +567,14 @@ class _Turn:
     def _stamp(self) -> str:
         return timeline.stamp(self.now)
 
+    def _inbound(self) -> dict[str, Any]:
+        """This turn's message as a history entry (de-identified)."""
+        return {
+            "role": "user",
+            "content": self.masked[:MAX_INPUT_CHARS],
+            "at": self._stamp,
+        }
+
     def _base(self, state: ConversationState, opening: bool = False) -> dict[str, Any]:
         p = self.persona
         return {
@@ -481,14 +625,18 @@ class _Turn:
             attempt_timeout_s=self.profile.attempt_timeout_s,
             max_tokens=self.profile.max_tokens,
             require_reply=json_mode and self.profile.require_reply,
-            tags=UsageTags(
-                tenant=self.c.tenant_id,
-                clone=self.c.clone_id,
-                clone_version=self.c.version_id,
-                skill=stage_skill.ref if stage_skill else None,
-                channel=self.channel,
-                end_user=self.end_user,
-            ),
+            tags=self._tags(stage_skill),
+        )
+
+    def _tags(self, skill: BoundSkill | None) -> UsageTags:
+        """Who a model call is for: the reply's stage skill, or a reflector."""
+        return UsageTags(
+            tenant=self.c.tenant_id,
+            clone=self.c.clone_id,
+            clone_version=self.c.version_id,
+            skill=skill.ref if skill else None,
+            channel=self.channel,
+            end_user=self.end_user,
         )
 
     def _gate(
@@ -602,3 +750,114 @@ class _Turn:
                 state.memory.pop(write.field, None)
             else:
                 state.memory[write.field] = write.value
+
+    # --------------------------------------------------------------------------- reflection
+    def _plan(
+        self, base: Mapping[str, Any], heard: Sequence[Mapping[str, Any]]
+    ) -> list[_Reflection]:
+        """Ask every reflector what it wants to reconsider. `heard`: the stored history and this
+        message."""
+        reflections = []
+        for b in self.reflectors:
+            history = [dict(entry) for entry in heard[-REFLECT_HISTORY:]]
+            r = _Reflection(b, {**base, "history": history})
+            try:
+                r.read_plan(self._call(b, "reflect", r.data).output)
+            except Exception as e:  # noqa: BLE001 - a reflection never costs the turn its reply
+                r.fail(e)
+            reflections.append(r)
+        return reflections
+
+    def _reflection(self, r: _Reflection) -> Generation:
+        """The model call a reflector asked for. Runs in a worker thread for "parallel"."""
+        return self.e.gateway.generate(
+            r.messages,
+            self.e.cascade,
+            json_mode=True,
+            budget_s=r.budget_s,
+            attempt_timeout_s=self.profile.attempt_timeout_s,
+            max_tokens=r.max_tokens,
+            require_reply=False,
+            tags=self._tags(r.skill),
+        )
+
+    def _read_reflection(
+        self, r: _Reflection, text: str, target: ConversationState
+    ) -> None:
+        """on_reflection reads the answer; its memory writes land on `target` whole or not at
+        all."""
+        try:
+            result = self._call(
+                r.skill, "on_reflection", {**r.data, "reflection": text}
+            )
+            scratch = ConversationState(memory=dict(target.memory))
+            self._apply(r.skill, result, scratch)
+            changed = result.output.get("changed") is True
+        except Exception as e:  # noqa: BLE001 - a reflection never costs the turn its reply
+            r.fail(e)
+            return
+        target.memory = scratch.memory
+        r.status = UPDATED if changed else UNCHANGED
+
+    def _reflect_now(
+        self, reflections: Sequence[_Reflection], target: ConversationState
+    ) -> None:
+        """Run the reflections that asked for a model call, one after another, on this
+        thread."""
+        for r in reflections:
+            if not r.ready:
+                continue
+            try:
+                generation = self._reflection(r)
+            except Exception as e:  # noqa: BLE001 - AllRateLimited, AIError, anything
+                r.fail(e)
+                continue
+            self._read_reflection(r, generation.text, target)
+
+    def _reflect_greeted(
+        self, outcome: TurnOutcome, heard: Sequence[Mapping[str, Any]]
+    ) -> TurnOutcome:
+        """A greeting answers the message without a model call, so there is nothing to overlap:
+        reflect at once, onto the new session's state."""
+        if not self.reflectors:
+            return outcome
+        reflections = self._plan(self._base(outcome.state), heard)
+        self._reflect_now(reflections, outcome.state)
+        outcome.reflection, outcome.reflection_error = _summary(reflections)
+        return outcome
+
+    def _reflect_start(self, reflections: Sequence[_Reflection]) -> _Background:
+        """Start the "parallel" reflections, before the reply's model call."""
+        background = _Background(started=time.monotonic())
+        waiting = [r for r in reflections if r.ready and r.timing == PARALLEL]
+        if not waiting:
+            return background
+        background.pool = futures.ThreadPoolExecutor(
+            max_workers=len(waiting), thread_name_prefix="reflect"
+        )
+        for r in waiting:
+            try:
+                job = background.pool.submit(self._reflection, r)
+            except Exception as e:  # noqa: BLE001 - no thread to run it on
+                r.fail(e)
+                continue
+            background.jobs.append((r, job))
+        return background
+
+    def _reflect_finish(
+        self, background: _Background, target: ConversationState
+    ) -> None:
+        """Wait for each "parallel" reflection within its budget, counted from its start, and
+        let its reflector read the answer. The writes land on `target`, the new state, last."""
+        for r, job in background.jobs:
+            left = r.budget_s - (time.monotonic() - background.started)
+            done, _ = futures.wait([job], timeout=max(left, 0.0))
+            if not done:
+                r.status = TIMEOUT
+                continue
+            try:
+                generation = job.result()
+            except Exception as e:  # noqa: BLE001 - AllRateLimited, AIError, anything
+                r.fail(e)
+                continue
+            self._read_reflection(r, generation.text, target)

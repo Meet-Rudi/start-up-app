@@ -41,10 +41,12 @@ from rudi_platform.skills.packs import (
     BASELINE_SKILLS,
     COACHING_SKILLS,
     CONVERSATION_SKILLS,
+    MEMORY_SKILLS,
     VOICE_CALL_SKILLS,
 )
 from rudi_skills.objection_gate import skill as p_objection
 from rudi_tenants import cm, healthiest
+from test_edge_voice import NOTHING_NEW, is_reflection
 from test_engine import ARENA_SECRET, ENDPOINT, NOW, Transport, World, env
 
 TZ = "Europe/Brussels"
@@ -112,6 +114,7 @@ class Seeding(unittest.TestCase):
                 *BASELINE_SKILLS,
                 *CONVERSATION_SKILLS,
                 *COACHING_SKILLS,
+                *MEMORY_SKILLS,  # the short-term user memory (2026-12-10)
                 *VOICE_CALL_SKILLS,  # checkpoint 2 (test_edge_voice.py)
             },
         )
@@ -254,9 +257,30 @@ class Load(unittest.TestCase):
             rudi_tenants.load("cm", identity(), assets())
 
 
+class MemoryTransport(Transport):
+    """The scripted model, with the short-term memory's reflections (Healthiest composes the
+    Memory pack; they run beside the reply) answered apart: "nothing new", kept in
+    `reflections`, so `calls` and `replies` are the replies' alone."""
+
+    def __init__(self):
+        super().__init__()
+        self.reflections: list = []
+
+    def post_json(self, url, headers, payload, timeout):
+        if is_reflection(payload["messages"]):
+            self.reflections.append(payload["messages"])
+            return {
+                "choices": [
+                    {"message": {"content": NOTHING_NEW}, "finish_reason": "stop"}
+                ],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            }
+        return super().post_json(url, headers, payload, timeout)
+
+
 class SmokeTurns(unittest.TestCase):
     def setUp(self):
-        self.transport = Transport()
+        self.transport = MemoryTransport()
         gateway = ModelGateway(
             self.transport, StaticSecrets({ARENA_SECRET: "k"}), sleep=lambda s: None
         )

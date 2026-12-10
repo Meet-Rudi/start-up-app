@@ -20,6 +20,13 @@ One implementation of what four service copies of gateway.py each did part of:
 The cascade is always explicit. Policy resolution (endpoints.resolve_cascade) decides it; there is
 no hidden fallback, so an arena run can never spend live quota and a tenant's "EU only" holds.
 Logs carry endpoint names and outcomes, never message content.
+
+Concurrency: `generate` may run in two threads at once (the Turn Engine generates a reflection in
+a worker while the reply is written). It keeps every piece of a call's state in locals; there is
+no shared cooldown or counter. What it shares is safe: UrllibTransport opens a connection per
+call, SecretsManagerResolver's cache can at worst fetch a key twice on a cold start (boto3
+clients are thread-safe), `new_id` and logging are thread-safe. A usage sink, when one is given,
+must be thread-safe too.
 """
 
 from __future__ import annotations

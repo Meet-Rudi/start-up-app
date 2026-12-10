@@ -1,0 +1,609 @@
+"""short-term-user-memory: what the clone remembers about the person between messages.
+
+Every inbound message is reconsidered right after it arrives: `reflect` asks the engine for one
+JSON-mode model call (alongside the reply by default, `timing` "parallel"; or ahead of it,
+"before"), `on_reflection` merges the answer into a short fact sheet about the person, and
+`contribute` shows the sheet to every reply (prompt slot `memory`). General: a clone switches it
+on with the Memory pack and tunes it with settings; nothing in it is tenant-specific.
+
+The record, memory field `user_memory` (JSON, de-identified, English, kept across sessions and
+journey stages, so the introductory talk survives the history being cleared):
+
+    {"v": 1,
+     "facts": [{"id": "f1", "kind": "routine", "topic": "work_shifts",
+                "text": "Works night shifts three nights a week",
+                "noted": "2026-12-10", "until": null}],
+     "next": 2,                                  # the number of the next fact id
+     "through": "2026-12-10T08:12:00+00:00"}     # the last person's message reflected on
+
+`noted` is the day (in the person's time zone) a fact was added or last changed; `until` the last
+day a temporary fact holds.
+
+Coaching facts only. With `exclude_medical` (the default) the model is told to keep no medical
+details, and MEDICAL, a conservative English and Dutch backstop, drops a fact that still names
+one. The other deterministic guards on what the model proposes: kinds must be in `categories` and
+ids must be on file; a text is clipped to `max_fact_chars`; an alias placeholder ("<| Person_A |>")
+becomes "someone", because aliases are per session and a stored one would later point at nobody
+or at somebody else, while a fact holding a redacted identifier (an e-mail address, a phone
+number) is dropped whole; expired facts go; the sheet keeps `max_facts`, the oldest-noted first
+out.
+
+`through` moves past every message reflected on, also when the model found nothing new, so each
+message is reflected on once. An answer that cannot be read changes nothing and moves nothing:
+those messages are reflected on again with the next one. Voice renders the sheet (the call reads
+what the chat learned) but, by default (`reflect_channels`), does not write it.
+"""
+
+from __future__ import annotations
+
+import datetime
+import json
+import re
+from collections.abc import Mapping, Sequence
+from typing import Any
+
+from rudi_platform import timeline
+from rudi_platform.engine.prompt import fill
+from rudi_platform.engine.skill import RealTimeSkill
+from rudi_platform.privacy.deid import PLACEHOLDER_RE, TIER1_LABELS
+from rudi_platform.skills.contract import MemoryWrite, SkillRequest, SkillResult
+from rudi_platform.skills.manifest import CHANNEL_LATENCY
+
+FIELD = "user_memory"
+RECORD_VERSION = 1
+MAX_NEW = 6  # the person's unreflected messages one reflection reads, newest kept
+CONTEXT_CHARS = 600  # per earlier message shown as context
+NEW_CHARS = 2000  # per new message
+TOPIC_CHARS = 40
+# The answer is a small JSON object; the rest is room for a reasoning model's thinking, which
+# counts against the cap (channels.py, voice).
+MAX_TOKENS = 1200
+# How long the engine waits for a reflection, by the channel's latency class.
+BUDGET_S = {"voice": 6.0, "interactive": 8.0, "messaging": 15.0}
+
+# What each default kind holds, for the reflection prompt. A clone's own kind is listed by name;
+# it can describe it in an appended `reflect` text.
+KIND_HINTS = {
+    "person": "who they are (life stage, household, work, what matters to them)",
+    "routine": "their regular days (work hours and shifts, sleep, meals, movement, commute)",
+    "preference": "what they like, dislike or prefer, including how they like to be coached",
+    "motivation": "why they want to change; what drives them",
+    "obstacle": "what gets in their way",
+    "progress": "wins, slips and how their attempts went",
+    "situation": "circumstances right now, often temporary (a busy week, travel, a holiday)",
+    "intent": "what they want help with or are curious about, also while still getting to "
+    "know the coach",
+}
+
+_DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_MONTHS = (
+    "January", "February", "March", "April", "May", "June", "July", "August",
+    "September", "October", "November", "December",
+)  # fmt: skip
+_ID = re.compile(r"^f([1-9][0-9]*)$")
+# An alias a model wrote without its brackets ("Person_A", "Person A"), as channels._BARE_ALIAS.
+_BARE_ALIAS = re.compile(r"\bPerson(?:_[A-Z]{1,3}|\s[A-Z])\b")
+_TOPIC_JUNK = re.compile(r"[^a-z0-9]+")
+
+# The exclude_medical backstop: words and units that only medical details use, English and Dutch.
+# The prompt is the first line; this catches what slips through. Precise on purpose, so coaching
+# facts pass: "pilates", "reads on a tablet in bed", "sugary snacks", "500 ml of water",
+# "20 kg kettlebells", "nieuwe recepten", "hyper after sweets". Not caught: a bare "kg" (weights
+# lifted, groceries) and injuries (a coaching constraint as often as a condition).
+MEDICAL = re.compile(
+    r"\b(?:"
+    # medication and doses
+    r"medications?|meds|medicines|medicatie|medicijn(?:en)?|geneesmiddel(?:en)?"
+    r"|insuline?|metformine?|statin(?:e|es|s)?|semaglutide|ozempic|wegovy|mounjaro"
+    r"|tirzepatide|glp-1|doses?|dosage|dosing|dosis|dosering"
+    r"|tablets|tabletten|tabletjes?|pills?|pil|pillen|pilletjes?"
+    r"|prescri(?:ption|ptions|bed|be|bes)|voorschrift(?:en)?|voorgeschreven"
+    # readings and measurements
+    r"|blood (?:pressure|sugars?|glucose|tests?|results?|values?)|bloeddruk|bloedsuiker"
+    r"|bloedwaarden?|bloedonderzoek|bloedtest|glucose|glycemie|glycaemia|suikerspiegel"
+    r"|hba1c|a1c|cholesterol|bmi|hypos?|hypo's"
+    r"|hypoglyc(?:a)?emi[ae]|hyperglyc(?:a)?emi[ae]|hypoglykemie|hyperglykemie"
+    # diagnoses and conditions
+    r"|diagnos\w*|gediagnosticeerd|gediagnostiseerd|(?:pre-?)?diabet\w*|diabeet"
+    r"|suikerziekte|hypertensi(?:on|e)|asthma|astma|copd|cancer|kanker|chemo\w*"
+    r"|depression|depressie|arthritis|artritis|artrose|osteoarthritis"
+    r"|heart (?:disease|attack|failure|condition)|hartaanval|hartfalen|hartziekte"
+    r"|sleep apno?ea|slaapapneu|symptoms?|symptomen|side effects?|bijwerkingen?"
+    r")\b"
+    # units, readings and weights
+    r"|\d\s*(?:mg|mcg|µg|μg|mmol(?:/l)?|mg/dl|mmhg|bpm)\b"
+    r"|\b(?:mmol|mg/dl|mmhg)\b"
+    r"|\bweigh(?:s|ed)?\s+(?:about\s+|around\s+)?\d"
+    r"|\bweegt\s+(?:ongeveer\s+)?\d"
+    r"|\b\d+\s+tablet\b",
+    re.IGNORECASE,
+)
+
+
+# ---------------------------------------------------------------------------------- the record
+def empty_record() -> dict[str, Any]:
+    return {"v": RECORD_VERSION, "facts": [], "next": 1, "through": None}
+
+
+def _date(value: object) -> datetime.date | None:
+    if not isinstance(value, str):
+        return None
+    try:
+        return datetime.date.fromisoformat(value.strip())
+    except ValueError:
+        return None
+
+
+def _number(fact_id: str) -> int:
+    m = _ID.match(fact_id)
+    return int(m.group(1)) if m else 0
+
+
+def _stored_fact(item: object) -> dict[str, Any] | None:
+    """A fact as stored, or None when it is malformed (a record is never trusted blindly)."""
+    if not isinstance(item, Mapping):
+        return None
+    fact_id, kind, topic, text = (
+        item.get("id"),
+        item.get("kind"),
+        item.get("topic"),
+        item.get("text"),
+    )
+    noted = _date(item.get("noted"))
+    if not (
+        isinstance(fact_id, str)
+        and _ID.match(fact_id)
+        and isinstance(kind, str)
+        and kind
+        and isinstance(topic, str)
+        and isinstance(text, str)
+        and text.strip()
+        and noted is not None
+    ):
+        return None
+    until = _date(item.get("until"))
+    return {
+        "id": fact_id,
+        "kind": kind,
+        "topic": topic,
+        "text": text,
+        "noted": noted.isoformat(),
+        "until": until.isoformat() if until else None,
+    }
+
+
+def load_record(value: object) -> dict[str, Any]:
+    """The stored record, repaired: malformed facts left out, `next` past every id on file."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = None
+    if not isinstance(value, Mapping):
+        return empty_record()
+    facts: list[dict[str, Any]] = []
+    for item in value.get("facts") or []:
+        fact = _stored_fact(item)
+        if fact is not None and all(f["id"] != fact["id"] for f in facts):
+            facts.append(fact)
+    following = value.get("next")
+    if not isinstance(following, int) or isinstance(following, bool):
+        following = 1
+    following = max([following, 1, *(_number(f["id"]) + 1 for f in facts)])
+    through = value.get("through")
+    moment = timeline.parse(through) if isinstance(through, str) else None
+    return {
+        "v": RECORD_VERSION,
+        "facts": facts,
+        "next": following,
+        "through": timeline.to_iso(moment) if moment else None,
+    }
+
+
+def parse_answer(text: object) -> dict[str, Any] | None:
+    """The model's answer as an object: the whole text as JSON, else its first {...} block that
+    is JSON. None when there is none."""
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+        decoder = json.JSONDecoder()
+        for m in re.finditer(r"\{", text):
+            try:
+                value, _ = decoder.raw_decode(text, m.start())
+            except ValueError:
+                continue
+            if isinstance(value, dict):
+                break
+    return value if isinstance(value, dict) else None
+
+
+def _items(value: object) -> list[Mapping[str, Any]]:
+    return (
+        [v for v in value if isinstance(v, Mapping)] if isinstance(value, list) else []
+    )
+
+
+def _expired(fact: Mapping[str, Any], today: datetime.date) -> bool:
+    until = _date(fact.get("until"))
+    return until is not None and until < today
+
+
+def _same(a: str, b: str) -> bool:
+    def key(s: str) -> str:
+        return " ".join(s.casefold().split()).rstrip(".!")
+
+    return key(a) == key(b)
+
+
+def _topic(value: object, kind: str) -> str:
+    topic = _TOPIC_JUNK.sub("_", str(value or "").lower()).strip("_")
+    return topic[:TOPIC_CHARS].strip("_") or kind
+
+
+def _clip(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    cut = text[: limit - 1]
+    space = cut.rfind(" ")
+    if space > limit // 2:
+        cut = cut[:space]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+def _day_label(day: datetime.date, today: datetime.date) -> str:
+    delta = (day - today).days
+    if delta == 0:
+        return "today"
+    if delta == -1:
+        return "yesterday"
+    if delta == 1:
+        return "tomorrow"
+    label = f"{day.day} {_MONTHS[day.month - 1][:3]}"
+    return label if day.year == today.year else f"{label} {day.year}"
+
+
+def is_medical(text: str) -> bool:
+    return bool(MEDICAL.search(text or ""))
+
+
+def _keep_newest(facts: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """At most `cap` facts, the oldest-noted out first; the order is kept."""
+    if len(facts) <= cap:
+        return facts
+    by_age = sorted(facts, key=lambda f: (f["noted"], _number(f["id"])))
+    keep = {f["id"] for f in by_age[len(by_age) - cap :]}
+    return [f for f in facts if f["id"] in keep]
+
+
+# ------------------------------------------------------------------------------------- history
+def _entries(req: SkillRequest) -> list[Mapping[str, Any]]:
+    """The de-identified history the engine passed, this turn's message last; without one, this
+    turn's message alone."""
+    raw = req.input.get("history")
+    entries = (
+        [e for e in raw if isinstance(e, Mapping)] if isinstance(raw, list) else []
+    )
+    if not entries:
+        text = req.input.get("text")
+        if isinstance(text, str) and text:
+            entries = [{"role": "user", "content": text, "at": req.input.get("now")}]
+    return entries
+
+
+def _unreflected(
+    entries: Sequence[Mapping[str, Any]], through: datetime.datetime | None
+) -> list[int]:
+    """Positions of the person's messages not yet reflected on (the newest MAX_NEW): those sent
+    after `through`, all of them when nothing was reflected on yet, and always this turn's."""
+    last = len(entries) - 1
+    out: list[int] = []
+    for i, entry in enumerate(entries):
+        if entry.get("role") != "user":
+            continue
+        at = timeline.parse(entry.get("at")) if entry.get("at") else None
+        if i == last or through is None or (at is not None and at > through):
+            out.append(i)
+    return out[-MAX_NEW:]
+
+
+def _has_words(entry: Mapping[str, Any]) -> bool:
+    text = PLACEHOLDER_RE.sub(" ", str(entry.get("content") or ""))
+    return any(ch.isalnum() for ch in text)
+
+
+def _trivial(entries: Sequence[Mapping[str, Any]], i: int) -> bool:
+    """A one-word message that answers no question of the coach's: an invitation code, "Hi",
+    "Thanks", an emoji. Nothing to remember, and on a first message a reflection would only
+    delay the greeting. Not reflected now; it stays unreflected, so if the next message makes it
+    matter, it is read then, with that message."""
+    words = PLACEHOLDER_RE.sub(" ", str(entries[i].get("content") or "")).split()
+    if len(words) > 1:
+        return False
+    prev = entries[i - 1] if i > 0 else None
+    asked = (
+        prev is not None
+        and prev.get("role") == "assistant"
+        and str(prev.get("content") or "").rstrip().endswith("?")
+    )
+    return not asked
+
+
+def _flat(text: object) -> str:
+    return " ".join(str(text or "").split())
+
+
+# --------------------------------------------------------------------------------------- skill
+class Skill(RealTimeSkill):
+    # ---------------------------------------------------------------------------- settings
+    def _setting(self, req: SkillRequest, name: str) -> Any:
+        if name in req.settings:
+            return req.settings[name]
+        return self.manifest.settings[name].default
+
+    def _categories(self, req: SkillRequest) -> list[str]:
+        return [str(c) for c in self._setting(req, "categories") or []]
+
+    @staticmethod
+    def _now(req: SkillRequest) -> datetime.datetime:
+        return timeline.parse(req.input.get("now")) or timeline.now_utc()
+
+    def _today(self, req: SkillRequest) -> datetime.date:
+        return (
+            self._now(req)
+            .astimezone(timeline.zone(str(req.input.get("tz") or "")))
+            .date()
+        )
+
+    def values(self, req: SkillRequest) -> dict[str, object]:
+        out = super().values(req)
+        today = self._today(req)
+        out["today"] = (
+            f"{_DAYS[today.weekday()]} {today.day} {_MONTHS[today.month - 1]} {today.year} "
+            f"({today.isoformat()})"
+        )
+        out["categories"] = "\n".join(
+            f"- {k}: {KIND_HINTS[k]}" if k in KIND_HINTS else f"- {k}"
+            for k in self._categories(req)
+        )
+        return out
+
+    def _medical(self, req: SkillRequest) -> bool:
+        return bool(self._setting(req, "exclude_medical"))
+
+    # ----------------------------------------------------------------------------- the sheet
+    def _live(
+        self, req: SkillRequest, facts: Sequence[Mapping[str, Any]]
+    ) -> list[dict]:
+        """The facts that hold today and pass the medical rule, at most max_facts (newest)."""
+        today, medical = self._today(req), self._medical(req)
+        live = [
+            dict(f)
+            for f in facts
+            if not _expired(f, today) and not (medical and is_medical(f["text"]))
+        ]
+        return _keep_newest(live, int(self._setting(req, "max_facts")))
+
+    def contribute(self, req: SkillRequest) -> SkillResult:
+        record = load_record((req.input.get("memory") or {}).get(FIELD))
+        facts = self._live(req, record["facts"])
+        if not facts:
+            return SkillResult(output={"prompt": []})
+        today = self._today(req)
+        rank = {k: i for i, k in enumerate(self._categories(req))}
+        facts.sort(
+            key=lambda f: (rank.get(f["kind"], len(rank)), f["noted"], _number(f["id"]))
+        )
+        lines = []
+        for f in facts:
+            # Quoted, so the leak guard's copy check lets the reply say a fact back (it cuts
+            # quoted spans, as it does for the person's goal).
+            quoted = f["text"].replace('"', "'")
+            when = f"noted {_day_label(datetime.date.fromisoformat(f['noted']), today)}"
+            until = _date(f.get("until"))
+            if until is not None:
+                when += f", until {_day_label(until, today)}"
+            lines.append(f'- [{f["kind"]}] "{quoted}" ({when})')
+        text = self.section(req, "memory") + "\n" + "\n".join(lines)
+        return SkillResult(output={"prompt": [self.part("memory", text)]})
+
+    # ---------------------------------------------------------------------------- reflection
+    def _pending(
+        self, req: SkillRequest, record: Mapping[str, Any]
+    ) -> tuple[list[Mapping[str, Any]], list[int]]:
+        """(history, positions of the messages to reflect on); no positions: nothing to do."""
+        channel = str(req.input.get("channel") or req.channel)
+        if channel not in (self._setting(req, "reflect_channels") or []):
+            return [], []
+        entries = _entries(req)
+        fresh = _unreflected(entries, timeline.parse(record["through"]))
+        if not any(_has_words(entries[i]) for i in fresh):
+            return entries, []
+        if len(fresh) == 1 and _trivial(entries, fresh[0]):
+            return entries, []
+        return entries, fresh
+
+    def reflect(self, req: SkillRequest) -> SkillResult:
+        record = load_record((req.input.get("memory") or {}).get(FIELD))
+        entries, fresh = self._pending(req, record)
+        if not fresh:
+            return SkillResult(output={})
+        medical = self.section(req, "medical") if self._medical(req) else ""
+        system = fill(self.section(req, "reflect"), {"medical_rule": medical})
+        channel = str(req.input.get("channel") or req.channel)
+        timing = self._setting(req, "timing")
+        return SkillResult(
+            output={
+                "messages": [
+                    {"role": "system", "content": system},
+                    {
+                        "role": "user",
+                        "content": self._material(req, record, entries, fresh),
+                    },
+                ],
+                "timing": timing if timing in ("parallel", "before") else "parallel",
+                "max_tokens": MAX_TOKENS,
+                "budget_s": BUDGET_S[CHANNEL_LATENCY.get(channel, "messaging")],
+            }
+        )
+
+    def _material(
+        self,
+        req: SkillRequest,
+        record: Mapping[str, Any],
+        entries: Sequence[Mapping[str, Any]],
+        fresh: Sequence[int],
+    ) -> str:
+        """The reflection's user message: the facts on file, up to `window` earlier messages as
+        context, and the new messages (from the first unreflected one to this turn's)."""
+        start = fresh[0]
+        window = max(int(self._setting(req, "window")), 0)
+        context = list(entries[max(0, start - window) : start]) if window else []
+        recent = list(entries[start:])
+        shown = timeline.render(
+            [dict(e) for e in (*context, *recent)],
+            self._now(req),
+            str(req.input.get("tz") or ""),
+        )
+        coach = str((req.input.get("persona") or {}).get("name") or "") or "Coach"
+
+        def lines(part: Sequence[Mapping[str, Any]], offset: int, limit: int) -> str:
+            out = []
+            for i, entry in enumerate(part):
+                who = "Person" if entry.get("role") == "user" else coach
+                out.append(
+                    f"{who}: {_clip(_flat(shown[offset + i]['content']), limit)}"
+                )
+            return "\n".join(out)
+
+        today = self._today(req)
+        facts = [f for f in record["facts"] if not _expired(f, today)]
+        on_file = "\n".join(json.dumps(f, ensure_ascii=False) for f in facts)
+        blocks = [f"Facts on file (refer to them by id):\n{on_file or '(none yet)'}"]
+        if context:
+            blocks.append(
+                "Earlier in the conversation (context only):\n"
+                + lines(context, 0, CONTEXT_CHARS)
+            )
+        blocks.append(
+            "New messages (reflect on what the person says here; the last one has just "
+            "arrived):\n" + lines(recent, len(context), NEW_CHARS)
+        )
+        return "\n\n".join(blocks)
+
+    def on_reflection(self, req: SkillRequest) -> SkillResult:
+        stored = (req.input.get("memory") or {}).get(FIELD)
+        record = load_record(stored)
+        entries, fresh = self._pending(req, record)
+        answer = parse_answer(req.input.get("reflection"))
+        if not fresh or answer is None:
+            return SkillResult(output={"changed": False})
+        today = self._today(req)
+        before = [dict(f) for f in record["facts"]]
+        facts, following = self._merge(req, before, record["next"], answer, today)
+
+        newest = [
+            moment
+            for moment in (timeline.parse(entries[i].get("at")) for i in fresh)
+            if moment is not None
+        ] or [self._now(req)]
+        through = max(newest)
+        previous = timeline.parse(record["through"])
+        if previous is not None and previous > through:
+            through = previous
+        updated = {
+            "v": RECORD_VERSION,
+            "facts": facts,
+            "next": following,
+            "through": timeline.to_iso(through),
+        }
+        changed = facts != before
+        if updated == stored:
+            return SkillResult(output={"changed": False})
+        return SkillResult(
+            memory_writes=(MemoryWrite(FIELD, updated),), output={"changed": changed}
+        )
+
+    # ------------------------------------------------------------------------------- merging
+    def _text(self, req: SkillRequest, value: object) -> str | None:
+        """A proposed fact text made safe to keep, or None to refuse it."""
+        if not isinstance(value, str):
+            return None
+        text = _flat(value).replace('"', "'").replace("“", "'").replace("”", "'")
+        labels = {m.group(1) for m in PLACEHOLDER_RE.finditer(text)}
+        if labels & TIER1_LABELS:
+            return None  # a redacted identifier: nothing about it is worth keeping
+        text = _BARE_ALIAS.sub("someone", PLACEHOLDER_RE.sub("someone", text))
+        text = _flat(text)
+        if text.startswith("someone"):
+            text = "S" + text[1:]
+        if not any(ch.isalnum() for ch in text):
+            return None
+        if self._medical(req) and is_medical(text):
+            return None
+        return _clip(text, int(self._setting(req, "max_fact_chars")))
+
+    def _merge(
+        self,
+        req: SkillRequest,
+        facts: list[dict[str, Any]],
+        following: int,
+        answer: Mapping[str, Any],
+        today: datetime.date,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """The facts after the model's proposal, checked: (facts, the next id number)."""
+        noted = today.isoformat()
+        medical = self._medical(req)
+        # A fact kept before the medical rule was switched on goes now.
+        by_id = {f["id"]: f for f in facts if not (medical and is_medical(f["text"]))}
+
+        removals = answer.get("remove")
+        for item in removals if isinstance(removals, list) else []:
+            fact_id = item.get("id") if isinstance(item, Mapping) else item
+            if isinstance(fact_id, str):
+                by_id.pop(fact_id.strip(), None)
+
+        for item in _items(answer.get("update")):
+            fact_id = item.get("id")
+            fact = by_id.get(fact_id) if isinstance(fact_id, str) else None
+            if fact is None:
+                continue
+            changed = dict(fact)
+            if "text" in item:
+                text = self._text(req, item.get("text"))
+                if text is None:
+                    continue  # refused: the fact stays as it was
+                changed["text"] = text
+            if "until" in item:
+                until = _date(item.get("until"))
+                changed["until"] = until.isoformat() if until else None
+            if changed != fact:
+                changed["noted"] = noted
+                by_id[fact["id"]] = changed
+
+        kinds = set(self._categories(req))
+        for item in _items(answer.get("add")):
+            kind = item.get("kind")
+            if not isinstance(kind, str) or kind not in kinds:
+                continue
+            text = self._text(req, item.get("text"))
+            if text is None or any(_same(text, f["text"]) for f in by_id.values()):
+                continue
+            until = _date(item.get("until"))
+            if until is not None and until < today:
+                continue  # already over
+            fact_id = f"f{following}"
+            following += 1
+            by_id[fact_id] = {
+                "id": fact_id,
+                "kind": kind,
+                "topic": _topic(item.get("topic"), kind),
+                "text": text,
+                "noted": noted,
+                "until": until.isoformat() if until else None,
+            }
+
+        out = [f for f in by_id.values() if not _expired(f, today)]
+        return _keep_newest(out, int(self._setting(req, "max_facts"))), following

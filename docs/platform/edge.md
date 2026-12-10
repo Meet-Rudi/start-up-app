@@ -88,6 +88,10 @@ characters).
 6. Record the inbound message; window = last inbound + 24 h. Frozen/stopped/paused → no AI reply.
    Non-text → a fixed "text only" reply.
 7. De-identify and run the turn exactly as CM's platform path does (`chat_engine._on_platform`).
+   With the Memory pack (Healthiest, 2026-12-10) the short-term user memory reflects on the
+   message beside the reply; the log's `memory` field says what came of it (updated, unchanged,
+   skipped, failed, timeout; never content), and `simulate` returns the synthetic person's
+   fact sheet (`user_memory`). A call starts with the WhatsApp sheet (`_seed_memory`).
    `halt` (objection gate) → freeze, fixed acknowledgement, e-mail Rudi support (tenant slug and
    pseudonym only, never text). Rate-limited → fixed "tired" reply; other error → fixed "error".
    An escalation (§6) is detected after admission, once the objection gate has had its say

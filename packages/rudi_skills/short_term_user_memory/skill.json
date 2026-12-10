@@ -1,0 +1,116 @@
+{
+  "format": "rudi-skill@1",
+  "slug": "short-term-user-memory",
+  "version": "1.0.0",
+  "kind": "real_time",
+  "name": "Short-term user memory",
+  "summary": "Reconsiders every message for new facts about the person and keeps a short coaching fact sheet that every reply sees.",
+  "channels": [
+    "whatsapp",
+    "api",
+    "widget",
+    "telegram",
+    "voice"
+  ],
+  "hooks": [
+    "contribute",
+    "reflect",
+    "on_reflection"
+  ],
+  "prompt_sections": {
+    "reflect": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    },
+    "memory": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    },
+    "medical": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    }
+  },
+  "settings": {
+    "timing": {
+      "type": "enum",
+      "choices": [
+        "parallel",
+        "before"
+      ],
+      "default": "parallel",
+      "overridable": true
+    },
+    "max_facts": {
+      "type": "int",
+      "default": 20,
+      "min": 1,
+      "max": 60,
+      "overridable": true
+    },
+    "window": {
+      "type": "int",
+      "default": 8,
+      "min": 0,
+      "max": 30,
+      "overridable": true
+    },
+    "categories": {
+      "type": "str_list",
+      "default": [
+        "person",
+        "routine",
+        "preference",
+        "motivation",
+        "obstacle",
+        "progress",
+        "situation",
+        "intent"
+      ],
+      "overridable": true
+    },
+    "exclude_medical": {
+      "type": "bool",
+      "default": true,
+      "overridable": true
+    },
+    "reflect_channels": {
+      "type": "str_list",
+      "default": [
+        "whatsapp",
+        "api",
+        "widget",
+        "telegram"
+      ],
+      "overridable": true
+    },
+    "max_fact_chars": {
+      "type": "int",
+      "default": 200,
+      "min": 40,
+      "max": 500,
+      "overridable": true
+    }
+  },
+  "memory": {
+    "reads": {
+      "user_memory": "json"
+    },
+    "writes": {
+      "user_memory": "json"
+    }
+  },
+  "markers": [
+    "# what you know about them"
+  ],
+  "data_classes": [
+    "personal",
+    "health"
+  ]
+}

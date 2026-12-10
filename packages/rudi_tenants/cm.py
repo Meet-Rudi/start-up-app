@@ -79,6 +79,8 @@ OVERRIDES: dict[str, dict] = {
     "commitment-securing": {
         "guidance_domains": ["diabetes", "fitness", "diet", "sleep", "stress", "habit"]
     },
+    # The live engine re-promises each turn: no kept-promise line, so parity holds.
+    "check-in-promise": {"keep_promise": False},
     "call-closing-and-time-budget": {"farewell_in": ["commit"]},
 }
 

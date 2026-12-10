@@ -1,7 +1,7 @@
 {
   "format": "rudi-skill@1",
   "slug": "check-in-promise",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "real_time",
   "name": "Promising the next contact",
   "summary": "Never leaves the next contact open: says when it will check in, within a day and outside quiet hours, and records it.",
@@ -21,6 +21,12 @@
       "locales": [
         "*"
       ]
+    },
+    "promised": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
     }
   },
   "settings": {
@@ -33,9 +39,17 @@
       "type": "str",
       "default": "06:30",
       "overridable": true
+    },
+    "keep_promise": {
+      "type": "bool",
+      "default": true,
+      "overridable": true
     }
   },
   "memory": {
+    "reads": {
+      "check_in_at": "datetime"
+    },
     "writes": {
       "check_in_at": "datetime"
     },

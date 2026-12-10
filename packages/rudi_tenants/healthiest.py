@@ -23,6 +23,11 @@ Built from the same skills as CM's clone, with these differences:
     hostility still stop the conversation.
   - One persona, "rudi", with the OCEAN scores of CM's default persona (Healthiest's form
     answers were the defaults).
+  - The Memory pack is on (2026-12-10): the short-term user memory reflects on every message and
+    keeps a fact sheet about the person that every reply sees, with its default settings
+    (alongside the reply, coaching facts only, no medical details). It is how the introductory
+    talk survives the history being cleared when the journey moves from learn to goal. The
+    check-in promise keeps a promise already made (`keep_promise`, its default).
 
 Review reasons the go-live reviewer accepts (ACCEPTED_REVIEW_REASONS): the crisis helpline is
 Belgium's, as in CM, and the objection gate's identity questions are off (two changed Baseline
@@ -63,6 +68,7 @@ from rudi_platform.skills.packs import (
     BASELINE_SKILLS,
     COACHING_SKILLS,
     CONVERSATION_SKILLS,
+    MEMORY_SKILLS,
     VOICE_CALL_SKILLS,
 )
 
@@ -167,7 +173,7 @@ PROMPT_OVERRIDES: dict[str, dict[str, dict[str, Any]]] = {
 
 
 def _skills() -> list[dict[str, Any]]:
-    slugs = [*BASELINE_SKILLS, *CONVERSATION_SKILLS, *COACHING_SKILLS]
+    slugs = [*BASELINE_SKILLS, *CONVERSATION_SKILLS, *COACHING_SKILLS, *MEMORY_SKILLS]
     if "voice" in CHANNELS:
         slugs += VOICE_CALL_SKILLS
     out: list[dict[str, Any]] = []

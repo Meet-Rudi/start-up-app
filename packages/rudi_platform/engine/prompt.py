@@ -11,6 +11,7 @@ renders the slots in this fixed order, so safety comes first and the clock last:
     style       how to speak on this channel (a call: short spoken sentences)
     stage       the journey stage's instructions and knowledge
     call        the call brief: who, why, the AI disclosure, the call's goal
+    memory      what the clone remembers about the person: the short-term user memory
     stage_note  the stage's runtime note (counters, the goal, the commitment, the farewell)
     budget      time pressure on a live call
     channel     how this channel works (the channel adapter's brief)
@@ -20,7 +21,8 @@ renders the slots in this fixed order, so safety comes first and the clock last:
 
 A WhatsApp turn fills rules, policies, persona, stage, stage_note, channel, language, check_in,
 time; a call fills rules, policies, style, stage, call, stage_note, budget, time. Both orders are
-today's live prompts.
+today's live prompts. `memory` is filled only by a clone that composes a reflector (the
+short-term user memory skill); a clone without one renders exactly as before.
 
 Within a slot, parts are ordered by `order`, then by composition order; `rules` parts are joined
 by a single newline (they are list items), every other join is a blank line.
@@ -42,6 +44,7 @@ SLOTS = (
     "style",
     "stage",
     "call",
+    "memory",
     "stage_note",
     "budget",
     "channel",

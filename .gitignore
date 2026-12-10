@@ -1,3 +1,6 @@
+# --- Claude's work folders: worktrees, scratch files (CLAUDE.md §10) ---
+/.work/
+
 # --- AWS SAM build/deploy artifacts ---
 .aws-sam/
 samconfig.toml

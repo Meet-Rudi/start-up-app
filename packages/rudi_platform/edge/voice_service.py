@@ -50,6 +50,7 @@ said (CLAUDE.md §5). Handles given to the admin are never logged.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import datetime
 import functools
@@ -173,6 +174,9 @@ AI_MENTION = re.compile(
     re.IGNORECASE,
 )
 CALL_STAGES = ("goal", "commit", "committed")
+# The memory field of the short-term user memory skill (short-term-user-memory), read from the
+# WhatsApp conversation at call start.
+USER_MEMORY = "user_memory"
 
 
 def _label(value: Any, default: str = "other") -> str:
@@ -826,6 +830,17 @@ class VoiceService:
             value = flat.get(name)
             if isinstance(value, str) and value:
                 state.memory[name] = value
+        # The short-term user memory (skill short-term-user-memory): the call reads what the
+        # WhatsApp conversation learned about the person. Its facts carry no names, but each
+        # text goes through the same restore-and-mask as the goal, in case one slipped in.
+        sheet = flat.get(USER_MEMORY)
+        if isinstance(sheet, Mapping) and isinstance(sheet.get("facts"), list):
+            copied = copy.deepcopy(dict(sheet))
+            for fact in copied["facts"]:
+                if isinstance(fact, dict) and isinstance(fact.get("text"), str):
+                    restored = restore_outbound(wa_vault, fact["text"], fallback="")
+                    fact["text"] = scrub_inbound(vault, restored, detector, language)[0]
+            state.memory[USER_MEMORY] = copied
 
     def _farewell_stages(self, rt: TenantRuntime) -> tuple[str, ...]:
         try:

@@ -322,6 +322,14 @@ Before any outbound generated message is sent:
 
 - **Do not write application code until explicitly asked.** Blueprint/rules/docs are fine;
   features are not, until greenlit.
+- **General components, not tenant cocktails (decision #53).** A tenant's Rudi combines general
+  components, each broad in its settings and switchable on/off on its own. A feature asked for
+  one tenant is built as a skill, pack or setting with sensible defaults; clone-specific code or
+  text in `packages/rudi_tenants/<slug>.py` only when no setting can express it (last resort).
+- **Work folders inside the repository.** Worktrees, scratch scripts, payload files and agent
+  workspaces go under `.work/` (git-ignored), never under the user's Temp folder
+  (`AppData/Local/Temp`, the session scratchpad): every access there asks the user for
+  permission.
 - When a task touches a Prime Directive (§0), call it out before proceeding.
 - **Coexistence (mandatory):** while the platform is built, today's CM service stays fully
   working at every step. Replace a component only after its successor is live, tested and holds

@@ -478,9 +478,10 @@ class CM(unittest.TestCase):
         self.assertEqual(clone.composed.warnings, ())
         self.assertEqual(clone.default_persona, "seed-rudi-v2")
         slugs = {s.slug for s in clone.skills}
-        self.assertEqual(
-            slugs, {s for pack in PACKS.values() for s in pack} - cm.LEFT_OUT
-        )
+        # Every pack but Memory, which CM's live engines do not have.
+        cms_packs = ("baseline", "conversation", "coaching", "voice-call")
+        self.assertEqual(slugs, {s for p in cms_packs for s in PACKS[p]} - cm.LEFT_OUT)
+        self.assertNotIn("short-term-user-memory", slugs)
         releases = [
             e for e in w.store.audit_events(PLATFORM) if e.action == "skill.release"
         ]
