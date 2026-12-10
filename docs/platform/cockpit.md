@@ -1,7 +1,7 @@
 # Rudi platform cockpit — target state (proposal)
 
 > Status: **v1 live**, built 2026-12-03, deployed 2026-12-08 (`python deploy.py cockpit`), at its
-> Function URL, at `admin.meetrudi.eu` once USER-TODO #8 is done, and as a copy on GitHub Pages;
+> Function URL, at `https://admin.meetrudi.eu/` (since 2026-12-10), and as a copy on GitHub Pages;
 > decisions in project.md #50 and §6 below. Code: [services/cockpit](../../services/cockpit)
 > (Lambda `meetrudi-internal-prod-cockpit`) and [web/cockpit](../../web/cockpit) (the page). This
 > document stays the target state; what v1 leaves out is marked v2 or Later in §3.

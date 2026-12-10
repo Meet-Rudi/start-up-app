@@ -68,29 +68,6 @@
 - Tell Claude when done: Claude checks the dispatcher's logs for `arena.triggers` and that both
   arena triggers show `Disabled` while the arena is idle.
 
-### 8. Give the platform cockpit its name: admin.meetrudi.eu
-
-- **Blocks:** only the nicer address. The cockpit works at its Function URL and, once pushed to
-  `main`, on GitHub Pages (`https://meet-rudi.github.io/start-up-app/cockpit/`).
-- **How** (decision #50; meetrudi.eu's DNS is at GoDaddy, and `rudi-deployer` can neither create
-  certificates nor API Gateway's service-linked role):
-  1. ~~CloudShell~~ (unavailable while AWS verifies a new account). Instead: IAM → Users →
-     `rudi-deployer` → Permissions → Add permissions → Create inline policy → JSON → paste
-     `infra/iam/rudi-deployer.apigateway-slr-add.json` → name
-     `meetrudi-deployer-apigateway-slr` → Create policy (infra/iam/README.md §11). Done
-     2026-12-10: certificate issued (steps 2–4); the ARN is in `deploy.local.json`.
-  2. Certificate Manager (still eu-central-1) → Request → *Request a public certificate* →
-     domain `admin.meetrudi.eu`, *DNS validation*, key algorithm RSA 2048 → Request.
-  3. Open the certificate. Under *Domains* it shows a CNAME name and value. At GoDaddy: My
-     Products → meetrudi.eu → DNS → Add New Record → Type **CNAME**; Name = the CNAME name
-     **without** `.meetrudi.eu.` at the end (it starts with `_` and ends with `.admin`); Value =
-     the CNAME value; TTL 1 hour → Save.
-  4. Wait until the certificate says **Issued** (usually 5–30 minutes). Send Claude its ARN
-     (`arn:aws:acm:eu-central-1:949753869755:certificate/…`).
-  5. Claude deploys and sends the target `d-….execute-api.eu-central-1.amazonaws.com`. At
-     GoDaddy add a second **CNAME**: Name `admin`, Value that target, TTL 1 hour.
-- Tell Claude when done: Claude opens `https://admin.meetrudi.eu/` and checks sign-in there.
-
 ### 10. Give the cockpit OVH API keys, for OVH spend and credit (optional)
 
 - **What it is for:** only the "Spend this month" row of OVH in the cockpit's AI services panel
@@ -134,6 +111,14 @@
 
 ## Done
 
+- **The cockpit's own name, admin.meetrudi.eu (was #8), 2026-12-10.** ACM certificate in
+  eu-central-1 (DNS-validated; its `_…admin` CNAME stays at GoDaddy for renewals; ARN in
+  `deploy.local.json`), the inline policy `meetrudi-deployer-apigateway-slr` on `rudi-deployer`
+  (infra/iam/README.md §11) so the deploy could create API Gateway's service-linked role, and the
+  GoDaddy CNAME `admin` → `d-jvb3pz13c0.execute-api.eu-central-1.amazonaws.com`. Checked: the
+  page and its files load over HTTPS with a valid certificate, and a sign-in POST reaches the
+  API there. Only `https://` is served (plain `http://` does not answer; HSTS keeps browsers on
+  HTTPS after the first visit). Mails sent by the hourly check now link here.
 - **The cockpit reads AWS figures (was #7, with #11), 2026-12-10.** The user created the managed
   policy `meetrudi-cockpit-reads` from
   [`infra/iam/meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
@@ -144,7 +129,7 @@
   attached `meetrudi-deployer-tenant-keys`
   ([`infra/iam/rudi-deployer.tenant-keys-add.json`](infra/iam/rudi-deployer.tenant-keys-add.json));
   `python deploy.py tenant-keys-healthiest` then made Healthiest's KMS key and pseudonym salt.
-  The numbers 3, 7, 9 and 11 stay free, so that the cockpit's reference to #10 keeps
+  The numbers 3, 7, 8, 9 and 11 stay free, so that the cockpit's reference to #10 keeps
   pointing at the right item.
 - **Withdrawn (was #9), 2026-12-10: delete rights for the edge's role.** The user decided that
   `meetrudi-lambda-runner` never gets delete rights; a dedicated data janitor role will do
