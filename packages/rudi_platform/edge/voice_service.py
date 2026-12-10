@@ -229,6 +229,18 @@ def _append_to_last_reply(state: Any, line: str) -> None:
         history[-1]["content"] = f"{history[-1].get('content', '')} {line}"
 
 
+def _prepend_to_last_reply(state: Any, line: str) -> None:
+    """Add a line we put before the reply (the AI disclosure) to the model's own copy of it,
+    so the next turn knows it was said and does not say it again."""
+    history = getattr(state, "history", None)
+    if (
+        history
+        and isinstance(history[-1], dict)
+        and history[-1].get("role") == "assistant"
+    ):
+        history[-1]["content"] = f"{line} {history[-1].get('content', '')}"
+
+
 def _ok(body: str = "") -> dict[str, Any]:
     return {"statusCode": 200, "body": body}
 
@@ -960,7 +972,15 @@ class VoiceService:
             return TurnReport("opening", "failed", ended=True, end_reason=reason)
         latency = int((self.monotonic() - started) * 1000)
         self._seed_memory(o.state, whatsapp, o.vault, engine.detector, locale)
-        sent = call.relay.send(call.connection_id, say(o.reply)) if o.reply else False
+        # The opening is the first thing the person hears (no welcomeGreeting): it says that
+        # Rudi is an AI, whatever the model wrote (the EU AI Act's disclosure, at the start).
+        spoken, disclosed = o.reply, False
+        if spoken and not mentions_ai(spoken):
+            disclosure = rt.text("call_disclosure", locale, voice.persona_key)
+            spoken = f"{disclosure} {spoken}"
+            _prepend_to_last_reply(o.state, disclosure)
+            disclosed = True
+        sent = call.relay.send(call.connection_id, say(spoken)) if spoken else False
         schema = rt.clone.memory_schema(CHANNEL_VOICE)
         gen = o.generation
         model = gen.endpoint if gen else ""
@@ -970,6 +990,8 @@ class VoiceService:
             if progress.get("attempt") != call.name:
                 return
             progress["opening"] = "done"
+            # When the opening was not said, the first reply adds the disclosure instead.
+            progress["disclosed"] = bool(sent)
             contact.extra["call"] = progress
             contact.state = to_flat(o.state, schema)
             contact.vault = o.vault.to_dict()
@@ -986,9 +1008,11 @@ class VoiceService:
             for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
             if v and v != "json"
         }
+        if disclosed:
+            guard["disclosure"] = "added"
         outcome = "blocked" if o.leak_blocked else ("replied" if o.reply else "skipped")
         records.add_message(
-            voice, self._message(voice, "out", "clone", o.reply, now, turn_id, sent)
+            voice, self._message(voice, "out", "clone", spoken, now, turn_id, sent)
         )
         records.add_turn(
             voice,
@@ -1008,7 +1032,7 @@ class VoiceService:
         )
         log_event(log, "call_opened", tenant=rt.slug, user=call.user_id, model=model,
                   ms=latency, stage=o.stage, outcome=outcome)  # fmt: skip
-        return TurnReport("opening", outcome, o.reply, o.stage or "", model, latency)
+        return TurnReport("opening", outcome, spoken, o.stage or "", model, latency)
 
     def _prompt(self, call: _Call, raw: str) -> TurnReport:
         """One finished utterance."""
@@ -1120,7 +1144,8 @@ class VoiceService:
                     "Rudi's usual reply on the call (results, medication and the plan are for "
                     f"the care team), then: {line}"
                 )
-        if seq == 1 and spoken and not mentions_ai(spoken):
+        opening_disclosed = bool((voice.extra.get("call") or {}).get("disclosed"))
+        if seq == 1 and spoken and not opening_disclosed and not mentions_ai(spoken):
             disclosure = rt.text("call_disclosure", language, voice.persona_key)
             spoken = f"{disclosure} {spoken}"
             guard["disclosure"] = "added"

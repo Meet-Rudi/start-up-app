@@ -958,8 +958,14 @@ class LiveCall(Harness):
             ),
         ]
         self.setup_frame(params)
-        self.assertEqual(self.spoken(), ["Hoi!"])
+        self.assertEqual(
+            self.spoken(),
+            [
+                "Even voor de duidelijkheid: ik ben Rudi, een AI-assistent, geen mens. Hoi!"
+            ],
+        )
         voice = self.records.get_contact(uid())
+        self.assertTrue(voice.extra["call"]["disclosed"])
         # A check-in starts where WhatsApp is.
         self.assertEqual(voice.stage, "committed")
         self.assertEqual(voice.extra["call"]["opening"], "done")
@@ -1043,16 +1049,32 @@ class LiveCall(Harness):
             self.assertNotIn("Prima", json.dumps([str(x) for x in p]))
         self.statements_pass_the_guard()
 
-    def test_the_disclosure_is_added_when_the_model_leaves_it_out(self):
+    def test_the_opening_says_rudi_is_an_ai_when_the_model_leaves_it_out(self):
         params = self.place()
         self.transport.replies = ["Hoi!", env("Hoe ging het wandelen deze week?")]
         self.setup_frame(params)
         self.socket({"type": "prompt", "voicePrompt": "Hallo?"})
-        first = self.spoken()[1]
-        self.assertTrue(
-            first.startswith(
-                "Even voor de duidelijkheid: ik ben Rudi, een AI-assistent"
-            )
+        opening, first = self.spoken()[0], self.spoken()[1]
+        disclosure = "Even voor de duidelijkheid: ik ben Rudi, een AI-assistent"
+        self.assertTrue(opening.startswith(disclosure))  # the very first words
+        self.assertTrue(opening.endswith("Hoi!"))
+        self.assertEqual(first, "Hoe ging het wandelen deze week?")  # not said twice
+        # The model's own history has it, so it does not introduce itself again.
+        history = self.transport.calls[-1]["messages"]
+        said = [m["content"] for m in history if m["role"] == "assistant"]
+        self.assertTrue(said and said[0].startswith(disclosure))
+
+    def test_an_opening_that_already_says_it_is_left_alone(self):
+        params = self.place()
+        self.transport.replies = [
+            "Hoi, ik ben Rudi, een AI-coach.",
+            env("Hoe ging het wandelen deze week?"),
+        ]
+        self.setup_frame(params)
+        self.socket({"type": "prompt", "voicePrompt": "Hallo?"})
+        self.assertEqual(
+            self.spoken()[:2],
+            ["Hoi, ik ben Rudi, een AI-coach.", "Hoe ging het wandelen deze week?"],
         )
 
     def test_voicemail_on_the_first_utterance(self):
@@ -1399,10 +1421,11 @@ class SimulatedCalls(Harness):
         out = self.simulate(["Hello?"], "en")
         self.assertEqual(out["voice"]["language"], "en-US")
         self.assertTrue(
-            out["turns"][1]["spoken"].startswith(
+            out["turns"][0]["spoken"].startswith(
                 "Just so you know: I'm Rudi, an AI assistant"
             )
         )
+        self.assertEqual(out["turns"][1]["spoken"], "How did the walking go this week?")
         # The model was asked in English: the call brief names the language.
         system = self.transport.calls[-1]["messages"][0]["content"]
         self.assertIn("Speak in the language with code: en", system)
