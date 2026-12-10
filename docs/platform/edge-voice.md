@@ -133,7 +133,7 @@ rules (`escalation.recipients`, `alert_message`, `mail_due`, alert hours; none f
 
 | Kind | On a call |
 |---|---|
-| `safety` | no engine turn: `crisis_signpost` (112 and the clone's helpline, read without `https://`) and the hand-over line, then **hang up** so the line is free to call 112. Recorded before anything is said; Rudi support in copy. Beats the answerphone screen. |
+| `safety` | no engine turn: `crisis_signpost` (112 and the helpline site's name, e.g. "findahelpline.com") and the hand-over line, then **hang up** so the line is free to call 112. Recorded before anything is said; Rudi support in copy. Beats the answerphone screen. |
 | safety + objection | ("laat me met rust, ik wil niet meer leven") the signposting first, then the stop line; frozen, escalated, both e-mails |
 | `asks-for-person` | the hand-over line instead of the engine turn; the call goes on (the exchange joins the model's history). No line configured for the language: the usual turn |
 | `medical-question` | the usual reply, then the hand-over line |
@@ -169,11 +169,22 @@ delete.
 
 ## 8. Open
 
-- **Cadence (main session):** `cadence.py` should count `extra["voice"]["last_call_at"]` /
-  `call_times` on the WhatsApp contact as check-ins of that week, so WhatsApp sends one fewer.
 - Calling the caller id back: see `check_voice`'s `call_back`; CM never set a Voice URL on it.
-- A spoken helpline (a phone number such as a crisis line) would serve calls better than a web
-  address; it is a content decision for the tenant.
+
+Decided (user, 2026-12-10):
+
+- **Helpline on calls:** keep it simple. Rudi says 112 and the site's name, "findahelpline.com"
+  (`speakable_url` drops the scheme and the path); WhatsApp keeps the full link. No spoken
+  phone number.
+- **Cadence:** done. `cadence.py` counts a connected call (`extra["voice"]["call_times"]` on
+  the WhatsApp contact) as one of the week's check-ins, starts the minimum gap from it and ends
+  the unanswered streak.
+
+Nice to have (later, not before the app is ready elsewhere):
+
+- **Pause calls after a safety escalation:** after a call ends on `safety`, place no further
+  calls to that person until the team has looked at the escalation (e.g. its record closed in
+  the cockpit). Today the next weekly call can still come.
 
 ## 9. Deploy
 

@@ -1207,8 +1207,10 @@ class CallEscalations(Harness):
         )
         spoken = self.spoken()[-1]
         self.assertIn("112", spoken)
-        self.assertIn("findahelpline.com/countries/be", spoken)
+        self.assertIn("findahelpline.com", spoken)
         self.assertNotIn("https://", spoken)  # an address said, not spelled out
+        # The site's name only (the user's choice of 2026-12-10).
+        self.assertNotIn("/countries", spoken)
         self.assertIn("Ik heb dit doorgegeven aan het team van Healthiest", spoken)
         # The call ends, so the line is free to call 112; no AI turn ran (the opening only).
         self.assertEqual(self.frames()[-1]["type"], "end")

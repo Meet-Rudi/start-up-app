@@ -187,12 +187,15 @@ def mentions_ai(text: str) -> bool:
 
 
 def speakable_url(url: str) -> str:
-    """A web address as it should be read out on a call: no scheme, no "www.", no slash at
-    the end ("https://findahelpline.com/countries/be" -> "findahelpline.com/countries/be")."""
+    """A web address as it should be read out on a call: the site's name only, no scheme, no
+    "www.", no path ("https://findahelpline.com/countries/be" -> "findahelpline.com"). The
+    user's choice of 2026-12-10: keep it simple, the site and 112. WhatsApp keeps the full
+    link, which can be tapped."""
     text = re.sub(
         r"^[a-z][a-z0-9+.-]*://", "", str(url or "").strip(), flags=re.IGNORECASE
     )
-    return re.sub(r"^www\.", "", text, flags=re.IGNORECASE).rstrip("/")
+    text = re.sub(r"^www\.", "", text, flags=re.IGNORECASE)
+    return re.split(r"[/?#]", text, maxsplit=1)[0]
 
 
 def _skill_setting(rt: TenantRuntime, slug: str, key: str, default: Any) -> Any:
