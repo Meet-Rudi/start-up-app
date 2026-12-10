@@ -21,6 +21,11 @@ number's quality: CLAUDE.md §3). Cadence check-ins are spread over the day: eac
 stable offset into `cadence.hours` from a hash of their usr_ id, so not everyone is pinged at
 09:00.
 
+A connected check-in call (the voice edge marks it on the WhatsApp contact, extra["voice"]
+["call_times"], docs/platform/edge-voice.md) is one of the week's check-ins: it counts against
+`per_week_max`, starts the `min_gap_hours` like a message, and is the person engaging, so the
+WhatsApp check-ins before it no longer count as unanswered.
+
 `plan()` gives the next check-in: when (`at`, never before `now`), which kind, and since when it
 has been owed (`since`, stable from one scheduler run to the next: the dedupe key). It is due when
 `at <= now`. `due_checkin` and `next_checkin_at` are the two views of it the edge needs.
@@ -32,7 +37,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 
 from .. import timeline
@@ -87,6 +92,17 @@ def prune_sent(
     return out
 
 
+def call_times(contact: Contact) -> list[datetime.datetime]:
+    """The connected check-in calls the voice edge marked on this WhatsApp contact, oldest
+    first; [] when there are none or the marker is malformed."""
+    marker = contact.extra.get("voice")
+    raw = marker.get("call_times") if isinstance(marker, Mapping) else None
+    if not isinstance(raw, list):
+        return []
+    times = (timeline.parse(v) for v in raw if isinstance(v, str))
+    return sorted(t for t in times if t is not None)
+
+
 def _first_slot(
     start: datetime.datetime,
     tz: datetime.tzinfo,
@@ -125,13 +141,16 @@ def plan(
     tz = timeline.zone(contact.timezone, default=settings.timezone)
     opens_at, closes_at = (_hhmm(h) for h in cadence.hours)
     sent = sorted(t for t in (timeline.parse(v) for v in contact.proactive_sent) if t)
-    unanswered = [t for t in sent if t > last_in]
+    calls = call_times(contact)
+    engaged = max([last_in, *calls])  # a connected call is the person engaging too
+    unanswered = [t for t in sent if t > engaged]
     if len(unanswered) >= MAX_UNANSWERED:
         return None
+    checkins = sent + calls  # a call is one of the week's check-ins
 
     def room(at: datetime.datetime) -> bool:
         week = at.astimezone(tz).isocalendar()[:2]
-        used = sum(1 for t in sent if t.astimezone(tz).isocalendar()[:2] == week)
+        used = sum(1 for t in checkins if t.astimezone(tz).isocalendar()[:2] == week)
         return used < cadence.per_week_max
 
     last_out = parse_iso(contact.last_outbound_at)
@@ -149,7 +168,7 @@ def plan(
     gap = datetime.timedelta(hours=cadence.min_gap_hours)
     if unanswered and cadence.per_week_min > 0:
         gap = max(gap, datetime.timedelta(hours=WEEK_HOURS / cadence.per_week_min))
-    last_any = max(last_in, last_out) if last_out is not None else last_in
+    last_any = max(engaged, last_out) if last_out is not None else engaged
     since = last_any + gap
     offset = datetime.timedelta(minutes=spread_minutes(contact.user_id, settings))
     spread_opens = (

@@ -39,6 +39,7 @@ from rudi_platform.edge.contracts import (
     TenantIdentity,
     TenantSettings,
     iso,
+    parse_iso,
 )
 from rudi_platform.edge.language import guess_locale
 from rudi_platform.edge.routing import ROUTES_KEY, RouteTable, parse_routes
@@ -1129,6 +1130,46 @@ class CadenceRules(unittest.TestCase):
         )
         self.assertIsNone(cadence.due_checkin(c, self.s, self.evening))
         self.assertEqual(cadence.plan(c, self.s, self.evening).kind, cadence.CADENCE)
+
+    def test_a_connected_call_is_one_of_the_weeks_check_ins(self):
+        monday = datetime.datetime(2026, 12, 7, 8, 0, tzinfo=UTC)
+        sent = [iso(monday + datetime.timedelta(minutes=m)) for m in (0, 30)]
+        base = {
+            "proactive_sent": sent,
+            "last_inbound_at": iso(monday + datetime.timedelta(hours=2)),
+            "last_outbound_at": iso(monday + datetime.timedelta(hours=2, minutes=1)),
+        }
+        # Two WhatsApp check-ins of three: there is room.
+        self.assertEqual(
+            cadence.due_checkin(self.contact(**base), self.s, self.evening), "cadence"
+        )
+        # A call on Tuesday fills the week (per_week_max 3).
+        call = iso(monday + datetime.timedelta(days=1, hours=6))
+        c = self.contact(**base, extra={"voice": {"call_times": [call]}})
+        self.assertEqual(cadence.call_times(c), [parse_iso(call)])
+        self.assertIsNone(cadence.due_checkin(c, self.s, self.evening))
+        nxt = cadence.next_checkin_at(c, self.s, self.evening).astimezone(BRUSSELS)
+        self.assertEqual(nxt.date(), datetime.date(2026, 12, 14))  # the next Monday
+
+    def test_a_call_starts_the_minimum_gap_and_ends_the_silence(self):
+        c = self.contact(
+            last_inbound_at=self.ago(24 * 6),
+            proactive_sent=[self.ago(h) for h in (130, 100, 90)],  # three unanswered
+            last_outbound_at=self.ago(90),
+        )
+        self.assertIsNone(cadence.plan(c, self.s, self.evening))  # dormant
+        c.extra = {"voice": {"call_times": [self.ago(60)]}}  # they picked up a call since
+        self.assertEqual(cadence.due_checkin(c, self.s, self.evening), "cadence")
+        c.extra = {"voice": {"call_times": [self.ago(20)]}}  # less than 48 h ago
+        self.assertIsNone(cadence.due_checkin(c, self.s, self.evening))
+
+    def test_a_malformed_call_marker_is_ignored(self):
+        for extra in ({"voice": "x"}, {"voice": {"call_times": "x"}},
+                      {"voice": {"call_times": [3, "not a time"]}}):  # fmt: skip
+            with self.subTest(extra=extra):
+                c = self.contact(last_inbound_at=self.ago(60), extra=extra)
+                self.assertEqual(cadence.call_times(c), [])
+                self.assertEqual(cadence.due_checkin(c, self.s, self.evening), "cadence")
 
     def test_silent_people_hear_from_rudi_per_week_min_times(self):
         c = self.contact(
