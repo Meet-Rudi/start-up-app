@@ -12,6 +12,8 @@ Layout, inside the tenant's folder (keys only through naming.tenant_s3_key):
     conversations/{usr_…}/escalations/{stamp}_{esc_…}.json EscalationRecord (ids, kind, times)
     conversations/{usr_…}/alerts.json                    when each kind was last e-mailed
     unadmitted/{usr_…}.json                              when a not-admitted number was last told so
+    escalations/{stamp}_{esc_…}.json, active.json        the tenant's escalation index, written
+                                                         with each escalation (escalation_index.py)
 
 {stamp} is the record's time as a compact UTC stamp, 20261209T101500Z (key_stamp): S3 key
 segments carry no ':' or '+' (naming.KEY_SEGMENT_RE), and the stamp keeps a listing in time order.
@@ -37,6 +39,7 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import json
+import logging
 import re
 from collections.abc import Iterator, Mapping
 from typing import Any, Protocol, TypeVar
@@ -64,8 +67,10 @@ STAMP_FORMAT = "%Y%m%dT%H%M%SZ"
 CODE_RE = re.compile(r"^[0-9A-Z]{4,32}$")
 PRECONDITION_CODES = ("PreconditionFailed", "ConditionalRequestConflict", "412")
 MISSING_CODES = ("NoSuchKey", "NotFound", "404")
+LOG_TAG = "EDGE_RECORDS"
 
 R = TypeVar("R")
+log = logging.getLogger(__name__)
 
 
 class S3Like(Protocol):
@@ -416,6 +421,32 @@ class TenantS3Records:
     def add_escalation(self, contact: Contact, escalation: EscalationRecord) -> None:
         key = self.escalation_key(contact.user_id, escalation)
         self._put(key, escalation_to_dict(escalation), personal=True)
+        self._index_escalation(contact, escalation)
+
+    def _index_escalation(self, contact: Contact, escalation: EscalationRecord) -> None:
+        """The tenant's escalation index, for the cockpit (memory/escalation_index.py). Best
+        effort: the record above is what counts, so a failure here never fails the message. It
+        is logged (ids and the error's class) and the edge admin's index_escalations repairs it.
+        """
+        from .escalation_index import EscalationIndex
+
+        try:
+            EscalationIndex(
+                self._s3, self._bucket, self._slug, kms_key_id=self._kms_key_id
+            ).add(
+                escalation,
+                contact.user_id,
+                contact.channel,
+                synthetic=contact.extra.get("synthetic") is True,
+            )
+        except Exception as e:  # noqa: BLE001 - the person's record stands regardless
+            fields = {
+                "event": "escalation_index_failed",
+                "tenant": self._slug,
+                "escalation": escalation.id,
+                "error": type(e).__name__,
+            }
+            log.warning("%s %s", LOG_TAG, json.dumps(fields))
 
     # ------------------------------------------------------------------------------- alerts
     def last_alerts(self, user_id: str) -> dict[str, str]:

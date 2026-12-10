@@ -15,7 +15,8 @@ Implements edge.contracts.RecordStore around a primary store (TenantS3Records) a
        "last_failed_at": "…", "count": 3}
 
   ids and operation names only, so a replay job can resync that user from S3. A failure writing
-  the marker is logged and swallowed too.
+  the marker is logged and swallowed too. A writer without a mirror leaves the same marker with
+  mark_pending (the cockpit, after moving an escalation's status in S3: op "escalation").
 - Codes, unadmitted notices and the alert marker (when each kind was last e-mailed) have no
   mirror counterpart and go to the primary only.
 
@@ -169,6 +170,12 @@ class DualWrite:
 
     def set_alert_sent(self, user_id: str, kind: str, at: str) -> None:
         self._primary.set_alert_sent(user_id, kind, at)
+
+    def mark_pending(self, op: str, user_id: str) -> None:
+        """Leave the replay a pending marker for `op` without trying the mirror: for a writer
+        that changed the S3 record but holds no PlanetScale writer (the cockpit moving an
+        escalation's status). Best effort, as after a failed mirror write."""
+        self._mark_pending(op, user_id)
 
     # ------------------------------------------------------------------------------ mirror
     def _mirrored(self, op: str, user_id: str, call: Callable[[Mirror], None]) -> None:

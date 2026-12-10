@@ -10,7 +10,8 @@ db/migrations/0003 so the console and, later, the read path can use them:
     MessageRecord  -> runtime_messages   (body_enc is required: no envelope, no row)
     TurnRecord     -> runtime_turns
     ConsentRecord  -> runtime_consents
-    EscalationRecord -> runtime_escalations (a replay never resets what the cockpit changed)
+    EscalationRecord -> runtime_escalations (upsert: the status, who acknowledged and when it
+                        closed follow the S3 record, which the cockpit changes first)
 
 **Every statement goes through TenantBound(connect(), tenant_id)** (CLAUDE.md §0e): never a raw
 connection.
@@ -52,6 +53,7 @@ from ..db.migrate import Database
 from ..db.tenant_guard import TenantBound
 from ..edge.contracts import (
     ESCALATION_DETECTORS,
+    ESCALATION_STATUSES,
     ConsentRecord,
     Contact,
     EscalationRecord,
@@ -124,11 +126,15 @@ SQL_CONSENT = (
     "ON DUPLICATE KEY UPDATE id = id"
 )
 
+# The status moves in S3 first (the cockpit writes the person's record, then leaves a pending
+# marker for the replay), so a replay of the record carries the cockpit's change: the upsert
+# copies status, acknowledged_by and closed_at, never the record's own facts.
 SQL_ESCALATION = (
     "INSERT INTO runtime_escalations "
-    "(id, tenant_id, conversation_id, turn_id, kind, detected_by, status, created_at) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) "
-    "ON DUPLICATE KEY UPDATE id = id"
+    "(id, tenant_id, conversation_id, turn_id, kind, detected_by, status, acknowledged_by, "
+    "created_at, closed_at) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) "
+    "ON DUPLICATE KEY UPDATE status = %s, acknowledged_by = %s, closed_at = %s"
 )
 
 
@@ -414,6 +420,10 @@ class PlanetScaleMirror:
             raise ValueError("an escalation kind is a lowercase label")
         if escalation.detected_by not in ESCALATION_DETECTORS:
             raise ValueError("unknown escalation detector")
+        if escalation.status not in ESCALATION_STATUSES:
+            raise ValueError("unknown escalation status")
+        acknowledged_by = _id_or_none(escalation.acknowledged_by, Cat.ACCOUNT)
+        closed_at = utc(escalation.closed_at) if escalation.status == "closed" else None
         self._db().execute(
             SQL_ESCALATION,
             (
@@ -424,6 +434,11 @@ class PlanetScaleMirror:
                 escalation.kind,
                 escalation.detected_by,
                 escalation.status,
+                acknowledged_by,
                 _utc_or_now(escalation.created_at),
+                closed_at,
+                escalation.status,
+                acknowledged_by,
+                closed_at,
             ),
         )

@@ -7,11 +7,14 @@ removes such a conversation again, from both stores of the dual write:
 
     S3           tenants/{slug}/conversations/{usr_…}/ (contact, messages, turns, consents,
                  escalations and the alert marker), tenants/{slug}/mirror/pending/{usr_…}.json,
-                 tenants/{slug}/unadmitted/{usr_…}.json. The edge's role has no s3:DeleteObject
-                 and never gets it (decision #52: only the future data janitor role deletes), so
-                 S3 answers 200 with an AccessDenied per key; that is reported, never counted as
-                 deleted. Until the janitor exists, synthetic leftovers in S3 are removed by an
-                 operator by exact id.
+                 tenants/{slug}/unadmitted/{usr_…}.json, and the person's entries in the
+                 tenant's escalation index (escalations/{stamp}_{esc_…}.json, named as their
+                 records). Their entries leave escalations/active.json by a write, which the
+                 edge's role may make (memory/escalation_index.py). The edge's role has no
+                 s3:DeleteObject and never gets it (decision #52: only the future data janitor
+                 role deletes), so S3 answers 200 with an AccessDenied per key; that is
+                 reported, never counted as deleted. Until the janitor exists, synthetic
+                 leftovers in S3 are removed by an operator by exact id.
     PlanetScale  runtime_escalations, runtime_messages, runtime_turns, runtime_consents,
                  runtime_conversations, runtime_handles, runtime_end_users — DELETEs only (the
                  edge's writer-only credential allows no SELECT), through TenantBound, every
@@ -31,6 +34,7 @@ from typing import Any
 from .. import naming
 from ..db.tenant_guard import TenantBound
 from ..ids import Cat, require
+from ..memory.escalation_index import EscalationIndex
 
 # (table, the column naming this conversation), children first.
 ROW_DELETES = (
@@ -80,6 +84,11 @@ def delete_s3(s3: Any, bucket: str, tenant_slug: str, user_id: str) -> dict[str,
     No key is returned: they hold the usr_ id, and the caller reports counts only."""
     require(user_id, Cat.USER)
     keys = list(_keys(s3, bucket, conversation_prefix(tenant_slug, user_id)))
+    index = EscalationIndex(s3, bucket, tenant_slug)
+    entries = set(index.index_keys_of(keys))
+    if entries:
+        keys += [k for k in _keys(s3, bucket, index.prefix()) if k in entries]
+        index.drop_user(user_id)
     for marker in marker_keys(tenant_slug, user_id):
         keys += [k for k in _keys(s3, bucket, marker) if k == marker]
     deleted = 0

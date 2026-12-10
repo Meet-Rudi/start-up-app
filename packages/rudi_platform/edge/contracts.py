@@ -36,6 +36,8 @@ ESCALATION_DETECTORS = (
     "model",
     "operator",
 )  # runtime_escalations.detected_by
+# runtime_escalations.status. The edge records "open"; the cockpit moves it on (and back to open).
+ESCALATION_STATUSES = ("open", "acknowledged", "closed")
 
 
 def iso(at: datetime.datetime) -> str:
@@ -244,7 +246,13 @@ class EscalationRecord:
         None  # the turn it came with; None when no AI turn ran (safety)
     )
     detected_by: str = "lexicon"  # one of ESCALATION_DETECTORS
-    status: str = "open"  # open | acknowledged | closed (the cockpit moves it on)
+    # One of ESCALATION_STATUSES. The cockpit moves it on, in this record first (S3 is the
+    # record), then the tenant's index (memory/escalation_index.py) and, by replay, PlanetScale.
+    status: str = "open"
+    acknowledged_by: str = ""  # acc_… of the platform account that acknowledged it
+    acknowledged_at: str = ""
+    closed_by: str = ""  # acc_…; S3 and the audit trail only (no column in the table)
+    closed_at: str = ""
 
 
 @dataclass(frozen=True)

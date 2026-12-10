@@ -19,6 +19,7 @@ from audit import Audit
 from auth import PERMISSIONS, ROLES, Accounts, AuthError
 from awsreads import AwsReads
 from catalogue import CATEGORIES, clone_usage, cm_clone, data_file, manifests
+from escalations import AUDIT_ACTIONS, Escalations
 from limits import COOLDOWN_SECONDS, Limits, LimitsError
 from live import LIVE_SERVICES, LiveError, LiveService
 from money import (
@@ -40,6 +41,13 @@ from registry import (
     Registry,
     RegistryError,
     days_since,
+)
+from rudi_platform.memory.escalation_index import (
+    ACKNOWLEDGED,
+    CLOSED,
+    OPEN,
+    EscalationConflict,
+    EscalationError,
 )
 from rudi_platform.naming import platform_s3_key
 from s3docs import Conflict, Docs
@@ -173,6 +181,8 @@ class Cockpit:
         self.registry = Registry(docs, clock)
         self.money = Money(docs, clock)
         self.prospects = Prospects(docs, clock)
+        # Escalations a tenant's Rudi recorded (escalations.py): counted, listed and moved on.
+        self.escalations = Escalations(docs, clock)
         self.aws = AwsReads(client_factory, docs, clock)
         # AI services' credits and limits (limits.py): read by the hourly check and "Check now",
         # shown on Channels and AI, mailed to the super-admins near their levels.
@@ -240,6 +250,35 @@ class Cockpit:
         if frozen or waiting:
             return "watch"
         return "ok"
+
+    def _escalation_counts(
+        self, me: dict[str, Any], tenants: list[dict[str, Any]]
+    ) -> dict[str, dict[str, Any]]:
+        """slug -> open and acknowledged escalations, for a role that opens war rooms."""
+        if not self._can(me, "warroom.enter"):
+            return {}
+        try:
+            return self.escalations.counts(t["slug"] for t in tenants)
+        except Exception as e:  # noqa: BLE001 - a page renders without them
+            print(f"app.escalations failed error={type(e).__name__}")
+            return {}
+
+    def _escalation_board(
+        self, me: dict[str, Any], slug: str, q: dict[str, str]
+    ) -> dict[str, Any]:
+        """A tenant's escalations (the page needs warroom.enter); q's esc_view=all and esc_page
+        ask for a page of every escalation ever recorded."""
+        page = 0
+        if q.get("esc_view") == "all":
+            raw = str(q.get("esc_page") or "1")
+            page = max(1, int(raw)) if raw.isdigit() else 1
+        try:
+            board = self.escalations.board(slug, page)
+        except Exception as e:  # noqa: BLE001 - the page says it is not readable
+            print(f"app.escalations failed tenant={slug} error={type(e).__name__}")
+            return {"unavailable": True}
+        board["can_set"] = self._can(me, "conversation.intervene")
+        return board
 
     def _rows(
         self,
@@ -463,6 +502,12 @@ class Cockpit:
         no_contract = [r for r in rows if r["stage"] in (4, 5, 6) and not r["contract"]]
         over_budget = [r for r in rows if (r["budget_pct"] or 0) >= 80]
         open_alerts = [a for a in alerts if not a["ack"]]
+        names_by_slug = {t["slug"]: t["display_name"] for t in tenants}
+        escalated = [
+            {"name": names_by_slug.get(slug, slug), **c}
+            for slug, c in self._escalation_counts(me, tenants).items()
+            if c["open"]
+        ]
         try:
             near_limit = self.limits.attention()
         except Exception as e:  # noqa: BLE001 - the overview renders without it
@@ -518,6 +563,16 @@ class Cockpit:
                 "Open",
                 "warroom.enter",
                 "",
+            ),
+            (
+                "escalations",
+                "Escalations nobody acknowledged",
+                "A tenant's Rudi asked its team for help: safety, a person, a medical question",
+                sum(c["open"] for c in escalated),
+                "#tenants?view=escalations",
+                "Open",
+                "warroom.enter",
+                oldest(escalated, "oldest_open", "name"),
             ),
             (
                 "alerts",
@@ -709,6 +764,9 @@ class Cockpit:
         ]
         counts = {s: sum(1 for r in rows if r["stage"] == s) for s in range(2, 8)}
         counts[1] = len(open_reqs)
+        escalations = self._escalation_counts(me, tenants)
+        for r in rows:
+            r["escalations"] = escalations.get(r["slug"])
         return {
             "tenants": rows,
             "stage_counts": counts,
@@ -804,6 +862,11 @@ class Cockpit:
                     x for x in self.money.costs() if x.get("tenant_id") == t["id"]
                 ],
             }
+        out["escalations"] = (
+            self._escalation_board(me, t["slug"], q)
+            if self._can(me, "warroom.enter")
+            else None
+        )
         if t.get("request_id") and self._can(me, "requests.read"):
             out["request"] = next(
                 (
@@ -905,6 +968,7 @@ class Cockpit:
             "tenants": [
                 {"slug": x["slug"], "name": x["display_name"]} for x in tenants
             ],
+            "escalations": self._escalation_board(me, t["slug"], {}),
         }
         if live is None:
             return {**base, "live": False}
@@ -1710,6 +1774,53 @@ class Cockpit:
             "ok": True,
             "conversation": slim,
             "toast": labels.get(what, "%s") % slim["short"],
+        }
+
+    def a_escalation_set(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        """Acknowledge, close or reopen an escalation a tenant's Rudi recorded (escalations.py).
+        The right to act on a person's conversation; a reason to close or reopen."""
+        self._need(me, "conversation.intervene")
+        t = self._tenant(str(b.get("tenant", "")))
+        status = str(b.get("status", ""))
+        if status not in AUDIT_ACTIONS:
+            raise BadRequest("Acknowledge, close or reopen: nothing else.")
+        reason = _reason(b, required=status != ACKNOWLEDGED)
+        try:
+            entry, changed = self.escalations.set_status(
+                t["slug"], str(b.get("escalation_id", "")), status, me["id"]
+            )
+        except EscalationError as e:
+            code = {"not_found": 404, "not_allowed": 409}.get(e.kind, 400)
+            raise BadRequest(e.message, code) from e
+        except EscalationConflict as e:
+            raise BadRequest(
+                "Someone else changed this at the same moment. Reload and try again.",
+                409,
+            ) from e
+        if changed:
+            self.audit.add(
+                me,
+                AUDIT_ACTIONS[status],
+                tenant_id=t["id"],
+                target=entry["id"],
+                reason=reason,
+                decision={
+                    "kind": entry["kind"],
+                    "channel": entry["channel"],
+                    "user_id": entry["user_id"],
+                    "status": status,
+                },
+            )
+        toasts = {
+            ACKNOWLEDGED: ("Escalation acknowledged", "It was acknowledged already"),
+            CLOSED: ("Escalation closed", "It was closed already"),
+            OPEN: ("Escalation reopened", "It is open already"),
+        }
+        return {
+            "ok": True,
+            "changed": changed,
+            "escalation": entry,
+            "toast": toasts[status][0 if changed else 1],
         }
 
     def a_feature_try(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:

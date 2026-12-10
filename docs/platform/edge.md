@@ -45,12 +45,15 @@ tenants/{slug}/conversations/{usr_…}/turns/{started_at}_{trn_…}.json
 tenants/{slug}/conversations/{usr_…}/consents/{recorded_at}_{cns_…}.json
 tenants/{slug}/conversations/{usr_…}/escalations/{created_at}_{esc_…}.json   kind, ids, time (no text)
 tenants/{slug}/conversations/{usr_…}/alerts.json   when each kind was last e-mailed (the 12-hour limit)
+tenants/{slug}/escalations/{created_at}_{esc_…}.json   the tenant's index entry of that escalation (§6)
+tenants/{slug}/escalations/active.json             every escalation not closed yet, for the cockpit (§6)
 tenants/{slug}/mirror/pending/{usr_…}.json         a PlanetScale write that failed (ids only), for replay
 tenants/{slug}/unadmitted/{usr_…}.json             when a not-admitted number was last told so (no handle)
 ```
 
-Everything under `tenants/{slug}/conversations/` is written with SSE-KMS under the tenant's key
-(the deployer cannot read it). Config and codes hold no personal data and use the bucket default.
+Everything under `tenants/{slug}/conversations/` and `tenants/{slug}/escalations/` is written with
+SSE-KMS under the tenant's key (the deployer cannot read it). Config and codes hold no personal
+data and use the bucket default.
 
 ## 4. Dual write (S3 + PlanetScale)
 
@@ -67,7 +70,9 @@ Reads move to PlanetScale later, once the mirror has proven itself.
 is PlanetScale's writer role: INSERT, UPDATE and DELETE pass, and Vitess refuses every SELECT. So
 the mirror never reads: a handle is an `INSERT … ON DUPLICATE KEY UPDATE value_enc` with a fresh
 `hdl_` id (the unique key keeps the existing row's id), `state_rev` counts up in the statement,
-and escalations are replay-safe inserts. Erasure (`forget`) only deletes. A future PlanetScale
+and an escalation is an `INSERT … ON DUPLICATE KEY UPDATE status, acknowledged_by, closed_at`,
+so mirroring its record again (a replay) copies a status the cockpit moved (§6). Erasure
+(`forget`) only deletes. A future PlanetScale
 read path uses `primary-main-read`. Failed mirror writes log the driver's error number (`code`)
 and its message with every quoted value, id and long number removed (`detail`, at most 200
 characters).
@@ -108,6 +113,7 @@ week; a recorded commitment time comes first.
 variables), `create_template` (a `twilio/text` template; with `"submit": true` also asks WhatsApp to
 approve it), `submit_template`, `template_status` (WhatsApp's approval status and rejection
 reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `check_tenant`,
+`index_escalations` (the tenant's escalation index from the records, §6),
 `simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail), `forget`.
 Template names are lowercase letters, digits and `_`; categories `UTILITY`, `MARKETING`,
 `AUTHENTICATION`; placeholders `{{1}}`…`{{n}}` without gaps, each with a sample in `variables`:
@@ -168,6 +174,51 @@ python tools/edge_tenant.py alerts healthiest --alert-email <team address> ^
 
 `--no-alert-email`, `--any-hour` and `--on <kind>` undo. Bootstrap writes Healthiest's team name
 and response time on the first run (and once into a settings.json from before escalations).
+
+**The tenant's escalation index** (`memory/escalation_index.py`), for the cockpit
+([cockpit.md](cockpit.md) "Escalations"). A prefix per person does not list at the scale of
+hundreds of tenants, so when the edge records an escalation (`TenantS3Records.add_escalation`) it
+also writes, in the tenant's folder:
+
+- `escalations/{created_at}_{esc_…}.json`: the index entry, the record plus the person's `usr_` id,
+  the channel (`whatsapp`, `voice`) and whether the conversation is synthetic. Named as the
+  person's record, one per escalation, in time order; the cockpit pages the history from these.
+  Overwritten when the status moves, **never deleted** by the edge or the cockpit (decision #52:
+  only the data janitor deletes; erasure below).
+- `escalations/active.json`: every escalation not closed (open or acknowledged), keyed by `esc_`
+  id. The cockpit counts and lists a tenant's escalations from this one object, whatever the
+  tenant's size. Changed by compare-and-swap on its ETag, retried on a lost race, so the edge and
+  the cockpit never overwrite each other's entries.
+
+Writing the index is best effort: the person's record is what counts, so a failed index write
+never fails the message; it is logged (`EDGE_RECORDS escalation_index_failed`, ids and the error's
+class) and repaired by the admin action `index_escalations`:
+
+```json
+{"action": "index_escalations", "tenant": "healthiest"}
+```
+
+It reads each person's escalation records, writes the entries that are missing and sets
+active.json from the records (which also repairs a stale entry there). It stops after 40 seconds
+with `"done": false` and `"next_after": "usr_…"`; invoke it again with `"after"` set to that until
+`"done": true`. Run it once after the deploy that brings the index, for the escalations recorded
+before it.
+
+**Who moves the status.** The edge records every escalation `open`; only the cockpit moves it
+(`escalation.set`: acknowledged, closed, or open again), as a platform account with the right to
+act on a conversation. The move changes the person's record first (S3 is the record;
+compare-and-swap on its ETag, `acknowledged_by`/`acknowledged_at`, `closed_by`/`closed_at`), then
+the index entry, then active.json, which a closed escalation leaves; it writes each object back
+under the key S3 reported for it, so the encryption never weakens. The cockpit holds no PlanetScale
+writer: it leaves the mirror replay a pending marker (`mirror/pending/{usr_…}.json`, op
+`escalation`), and the replay, which mirrors the person's escalation records again, copies the
+status into `runtime_escalations` (`acknowledged_by` is the `acc_` id; `closed_by` lives in S3 and
+the audit trail, the table has no column).
+
+**Erasure.** An index entry's name is its record's name, so a person's entries follow from their
+conversation folder (`EscalationIndex.index_keys_of`): `forget` (synthetic conversations) asks to
+delete them with the folder and takes the person out of active.json (a write, which the edge's
+role may make); the data janitor's erasure of a real person must do the same.
 
 ## 7. Module ownership (parallel build)
 
