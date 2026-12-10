@@ -2,6 +2,8 @@ name: Deploy static site to GitHub Pages
 
 # Deploys everything in /site to GitHub Pages.
 # One-time setup: repo Settings -> Pages -> Build and deployment -> Source = "GitHub Actions".
+# Re-running a failed run or starting it by hand (workflow_dispatch) needs admin rights on the
+# repo; without them, a push to main that touches site/** or this file deploys again.
 
 on:
   push:
