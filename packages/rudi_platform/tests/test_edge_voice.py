@@ -55,9 +55,12 @@ from rudi_platform.edge.voice_calls import (
     week_start,
 )
 from rudi_platform.edge.voice_service import (
+    FIRST_REPLY_NOTE,
+    INTRODUCED_NOTE,
     CapturingRelay,
     VoiceConfig,
     VoiceService,
+    drop_reintroduction,
     mentions_ai,
 )
 from rudi_platform.edge.voice_settings import (
@@ -111,6 +114,9 @@ IDENTITY = TenantIdentity(
 )
 GOAL = "elke avond tien minuten wandelen met <| Person_A |>"
 VAULT = {"mapping": {"Synthia": "Person_A"}}
+DISCLOSURE_NL = "Even voor de duidelijkheid: ik ben Rudi, een AI-assistent"
+# The call skill's first-turn block (call-opening-and-greeting, disclosure.md).
+CALL_SKILL_DISCLOSURE = "# You have not yet told them what you are"
 
 CLONE = None
 
@@ -822,6 +828,45 @@ class SettingsAndWire(unittest.TestCase):
         self.assertTrue(mentions_ai("Ich bin ein KI-Assistent."))
         self.assertFalse(mentions_ai("Hoi! Hoe ging het wandelen?"))
 
+    def test_a_reintroduction_is_dropped_only_when_it_is_nothing_more(self):
+        """The fallback beside the prompt fix: the leading sentence goes only when it just
+        introduces Rudi as an AI again and they did not ask who or what is calling."""
+        rest = "Ik bel voor je check-in. Waar wil je aan werken?"
+        for intro in (
+            "Ik ben Rudi, een AI‑assistent.",  # gpt-oss writes a non-breaking hyphen
+            "Hoi, ik ben Rudi, je AI-coach!",
+            "I’m Rudi, an AI assistant.",
+            "I am Rudi, an AI coach.",
+        ):
+            self.assertEqual(
+                drop_reintroduction(f"{intro} {rest}", "Rudi", "Hallo"), rest
+            )
+        kept = (
+            ("Ik ben Rudi, een AI-assistent.", "Hallo"),  # all there is
+            ("Ik ben Rudi. " + rest, "Hallo"),  # no AI in it
+            ("Ik bel voor je check-in. Ik ben Rudi, een AI-assistent.", "Hallo"),
+            # More than the introduction: why Rudi is calling stays with it.
+            (
+                (
+                    "Ik ben Rudi, een AI-assistent, en ik bel voor je wekelijkse "
+                    "check-in. Hoe gaat het?"
+                ),
+                "Hallo",
+            ),
+            # They asked who or what is calling: the introduction is the answer.
+            ("Ik ben Rudi, een AI-assistent. " + rest, "Hallo, wie is dit?"),
+            ("I'm Rudi, an AI assistant. How are you?", "Who's this?"),
+            ("Ik ben Rudi, een AI-assistent. " + rest, "Ben je een robot?"),
+            ("Ik ben Rudi, een AI-assistent. " + rest, "Is dit Rudi?"),
+            ("Ik ben Rudi, een AI-assistent. " + rest, "Ben jij een AI?"),
+        )
+        for reply, heard in kept:
+            self.assertEqual(drop_reintroduction(reply, "Rudi", heard), reply)
+        self.assertEqual(
+            drop_reintroduction(f"Ik ben Rudi, een AI. {rest}", ""),
+            f"Ik ben Rudi, een AI. {rest}",
+        )
+
 
 # ----------------------------------------------------------------------------------- the placer
 class Placer(Harness):
@@ -1095,6 +1140,111 @@ class LiveCall(Harness):
         self.assertEqual(
             self.spoken()[:2],
             ["Hoi, ik ben Rudi, een AI-coach.", "Hoe ging het wandelen deze week?"],
+        )
+        # The model's own words said it: the first reply is not asked to say it either.
+        self.assertIs(self.records.get_contact(uid()).state["disclosed"], True)
+        system = self.transport.calls[-1]["messages"][0]["content"]
+        self.assertNotIn(CALL_SKILL_DISCLOSURE, system)
+        self.assertIn(INTRODUCED_NOTE, system)
+
+    def test_the_first_reply_is_not_asked_to_introduce_rudi_again(self):
+        """The cause of "Ik ben Rudi, een AI-assistent. … Heb ik het goed begrepen?" right after
+        the opening: the call skill still told the model it had not yet said what it is (and to
+        check a topic back). The opening said it, so the call's memory says so: that block is
+        gone; the edge's notes say it was given and ask for why Rudi is calling instead."""
+        params = self.place()
+        self.transport.replies = [
+            "Hoi!",
+            env("Ik bel voor onze check-in. Hoe ging het wandelen?"),
+            env("Knap gedaan!"),
+        ]
+        self.setup_frame(params)
+        # The disclosure is still the very first thing said, once.
+        opening = self.spoken()[0]
+        self.assertTrue(opening.startswith(DISCLOSURE_NL), opening)
+        self.assertEqual(opening.count("AI"), 1)
+        self.assertIs(self.records.get_contact(uid()).state["disclosed"], True)
+        self.socket({"type": "prompt", "voicePrompt": "Hallo?"})
+        self.socket({"type": "prompt", "voicePrompt": "Goed, elke avond gewandeld."})
+        first, second = (c["messages"][0]["content"] for c in self.transport.calls[1:3])
+        for system in (first, second):
+            self.assertNotIn(CALL_SKILL_DISCLOSURE, system)
+            self.assertNotIn("ask whether you have got it right", system)
+            self.assertIn(INTRODUCED_NOTE, system)
+        self.assertIn(FIRST_REPLY_NOTE, first)
+        self.assertNotIn(FIRST_REPLY_NOTE, second)
+        self.assertEqual(
+            self.spoken()[1:], ["Ik bel voor onze check-in. Hoe ging het wandelen?",
+                                "Knap gedaan!"],
+        )  # fmt: skip
+        for said in self.spoken()[1:]:
+            self.assertFalse(mentions_ai(said), said)
+
+    def test_a_first_reply_that_introduces_rudi_again_loses_that_sentence(self):
+        """The fallback, for a model that says it all the same: the leading introduction goes,
+        from what is said and from the model's own history; the opening keeps its disclosure."""
+        params = self.place()
+        self.transport.replies = [
+            "Hoi!",
+            env(
+                "Ik ben Rudi, een AI‑assistent. Ik bel voor onze check-in. "
+                "Hoe ging het wandelen?"
+            ),
+            env("Knap gedaan!"),
+        ]
+        self.setup_frame(params)
+        self.socket({"type": "prompt", "voicePrompt": "Hallo?"})
+        self.socket({"type": "prompt", "voicePrompt": "Goed, elke avond gewandeld."})
+        trimmed = "Ik bel voor onze check-in. Hoe ging het wandelen?"
+        self.assertTrue(self.spoken()[0].startswith(DISCLOSURE_NL))
+        self.assertEqual(self.spoken()[1], trimmed)
+        said = [
+            m["content"]
+            for m in self.transport.calls[-1]["messages"]
+            if m["role"] == "assistant"
+        ]
+        self.assertTrue(said[0].startswith(DISCLOSURE_NL))
+        self.assertEqual(said[1], trimmed)
+        base = f"tenants/{SLUG}/conversations/{uid()}/voice/"
+        stored = [self.s3.json(k) for k in self.s3.keys(base + "messages/")]
+        self.assertIn(trimmed, [m["text"] for m in stored])
+        guards = [self.s3.json(k)["guard"] for k in self.s3.keys(base + "turns/")]
+        self.assertEqual(
+            sum(g.get("reintroduction") == "dropped" for g in guards), 1, guards
+        )
+
+    def test_asked_who_is_calling_the_introduction_is_the_answer(self):
+        params = self.place()
+        reply = "Ik ben Rudi, een AI-assistent. Ik bel voor onze check-in."
+        self.transport.replies = ["Hoi!", env(reply)]
+        self.setup_frame(params)
+        self.socket({"type": "prompt", "voicePrompt": "Hallo, wie is dit?"})
+        self.assertEqual(self.spoken()[1], reply)
+
+    def test_when_the_opening_was_not_said_the_first_reply_discloses(self):
+        """A lost opening (the socket refused it): nothing marks the disclosure as given, so the
+        call skill asks for it on the first reply, and the fixed line goes first if the model
+        left it out."""
+        params = self.place()
+        self.transport.replies = ["Hoi!", env("Hoe ging het wandelen deze week?")]
+        send, sends = self.relay_out.send, []
+
+        def lose_the_first(connection_id: str, payload: str) -> bool:
+            sends.append(payload)
+            return False if len(sends) == 1 else send(connection_id, payload)
+
+        with mock.patch.object(self.relay_out, "send", side_effect=lose_the_first):
+            self.setup_frame(params)
+            voice = self.records.get_contact(uid())
+            self.assertFalse(voice.extra["call"]["disclosed"])
+            self.assertFalse(voice.state.get("disclosed"))
+            self.socket({"type": "prompt", "voicePrompt": "Hallo?"})
+        system = self.transport.calls[-1]["messages"][0]["content"]
+        self.assertIn(CALL_SKILL_DISCLOSURE, system)
+        self.assertNotIn(INTRODUCED_NOTE, system)
+        self.assertEqual(
+            self.spoken(),
+            [f"{DISCLOSURE_NL}, geen mens. Hoe ging het wandelen deze week?"],
         )
 
     def test_voicemail_on_the_first_utterance(self):
@@ -1631,6 +1781,76 @@ class HealthiestWhatsAppUnchanged(unittest.TestCase):
             self.assertIn("voice", CLONE.composed.skill(slug).channels)
         self.assertEqual(CLONE.version_id, IDENTITY.version_id)
         self.assertIsNotNone(PLATFORM)
+
+
+# ------------------------------------------------------------------------------ CM's calls
+class CmCallsUnchanged(unittest.TestCase):
+    """Only the edge marks the opening's disclosure as given: the call skill and the engine are
+    as they were, so CM's clone (engine.voice, held to services/call by test_voice_parity.py)
+    still discloses on its first turn after the person spoke."""
+
+    def cm_engine(self, transport: Transport) -> TurnEngine:
+        import rudi_skills
+        from rudi_platform.engine import load_clone
+        from rudi_platform.gateway import ModelEndpoint
+        from rudi_platform.registry import InMemoryRegistryStore
+        from rudi_tenants import cm
+
+        root = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+        seeds = {
+            "prompts/rudi_guardrails.md": "services/rudi-chat/seed/prompts/rudi_guardrails.md",
+            "prompts/rudi_learn_prompt_call.md": (
+                "services/whatsapp/seed/prompts/rudi_learn_prompt_call.md"
+            ),
+            "prompts/rudi_goal_prompt.md": "services/rudi-chat/seed/prompts/rudi_goal_prompt.md",
+            "prompts/rudi_commit_prompt.md": (
+                "services/rudi-chat/seed/prompts/rudi_commit_prompt.md"
+            ),
+            cm.ASSETS["about"]: "services/ask-ai/seed/contexts/rudi-context.md",
+        }
+        texts = {}
+        for key, rel in seeds.items():
+            with open(os.path.join(root, rel), encoding="utf-8") as f:
+                texts[key] = f.read()
+        texts[cm.ASSETS["health_guidance"]] = "GUIDANCE: synthetic."
+        texts[cm.ASSETS["health_guidance@voice"]] = "CALL GUIDANCE: synthetic."
+        store = InMemoryRegistryStore()
+        seeded = cm.seed(store, rudi_skills.manifests())
+        clone = load_clone(
+            store,
+            PLATFORM,
+            seeded.version_id,
+            rudi_skills.runtime(),
+            DictAssetStore(texts),
+        )
+        endpoint = ModelEndpoint(
+            name="fake", url="https://fake.example/v1/chat/completions", model="m",
+            secret=MODEL_SECRET, region="eu", dpa=True,
+        )  # fmt: skip
+        gateway = ModelGateway(transport, StaticSecrets({MODEL_SECRET: "k"}))
+        return TurnEngine(clone, gateway, [endpoint])
+
+    def test_the_first_turn_still_asks_for_the_disclosure(self):
+        from rudi_platform.engine import voice
+        from rudi_platform.privacy.deid import AliasVault
+
+        transport = Transport()
+        reply = "Ik ben Rudi, een AI-assistent. Ik bel over je doel. Klopt dat?"
+        transport.replies = ["Hoi!", env(reply)]
+        engine = self.cm_engine(transport)
+        config = {
+            "language": "nl",
+            "timezone": "Europe/Brussels",
+            "start_phase": "goal",
+        }
+        vault = AliasVault()
+        opened = voice.open_call(engine, config, vault, now=NOW)
+        self.assertFalse(opened.state.memory.get("disclosed"))
+        out = voice.call_turn(engine, opened.state, "Hallo?", config, vault, now=NOW)
+        self.assertIn(CALL_SKILL_DISCLOSURE, out.system)
+        self.assertNotIn(INTRODUCED_NOTE, out.system)
+        self.assertEqual(out.reply, reply)
+        self.assertIs(out.state.memory["disclosed"], True)
 
 
 if __name__ == "__main__":
