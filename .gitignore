@@ -70,3 +70,8 @@ deploy.local.json
 
 # welcome-zone: the built layer (build_layer.py)
 services/welcome-zone/layer/
+
+# Contact lists for `python tools/edge_tenant.py import`: phone numbers, never in git
+/imports/
+*.contacts.csv
+contacts*.csv

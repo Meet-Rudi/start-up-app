@@ -6,7 +6,9 @@ A person is called only when all of these hold:
 
     calls are on for the tenant (voice.json enabled) and the tenant is not paused
     their WhatsApp conversation exists, is admitted under the tenant's rule and is active
-        (frozen, stopped or blocked: never called)
+        (frozen, stopped or blocked: never called); someone imported for "Rudi writes first"
+        is called only once they have written or Rudi's first message reached them
+        (cadence.awaiting_first_touch)
     they agreed to calls (their voice conversation's consent is "granted") and that
         conversation is active (a call can freeze it: "stop calling me")
     it is inside the call window, local time, with room for a whole call before it closes
@@ -33,6 +35,7 @@ from dataclasses import dataclass
 
 from .. import timeline
 from .admission import is_admitted
+from .cadence import awaiting_first_touch
 from .contracts import Contact, TenantSettings
 from .voice_settings import (
     DAYS,
@@ -139,6 +142,8 @@ def gate(
         return _no(f"whatsapp_{whatsapp.status or 'unknown'}")
     if not whatsapp.handle:
         return _no("no_handle")
+    if awaiting_first_touch(whatsapp):  # imported: Rudi's first message comes first
+        return _no("not_introduced")
     if voice is None or consent_of(voice) != GRANTED:
         return _no("no_consent")
     if voice.status != "active":

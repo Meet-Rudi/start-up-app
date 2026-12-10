@@ -7,7 +7,9 @@ Run on the operator's machine, always with the rudi-deployer profile (any other 
     python tools/edge_tenant.py bootstrap <slug> --request <prs_…> --sender <+E.164> [--default-locale nl]
     python tools/edge_tenant.py templates <slug> --check-in <locale>=<HX…>[:<template_key>] ...
                                           [--var <locale>:<name>=<value> ...]
-                                          [--purpose check_in|check_in_no_goal]
+                                          [--purpose check_in|check_in_no_goal|first_touch|
+                                                     re_engagement]
+                                          (--template is the same flag as --check-in)
     python tools/edge_tenant.py admission <slug> open|enrolled
     python tools/edge_tenant.py pause <slug> [--checkins-only]
     python tools/edge_tenant.py unpause <slug> [--checkins-only]
@@ -16,6 +18,23 @@ Run on the operator's machine, always with the rudi-deployer profile (any other 
                                        [--alert-hours HH:MM-HH:MM | --any-hour]
                                        [--on <kind> ...] [--off <kind> ...]
     python tools/edge_tenant.py show <slug>
+    python tools/edge_tenant.py days <slug> all|weekdays|mon,tue,…
+    python tools/edge_tenant.py re-engagement <slug> [--after-days N] [--max N]
+                                              [--window HH:MM-HH:MM | --contact-hours] | --off
+    python tools/edge_tenant.py first-contact <slug> person_first|rudi_first [--org-name NAME]
+    python tools/edge_tenant.py first-message <slug> [--text <locale>=<text> ...]
+                                              [--clear <locale> ...] [--org-name NAME]
+    python tools/edge_tenant.py import <slug> <file.csv> [--dry-run]
+
+days, re-engagement, first-contact, first-message (docs/platform/edge.md §5, "Outreach"): the days
+Rudi reaches out, the nudges when someone goes quiet, who writes first and the reply a new
+contact gets when they write first ({org} = the organisation's name, org_name). The first_touch
+and re_engagement templates are set with `templates --purpose first_touch|re_engagement`.
+
+import: the tenant's participants from a local CSV (columns number, locale, form_version,
+recorded_at, calls), checked here first, then sent to the edge's admin function
+(`import_contacts`) in batches. The file must lie outside the repository or in a folder git
+ignores (imports/); numbers are printed masked only, and only for rows with a problem.
 
 alerts (docs/platform/edge.md, "Alerts and hand-back"): where escalation e-mails go (the tenant
 team's address; none: Rudi support), the hand-over line's team name and response time per
@@ -45,8 +64,11 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import datetime
 import json
 import os
+import re
+import subprocess
 import sys
 from collections.abc import Callable, Iterable, Mapping
 from types import ModuleType
@@ -63,11 +85,18 @@ import rudi_tenants
 from audit import Audit
 from prospects import Prospects
 from registry import Registry, RegistryError
+from rudi_platform import naming
+from rudi_platform.edge import outreach
 from rudi_platform.edge.contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
+    FIRST_CONTACTS,
+    PERSON_FIRST,
+    RUDI_FIRST,
+    WEEKDAYS,
     Cadence,
     EscalationSettings,
+    ReEngagement,
     Route,
     TemplateRef,
     TenantIdentity,
@@ -79,8 +108,12 @@ from rudi_platform.edge.settings import (
     CHECK_IN_NO_GOAL,
     CHECK_IN_PURPOSES,
     E164_RE,
+    FIRST_TOUCH,
     GOAL_TOKEN,
+    ORG_TOKEN,
+    OUTREACH_PURPOSES,
     PERSONA_TOKEN,
+    RE_ENGAGEMENT,
     SettingsError,
     identity_from_dict,
     identity_key,
@@ -246,8 +279,27 @@ def build_settings(
         checkins_paused=old.checkins_paused if old is not None else False,
         alert_email=old.alert_email if old is not None else "",
         escalation=escalation,
+        **_outreach_kept(old, mod, locales),
     )
     return new, _settings_changes(old, new)
+
+
+def _outreach_kept(
+    old: TenantSettings | None, mod: ModuleType, locales: tuple[str, ...]
+) -> dict[str, Any]:
+    """Who writes first, the first message, nudges: what is there (languages no longer served
+    dropped). The organisation's name defaults to the module's TENANT_NAME."""
+    org_name = (old.org_name if old is not None else "") or str(
+        getattr(mod, "TENANT_NAME", "") or ""
+    )
+    if old is None:
+        return {"org_name": org_name}
+    return {
+        "org_name": org_name,
+        "first_contact": old.first_contact,
+        "first_message": {k: v for k, v in old.first_message.items() if k in locales},
+        "re_engagement": old.re_engagement,
+    }
 
 
 def _settings_changes(old: TenantSettings | None, new: TenantSettings) -> list[str]:
@@ -345,6 +397,180 @@ def apply_alerts(s: TenantSettings, args: argparse.Namespace) -> TenantSettings:
         email = str(args.alert_email).strip()
     return dataclasses.replace(s, alert_email=email, escalation=dataclasses.replace(
         e, team_name=team, response_text=when, alert_hours=hours, kinds=kinds))
+
+
+# ------------------------------------------------------------------------- pure: outreach
+WORKDAYS = WEEKDAYS[:5]
+
+
+def parse_days(value: str) -> tuple[str, ...]:
+    """`all`, `weekdays` or a comma list (mon,tue,…) as cadence.days, in week order."""
+    text = str(value or "").strip().lower()
+    if text == "all":
+        return WEEKDAYS
+    if text == "weekdays":
+        return WORKDAYS
+    days = [d.strip() for d in text.split(",") if d.strip()]
+    unknown = [d for d in days if d not in WEEKDAYS]
+    if not days or unknown:
+        raise ToolError(
+            f"days {value!r}: give all, weekdays or a list of {','.join(WEEKDAYS)}"
+        )
+    return tuple(d for d in WEEKDAYS if d in days)
+
+
+def _hours_arg(value: str, flag: str) -> tuple[str, str]:
+    start, sep, end = str(value or "").partition("-")
+    if not sep:
+        raise ToolError(f"{flag} {value!r}: expected HH:MM-HH:MM")
+    return (start.strip(), end.strip())
+
+
+def apply_re_engagement(s: TenantSettings, args: argparse.Namespace) -> TenantSettings:
+    """`re-engagement`'s flags over the current policy (or the defaults: after 2 days, the
+    contact hours, at most twice); --off removes it (no nudges)."""
+    if args.off:
+        return dataclasses.replace(s, re_engagement=None)
+    base = s.re_engagement or ReEngagement()
+    window = base.window
+    if args.contact_hours:
+        window = None
+    elif args.window:
+        window = _hours_arg(args.window, "--window")
+    return dataclasses.replace(
+        s,
+        re_engagement=ReEngagement(
+            after_days=base.after_days if args.after_days is None else args.after_days,
+            window=window,
+            max_nudges=base.max_nudges if args.max is None else args.max,
+        ),
+    )
+
+
+def apply_first_message(s: TenantSettings, args: argparse.Namespace) -> TenantSettings:
+    """`first-message`'s --text / --clear per language, and --org-name."""
+    texts = parse_texts(args.text or [], "--text", s.tenant_slug, s.locales)
+    clear = set(args.clear or [])
+    if clear & set(texts):
+        raise ToolError(
+            f"--text and --clear both name {', '.join(sorted(clear & set(texts)))}"
+        )
+    merged = {**s.first_message, **texts}
+    for loc in clear:
+        merged.pop(loc, None)
+    return _with_org(dataclasses.replace(s, first_message=merged), args.org_name)
+
+
+def _with_org(s: TenantSettings, org_name: str | None) -> TenantSettings:
+    if org_name is None:
+        return s
+    return dataclasses.replace(s, org_name=org_name.strip())
+
+
+def outreach_lines(s: TenantSettings) -> list[str]:
+    """What the outreach settings come to, for the operator."""
+    r = s.re_engagement
+    hours = f"{s.cadence.hours[0]}-{s.cadence.hours[1]} {s.timezone}"
+    lines = [
+        f"days          : {','.join(s.cadence.days)}, {hours}",
+        f"first contact : {s.first_contact}"
+        + (
+            " (first touches to imported people)"
+            if s.first_contact == RUDI_FIRST
+            else " (people write first)"
+        ),
+        f"org name      : {s.org_name or '(none)'}",
+    ]
+    if r is None:
+        lines.append("re-engagement : off (the cadence alone)")
+    else:
+        window = f"{r.window[0]}-{r.window[1]}" if r.window else "the contact hours"
+        lines.append(
+            f"re-engagement : after {r.after_days} day(s) of silence, {window}, "
+            f"at most {r.max_nudges} nudge(s), then wait"
+        )
+    for loc in s.locales:
+        own = "own text" if s.first_message.get(loc) else "the clone's greeting"
+        ready = [p for p in OUTREACH_PURPOSES if loc in s.templates.get(p, {})]
+        lines.append(
+            f"@{loc}           : first message: {own}; templates: "
+            + (", ".join(ready) if ready else "none")
+        )
+    return lines + missing_outreach(s)
+
+
+def missing_outreach(s: TenantSettings) -> list[str]:
+    """The outreach templates the settings need and do not have (nothing is sent there)."""
+    r = s.re_engagement
+    missing = [
+        f"{p}@{loc}"
+        for p, needed in (
+            (FIRST_TOUCH, s.first_contact == RUDI_FIRST),
+            (RE_ENGAGEMENT, bool(r and r.max_nudges)),
+        )
+        if needed
+        for loc in s.locales
+        if loc not in s.templates.get(p, {})
+    ]
+    if not missing:
+        return []
+    line = f"  no template yet for {', '.join(missing)}: nothing is sent there "
+    return [line + "(set it with templates --purpose)"]
+
+
+def check_import_file(path: str, run: Callable[..., Any] = subprocess.run) -> str:
+    """The contact list's full path, if it cannot be committed: outside the repository, or in
+    a path git ignores (imports/, *.contacts.csv). Anything else is refused before it is read."""
+    full = os.path.abspath(path)
+    if not os.path.isfile(full):
+        raise ToolError(f"no file {path}")
+    try:
+        inside = os.path.commonpath(
+            [os.path.normcase(full), os.path.normcase(ROOT)]
+        ) == os.path.normcase(ROOT)
+    except ValueError:  # another drive
+        inside = False
+    if inside:
+        done = run(
+            ["git", "-C", ROOT, "check-ignore", "-q", full],
+            capture_output=True,
+            check=False,
+        )
+        if done.returncode != 0:
+            raise ToolError(
+                "the contact list lies in the repository where git could commit it: move it "
+                "outside the repository or into imports/ (git ignores that folder)"
+            )
+    return full
+
+
+def check_rows(
+    rows: list[dict[str, Any]],
+    row_numbers: list[int],
+    locales: tuple[str, ...],
+    timezone: str,
+    now: datetime.datetime,
+) -> list[str]:
+    """The admin function's own checks over the whole file, batch by batch, plus a number
+    twice in different batches; problems by file row, numbers masked."""
+    problems: list[str] = []
+    size = outreach.IMPORT_BATCH
+    for start in range(0, len(rows), size):
+        chunk = rows[start : start + size]
+        _entries, found = outreach.parse_entries(chunk, locales, timezone, now)
+        problems += outreach.problems_by_row(
+            found, chunk, row_numbers[start : start + size]
+        )
+    first: dict[str, int] = {}
+    for i, row in enumerate(rows):
+        number = str(row.get("number") or "")
+        j = first.setdefault(number, i)
+        if j != i and j // size != i // size:  # the same batch: parse_entries said so
+            problems.append(
+                f"row {row_numbers[i]} ({outreach.mask_number(number)}): the same number as "
+                f"row {row_numbers[j]}"
+            )
+    return problems
 
 
 # --------------------------------------------------------------------------------- pure: routes
@@ -570,7 +796,7 @@ def cmd_templates(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
         return dataclasses.replace(s, templates=templates)
 
     _old, new = change_settings(docs, args.slug, fn)
-    for p in CHECK_IN_PURPOSES:
+    for p in CHECK_IN_PURPOSES + OUTREACH_PURPOSES:
         for loc, t in sorted(new.templates.get(p, {}).items()):
             print(f"{p}@{loc}: {t.content_sid} as {t.template_key}"
                   + (f", variables {dict(sorted(t.variables.items()))}" if t.variables else ""))
@@ -585,6 +811,8 @@ def cmd_templates(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
         print(f"  {', '.join(goal_only)}: people with no goal yet get no check-in out of the "
               f"window (the {CHECK_IN} template needs {GOAL_TOKEN}; no {CHECK_IN_NO_GOAL} "
               "template)")
+    for line in missing_outreach(new):
+        print(line)
 
 
 def cmd_admission(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
@@ -630,6 +858,155 @@ def cmd_alerts(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
         else:
             print(f"hand-over @{loc}    : none (give --team {loc}=… and --when {loc}=…); a "
                   "request for a person gets Rudi's usual reply there")
+
+
+def cmd_days(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    days = parse_days(args.days)
+    old, new = change_settings(
+        docs,
+        args.slug,
+        lambda s: dataclasses.replace(
+            s, cadence=dataclasses.replace(s.cadence, days=days)
+        ),
+    )
+    print(f"days: {','.join(old.cadence.days)} -> {','.join(new.cadence.days)}")
+    print(
+        "  check-ins, nudges and first touches go out on these days only, "
+        f"{new.cadence.hours[0]}-{new.cadence.hours[1]} {new.timezone}; calls keep their own "
+        "days (voice settings)"
+    )
+
+
+def cmd_re_engagement(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    _old, new = change_settings(docs, args.slug, lambda s: apply_re_engagement(s, args))
+    for line in outreach_lines(new):
+        print(line)
+
+
+def cmd_first_contact(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    _old, new = change_settings(
+        docs,
+        args.slug,
+        lambda s: _with_org(
+            dataclasses.replace(s, first_contact=args.mode), args.org_name
+        ),
+    )
+    for line in outreach_lines(new):
+        print(line)
+    if new.first_contact == PERSON_FIRST:
+        print(
+            "  imported people are admitted and write in themselves; no first touch is sent"
+        )
+
+
+def cmd_first_message(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
+    _edge_module(args.slug)
+    if not (args.text or args.clear or args.org_name is not None):
+        raise ToolError("give --text <locale>=<text>, --clear <locale> or --org-name")
+    _old, new = change_settings(docs, args.slug, lambda s: apply_first_message(s, args))
+    for loc in new.locales:
+        text = new.first_message.get(loc, "")
+        if text:
+            print(f"first message @{loc}: {text.replace(ORG_TOKEN, new.org_name)!r}")
+    for line in outreach_lines(new):
+        print(line)
+
+
+IMPORT_COUNTS = ("created", "known", "upgraded", "first_touch_due", "calls_flagged")
+_DIGITS = re.compile(r"\+?\d[\d\s]{6,}\d")
+
+
+def _scrubbed(value: Any) -> str:
+    """An admin answer's detail as it may be printed: any run of digits long enough to be a
+    number masked."""
+    return _DIGITS.sub("…", str(value or ""))[:300]
+
+
+def _batch_refused(
+    answer: Mapping[str, Any],
+    b: int,
+    batches: int,
+    chunk: list[dict[str, Any]],
+    row_numbers: list[int],
+) -> str:
+    """The admin function's refusal of batch b, by file row (numbers masked)."""
+    lines = [f"batch {b} of {batches} refused: {answer.get('error', 'failed')}"]
+    found = [str(p) for p in answer.get("problems") or []]
+    if found:
+        lines += outreach.problems_by_row(found, chunk, row_numbers)
+    elif answer.get("detail"):
+        lines.append(_scrubbed(answer.get("detail")))
+    if b > 1:
+        lines.append(
+            f"batches 1-{b - 1} were imported; the same command again finds those people "
+            "known and sends nothing twice"
+        )
+    return "\n   ".join(lines)
+
+
+def _read_text(path: str) -> str:
+    with open(path, encoding="utf-8-sig") as fh:  # a spreadsheet's BOM is dropped
+        return fh.read()
+
+
+def cmd_import(
+    args: argparse.Namespace,
+    invoke: Callable[[dict[str, Any]], dict[str, Any]] | None,
+    run: Callable[..., Any] = subprocess.run,
+    read: Callable[[str], str] = _read_text,
+) -> None:
+    """Check the CSV here, then send it to the admin function's import_contacts in batches
+    (invoke None: --dry-run, nothing sent). Prints counts and usr_ ids; a number only masked,
+    and only on a row with a problem."""
+    mod = _edge_module(args.slug)
+    path = check_import_file(args.file, run)
+    rows, row_numbers, problems = outreach.csv_rows(read(path))
+    if not problems:
+        values = _module_values(mod, args.slug)
+        now = datetime.datetime.now(datetime.UTC)
+        problems = check_rows(
+            rows, row_numbers, values["locales"], values["timezone"], now
+        )
+    if problems:
+        raise ToolError(
+            f"refused, nothing was sent ({len(problems)} problem(s)):\n   "
+            + "\n   ".join(problems)
+        )
+    size = outreach.IMPORT_BATCH
+    starts = list(range(0, len(rows), size))
+    print(f"{len(rows)} contact(s) checked: {len(starts)} batch(es) of at most {size}")
+    if invoke is None:
+        print("  --dry-run: nothing was sent")
+        return
+    totals = dict.fromkeys(IMPORT_COUNTS, 0)
+    first_contact = ""
+    for b, start in enumerate(starts, 1):
+        chunk = rows[start : start + size]
+        answer = invoke(
+            {"action": "import_contacts", "tenant": args.slug, "contacts": chunk}
+        )
+        if not answer.get("ok"):
+            raise ToolError(
+                _batch_refused(answer, b, len(starts), chunk, row_numbers[start:])
+            )
+        for key in IMPORT_COUNTS:
+            totals[key] += int(answer.get(key) or 0)
+        first_contact = str(answer.get("first_contact") or first_contact)
+        for user in answer.get("users") or []:
+            i = int(user.get("entry", -1))
+            row = row_numbers[start + i] if 0 <= i < len(chunk) else "?"
+            print(f"  row {row}: {user.get('user_id')} {user.get('outcome')}")
+    print(", ".join(f"{k.replace('_', ' ')} {v}" for k, v in totals.items()))
+    if totals["first_touch_due"]:
+        if first_contact == RUDI_FIRST:
+            print("  Rudi writes first: the scheduler sends the first touch on the next "
+                  "allowed day, within the contact hours")  # fmt: skip
+        else:
+            print(f"  {args.slug} is {first_contact or PERSON_FIRST}: no first touch is sent "
+                  "until first-contact rudi_first")  # fmt: skip
 
 
 def cmd_show(args: argparse.Namespace, docs: Docs, s3: Any, cfn: Any = None) -> None:
@@ -681,16 +1058,35 @@ def _parser() -> argparse.ArgumentParser:
     b.add_argument("--request", required=True, help="the tenant's sent request, prs_…")
     b.add_argument("--sender", required=True, help="our WhatsApp number for it, +E.164")
     b.add_argument("--default-locale", help="the language for people whose language is unknown")
-    t = sub.add_parser("templates", help="approved out-of-window check-in templates")
+    t = sub.add_parser(
+        "templates", help="approved templates: check-ins, first touch, nudges"
+    )
     t.add_argument("slug")
-    t.add_argument("--check-in", action="append", metavar="LOCALE=HX…[:KEY]")
-    t.add_argument("--var", action="append", metavar="LOCALE:NAME=VALUE",
-                   help=f"a fixed text, {PERSONA_TOKEN} or {GOAL_TOKEN} (the person's goal, "
-                        "filled in per message; not in a check_in_no_goal template); never "
-                        "personal data itself")
-    t.add_argument("--purpose", choices=CHECK_IN_PURPOSES, default=CHECK_IN,
-                   help=f"{CHECK_IN} (default; tried first) or {CHECK_IN_NO_GOAL} (used when "
-                        f"the {CHECK_IN} template cannot be filled, e.g. no goal yet)")
+    t.add_argument(
+        "--check-in",
+        "--template",
+        dest="check_in",
+        action="append",
+        metavar="LOCALE=HX…[:KEY]",
+        help="the template for --purpose, per language",
+    )
+    t.add_argument(
+        "--var",
+        action="append",
+        metavar="LOCALE:NAME=VALUE",
+        help=f"a fixed text, {PERSONA_TOKEN}, {ORG_TOKEN} (the organisation's name, "
+        f"org_name) or {GOAL_TOKEN} (the person's goal, filled in per message; "
+        f"not in a {CHECK_IN_NO_GOAL} or {FIRST_TOUCH} template); never "
+        "personal data itself",
+    )
+    t.add_argument(
+        "--purpose",
+        choices=CHECK_IN_PURPOSES + OUTREACH_PURPOSES,
+        default=CHECK_IN,
+        help=f"{CHECK_IN} (default; tried first), {CHECK_IN_NO_GOAL} (used when "
+        f"the {CHECK_IN} template cannot be filled, e.g. no goal yet), "
+        f"{FIRST_TOUCH} (Rudi writes first) or {RE_ENGAGEMENT} (the nudge)",
+    )
     a = sub.add_parser("admission", help="open: anyone who writes; enrolled: invitation code")
     a.add_argument("slug")
     a.add_argument("mode", choices=("open", "enrolled"))
@@ -718,6 +1114,71 @@ def _parser() -> argparse.ArgumentParser:
                     help="recorded only: no e-mail, no hand-over line (not safety)")
     s = sub.add_parser("show", help="identity, settings and route (our number masked)")
     s.add_argument("slug")
+    d = sub.add_parser(
+        "days", help="the days check-ins, nudges and first touches go out"
+    )
+    d.add_argument("slug")
+    d.add_argument("days", help=f"all, weekdays or a list such as {','.join(WORKDAYS)}")
+    r = sub.add_parser("re-engagement", help="nudges when someone goes quiet")
+    r.add_argument("slug")
+    r.add_argument("--off", action="store_true", help="no nudges (the cadence alone)")
+    r.add_argument(
+        "--after-days",
+        type=int,
+        metavar="N",
+        help="days of silence before the first nudge (1-14; default 2)",
+    )
+    r.add_argument(
+        "--max",
+        type=int,
+        metavar="N",
+        help="nudges at most until the person writes again (0-5; default 2)",
+    )
+    window = r.add_mutually_exclusive_group()
+    window.add_argument(
+        "--window",
+        metavar="HH:MM-HH:MM",
+        help="local hours for nudges, inside the contact hours",
+    )
+    window.add_argument(
+        "--contact-hours",
+        action="store_true",
+        help="nudges in the contact hours (the default)",
+    )
+    fc = sub.add_parser("first-contact", help="who writes first")
+    fc.add_argument("slug")
+    fc.add_argument("mode", choices=FIRST_CONTACTS)
+    fc.add_argument("--org-name", help="the organisation's name ({org})")
+    fm = sub.add_parser(
+        "first-message", help="Rudi's reply to a new contact's first message"
+    )
+    fm.add_argument("slug")
+    fm.add_argument(
+        "--text",
+        action="append",
+        metavar="LOCALE=TEXT",
+        help=f"says Rudi is an AI, names the organisation ({ORG_TOKEN}), ends "
+        "with a question",
+    )
+    fm.add_argument(
+        "--clear",
+        action="append",
+        metavar="LOCALE",
+        help="back to the clone's own greeting there",
+    )
+    fm.add_argument("--org-name", help="the organisation's name ({org})")
+    im = sub.add_parser(
+        "import", help="the tenant's participants from a CSV (numbers masked)"
+    )
+    im.add_argument("slug")
+    im.add_argument(
+        "file",
+        help=f"CSV with the columns {','.join(outreach.CSV_COLUMNS)}, "
+        "outside the repository or in imports/",
+    )
+    im.add_argument(
+        "--dry-run", action="store_true", help="check the file only, send nothing"
+    )
     return p
 
 
@@ -742,17 +1203,59 @@ def _guarded(s3: Any) -> None:
                         "python -m pip install --upgrade boto3")
 
 
-COMMANDS = {"bootstrap": cmd_bootstrap, "templates": cmd_templates, "admission": cmd_admission,
-            "pause": cmd_pause, "unpause": cmd_pause, "alerts": cmd_alerts}
+COMMANDS = {
+    "bootstrap": cmd_bootstrap,
+    "templates": cmd_templates,
+    "admission": cmd_admission,
+    "pause": cmd_pause,
+    "unpause": cmd_pause,
+    "alerts": cmd_alerts,
+    "days": cmd_days,
+    "re-engagement": cmd_re_engagement,
+    "first-contact": cmd_first_contact,
+    "first-message": cmd_first_message,
+}
+
+
+def _admin_invoker(session: Any) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """The edge's admin function, invoked directly; its answer as a dict."""
+    from botocore.config import Config
+
+    lam = session.client(
+        "lambda", config=Config(read_timeout=90, retries={"max_attempts": 0})
+    )
+    name = naming.tenant_name(STAGE, CELL, "edge-whatsapp-admin")
+
+    def invoke(payload: dict[str, Any]) -> dict[str, Any]:
+        resp = lam.invoke(FunctionName=name, InvocationType="RequestResponse",
+                          Payload=json.dumps(payload).encode("utf-8"))  # fmt: skip
+        body = resp["Payload"].read()
+        if resp.get("FunctionError"):
+            try:
+                kind = str(json.loads(body).get("errorType") or "")
+            except (ValueError, AttributeError):
+                kind = ""
+            return {"ok": False, "error": f"the admin function failed {kind}".strip()}
+        answer = json.loads(body or b"{}")
+        return (
+            answer if isinstance(answer, dict) else {"ok": False, "error": "no answer"}
+        )
+
+    return invoke
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     try:
+        if args.command == "import" and args.dry_run:
+            cmd_import(args, None)  # the file only: no AWS
+            return 0
         session = _session(args.profile)
         s3 = session.client("s3")
         docs = Docs(s3, BUCKET)
-        if args.command == "show":
+        if args.command == "import":
+            cmd_import(args, _admin_invoker(session))
+        elif args.command == "show":
             cmd_show(args, docs, s3, session.client("cloudformation"))
         else:
             _guarded(s3)

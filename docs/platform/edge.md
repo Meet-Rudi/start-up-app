@@ -35,7 +35,7 @@ Data bucket `meetrudi-ai-data-{account}` (keys via `naming.tenant_s3_key` / `pla
 
 ```
 platform/edge/routes.json                          our address -> tenant + clone (has our number: config, never git)
-tenants/{slug}/config/settings.json                TenantSettings (sender, locales, admission, templates, cadence, models)
+tenants/{slug}/config/settings.json                TenantSettings (sender, locales, admission, templates, cadence and its days, models, who writes first, first message, re-engagement)
 tenants/{slug}/config/identity.json                TenantIdentity (ten_ from the cockpit record, cln_, cvr_, content hash)
 tenants/{slug}/assets/…                            the clone's assets (about, guidance), uploaded from packages/rudi_tenants/content/{slug}/
 tenants/{slug}/enrolment/codes/{CODE}.json         invitation codes (no personal data)
@@ -147,7 +147,8 @@ only what they wrote since is mirrored.
 4. `usr_` = `pseudonym_id(salt, "whatsapp", E.164, scope=clone_id)`.
 5. Admission: an invitation code in the text admits (`code`, consent recorded `operator`);
    `admission = "open"` admits anyone (`open`); otherwise one fixed reply per 24 h, no AI.
-   When a tenant switches to `enrolled`, contacts admitted via `open` need a code too.
+   When a tenant switches to `enrolled`, contacts admitted via `open` need a code too. Someone
+   the operator imported (`import_contacts`, below) is admitted already (`operator`).
 6. Record the inbound message; window = last inbound + 24 h. Frozen/stopped/paused → no AI reply.
    Non-text → a fixed "text only" reply.
 7. De-identify and run the turn exactly as CM's platform path does (`chat_engine._on_platform`).
@@ -160,23 +161,138 @@ only what they wrote since is mirrored.
    An escalation (§6) is detected after admission, once the objection gate has had its say
    (a halt that is also a safety message still gets the crisis signposting).
 8. Restore names, send from `settings.sender`, record the reply, turn, state, vault, locale,
-   commitment time and the next check-in.
+   commitment time and the next check-in. **The person writes first:** a new contact's first
+   reply is the tenant's `first_message` for their language (`{org}` filled in) when it has
+   one, in place of the clone's canned greeting, and it is also what Rudi said in the model's
+   copy of the conversation; a language without one keeps the clone's greeting.
 
 **Check-ins** (scheduler → queue → processor): every 30 minutes the scheduler reads each tenant's
 contacts and enqueues `{"kind": "check_in", "tenant": slug, "user_id": usr_…}` for those due,
 with the same group id as inbound, so a check-in never races a reply. The processor re-checks:
 inside the window → a generated opening (`TurnEngine.open`); outside → the approved re-addressing
 template for the contact's language (settings), recorded with its `template_key`; no template for
-that language → skip and log. Due means: local time inside `cadence.hours`; at least
-`min_gap_hours` since the last message either way; at most `per_week_max` check-ins in the ISO
-week; a recorded commitment time comes first.
+that language → skip and log. Due means: local time inside `cadence.hours`, on one of
+`cadence.days`; at least `min_gap_hours` since the last message either way; at most
+`per_week_max` check-ins in the ISO week; a recorded commitment time comes first. The same job
+carries the two other proactive kinds below; `edge/cadence.py` plans all four
+(`commitment`, `cadence`, `nudge`, `first_touch`) and the dedupe id names the kind.
+
+Rules for every proactive message (check-in, nudge, first touch):
+
+- **Days and hours.** Only on the tenant's `cadence.days`, inside its hours, in its time zone
+  (the contact's own zone when it has one). That holds for a commitment follow-up too: a promise
+  falling on a day off waits for the next allowed day, if the 24-hour window is still open then.
+- **One a day.** At most one proactive message per person per local day: nothing goes on a day
+  one went already, or a check-in call connected. The one exception is a commitment follow-up,
+  Rudi keeping a promise made in a live conversation. With `min_gap_hours` of 24 or more (the
+  default is 48) this changes nothing for an existing tenant.
+- **The week.** Nudges and first touches are recorded in `proactive_sent` like check-ins, so each
+  counts against `per_week_max`.
+
+**Re-engagement nudges** (`settings.re_engagement`; absent or null: none, the cadence alone).
+Once a person has been quiet for `after_days` days (no message and no connected call from them),
+the nudges *replace* the cadence's check-ins: a cadence check-in that would fall at or after that
+moment is not planned, so a quiet person never gets a nudge and a check-in. A nudge is due
+`after_days` after the last message either way (theirs, Rudi's reply, or the previous nudge),
+inside the nudge window (`window`; null: the contact hours), on an allowed and free day. After
+`max_nudges` nudges since they last wrote Rudi waits (`max_nudges` 0: no nudge, just wait);
+their next message starts the count again. Nudges have their own cap, so the cadence's
+three-unanswered dormancy rule does not stop them. A nudge is always the approved
+`re_engagement` template for the person's language (`{org}` and `{persona_name}` may be filled
+in): `after_days` is at least one day, so the 24-hour window has always closed and there is no
+in-window nudge. No template for the language: nothing is sent and one structured log line
+(`no_template`, with tenant, user id, locale and purpose) is written. A sent nudge is noted in
+the contact's `extra["nudges"]`.
+
+**Rudi writes first** (`settings.first_contact = "rudi_first"`). The operator imports the
+tenant's participants, enrolled on the tenant's own consent form, with `import_contacts`. Each
+new contact gets the marker `extra["first_touch"] = {"status": "due", "since": …}`. The scheduler
+plans one first touch on an allowed, free day, at the person's spread time in the contact hours,
+and sends the approved `first_touch` template for their language once (variable 1 is the
+organisation's name, `{org}` = `org_name`). After a successful send the marker becomes
+`{"status": "sent", "sent_at", "template_key"}`. The conversation's state then starts as the
+clone's greeting would (`TurnEngine.open`), with the tenant's `first_message` as what Rudi said
+when it has one, so the person's answer goes straight into the conversation without a second
+greeting. A failed send is tried again on the next runs; after 3 failed tries the marker becomes
+`failed` and one log line (`first_touch_given_up`) is written. No template for the language:
+nothing is sent and one log line. Nobody who has never written gets anything else: no nudge, no
+check-in, and no call (the call placer's gate says `not_introduced` until they have written or
+the first touch went). With `person_first` (the default) the marker is set all the same, but no
+first touch goes; imported people are admitted and simply write in. A later switch to
+`rudi_first` reaches those who have not written yet.
+
+**Outreach settings** (`settings.json`, written by `tools/edge_tenant.py`, checked by
+`edge/settings.py`; each one absent gives today's behaviour):
+
+| Key | Default | What it does |
+|---|---|---|
+| `cadence.days` | all seven days | `["mon", …, "sun"]`: the days any proactive message may go |
+| `org_name` | "" (bootstrap: the module's `TENANT_NAME`) | the organisation's name as participants know it: `{org}` in `first_message` and in template variables; one line, at most 80 characters |
+| `first_contact` | `"person_first"` | or `"rudi_first"`: send the first touch to imported people |
+| `first_message` | `{}` | locale → the reply to a new contact's first message. Checked: it says Rudi is an AI, names the organisation (`{org}` or the name), ends with a question (emoji after the `?` are fine), holds no placeholder but `{org}`, at most 320 characters filled in |
+| `re_engagement` | null | `{"after_days": 1–14, "window": ["HH:MM", "HH:MM"] or null, "max_nudges": 0–5}`; the window lies inside `cadence.hours` and inside 08:00–21:00 (never at night); with no window the contact hours themselves must lie inside 08:00–21:00 |
+| `templates.first_touch`, `templates.re_engagement` | none | one approved template per language; a `first_touch` template carries no `{goal}` (no goal is known yet) |
+
+**Template drafts (draft, not submitted).** Nothing has been created in Twilio or submitted to
+Meta. `{{1}}` is the organisation's display name (`{org}`); the first-touch text is the welcome
+zone's "explains the programme" greeting, the nudge its "gentle check".
+
+| Name | Language | Purpose | Body |
+|---|---|---|---|
+| `rudi_first_touch_en` | en | `first_touch` | 👋 Hi, I'm Rudi, an AI coach (not a person) in {{1}}'s healthy-lifestyle programme. Between your appointments I help you follow through on the plan you made with your care team. What would you like to work on first? |
+| `rudi_first_touch_nl` | nl | `first_touch` | 👋 Hoi, ik ben Rudi, een AI-coach (geen mens) in het programma voor een gezonde levensstijl van {{1}}. Tussen je afspraken door help ik je om vol te houden wat je met je zorgteam hebt afgesproken. Waar wil je eerst aan werken? |
+| `rudi_nudge_check_en` | en | `re_engagement` | Hi, it's Rudi 👋 Just checking in: how is your plan going this week? One word is enough. |
+| `rudi_nudge_check_nl` | nl | `re_engagement` | Hoi, met Rudi 👋 Even checken: hoe gaat het deze week met je plan? Eén woord is genoeg. |
+
+Once approved, they are set with `templates --purpose first_touch` (with `--var <locale>:1={org}`)
+and `templates --purpose re_engagement` (services/edge-whatsapp/README.md). Set `first_message`
+to the first-touch text too, so the conversation's history holds what the person saw.
+
+**Calls and days.** Check-in calls keep their own days (`voice.json` `days`, default Monday to
+Friday) and do not read `cadence.days`; a call that connects counts as the day's proactive
+message and as one of the week's check-ins.
 
 **Admin** (direct invoke): `list_templates` (Twilio Content API, approved ones, with languages and
 variables), `create_template` (a `twilio/text` template; with `"submit": true` also asks WhatsApp to
 approve it), `submit_template`, `template_status` (WhatsApp's approval status and rejection
-reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `check_tenant`,
-`index_escalations` (the tenant's escalation index from the records, §6),
+reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `import_contacts`,
+`check_tenant`, `index_escalations` (the tenant's escalation index from the records, §6),
 `simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail), `forget`.
+
+`import_contacts` takes the tenant's participants, at most 100 per call (the operator tool sends
+a larger file in batches of 50):
+
+```json
+{"action": "import_contacts", "tenant": "healthiest",
+ "contacts": [{"number": "+32470000001", "locale": "nl",
+               "consent": {"form_version": "hc-consent-3", "recorded_at": "2026-12-01",
+                           "calls": true}}]}
+```
+
+Every entry is checked before anything is written; one wrong entry refuses the call
+(`"error": "bad_contacts"`, problems by position, never a number): E.164 numbers only (no
+simulate `+1000`/`+999` numbers, no number twice), a served locale, a form version, a consent time
+(`recorded_at`: an ISO date, midnight in the tenant's time zone, or a date and time; not in the
+future) and `calls` true or false; no other field (no names). Per person, idempotent:
+
+- **created:** the contact is made exactly as a first message makes it (the same `usr_`, a new
+  `cnv_`, the tenant's time zone), admitted `operator`, with the first-touch marker; the consent is
+  recorded (`health-data`, recorded `operator`, the entry's form version and time). With
+  `calls: true` an invitation code is minted for them, already used by them (`origin: "import"`,
+  never shown to anyone), with a pending call flag: the call placer records the calls consent
+  and makes their voice conversation exactly as for a flagged code.
+- **known:** already there (imported before, or they wrote, or they were admitted with a code):
+  nothing changes, nothing is sent again, no second consent record. A change of a known person's
+  calls consent goes through the voice admin's `enable_calls` / `disable_calls`
+  ([edge-voice.md](edge-voice.md)).
+- **upgraded:** there and active, but admitted only by an open tenant: now admitted `operator`,
+  the consent recorded, calls flagged when asked; no first touch (they have written).
+
+The answer holds counts (`received`, `created`, `known`, `upgraded`, `first_touch_due`,
+`calls_flagged`), the tenant's `first_contact` and, per entry, its position, `usr_` id and
+outcome. Numbers go to the contact record only (S3 under the tenant's key; PlanetScale only
+encrypted, `runtime_handles.value_enc`), never to a log line, an answer or a plain record; they
+leave AWS only to Twilio, to send.
 Template names are lowercase letters, digits and `_`; categories `UTILITY`, `MARKETING`,
 `AUTHENTICATION`; placeholders `{{1}}`…`{{n}}` without gaps, each with a sample in `variables`:
 

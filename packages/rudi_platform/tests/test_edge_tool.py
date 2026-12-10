@@ -524,5 +524,303 @@ class StackNamesTest(unittest.TestCase):
                          [naming.tenant_secret_path("prod", tenant, "pseudonym-salt")])
 
 
+# ------------------------------------------------------------------------------ outreach
+FIRST = (
+    "Hi, I'm Rudi, an AI coach (not a person) at {org}. What would you like to work on "
+    "first?"
+)
+PERSON = "+32490000303"  # synthetic participants
+OTHER = "+32490000404"
+CSV_HEADER = "number,locale,form_version,recorded_at,calls"
+
+
+def outreach_args(**fields: Any) -> argparse.Namespace:
+    base = {
+        "slug": "healthiest",
+        "off": False,
+        "after_days": None,
+        "max": None,
+        "window": None,
+        "contact_hours": False,
+        "text": None,
+        "clear": None,
+        "org_name": None,
+    }
+    return argparse.Namespace(**(base | fields))
+
+
+class OutreachCommandsTest(unittest.TestCase):
+    """days, re-engagement, first-contact, first-message and the outreach templates."""
+
+    SID = "HX" + "0123456789abcdef" * 2
+
+    def setUp(self) -> None:
+        self.s3 = FakeS3()
+        self.docs = Docs(self.s3, BUCKET)
+        tool.write_settings(self.docs, "healthiest", fake_module(), SENDER, None)
+
+    def stored(self) -> dict[str, Any]:
+        return self.s3.json(settings_key("healthiest"))
+
+    def run_cmd(self, fn: Any, **fields: Any) -> str:
+        return quiet(fn, outreach_args(**fields), self.docs, self.s3)
+
+    def test_days(self) -> None:
+        self.assertEqual(tool.parse_days("all"), tool.WEEKDAYS)
+        self.assertEqual(tool.parse_days("Weekdays"), tool.WEEKDAYS[:5])
+        self.assertEqual(tool.parse_days("sun, mon,"), ("mon", "sun"))
+        out = self.run_cmd(tool.cmd_days, days="mon,wed,fri")
+        self.assertEqual(self.stored()["cadence"]["days"], ["mon", "wed", "fri"])
+        self.assertIn("mon,wed,fri", out)
+        before = self.s3.objects[settings_key("healthiest")]
+        for bad in ("funday", "", "mon,someday"):
+            with self.subTest(bad=bad), self.assertRaises(tool.ToolError):
+                self.run_cmd(tool.cmd_days, days=bad)
+        self.assertEqual(self.s3.objects[settings_key("healthiest")], before)
+
+    def test_re_engagement(self) -> None:
+        out = self.run_cmd(
+            tool.cmd_re_engagement, after_days=3, max=1, window="18:00-19:30"
+        )
+        self.assertEqual(
+            self.stored()["re_engagement"],
+            {"after_days": 3, "window": ["18:00", "19:30"], "max_nudges": 1},
+        )
+        self.assertIn("after 3 day(s) of silence, 18:00-19:30, at most 1", out)
+        self.assertIn("re_engagement@en, re_engagement@nl", out)  # no template yet
+        self.run_cmd(tool.cmd_re_engagement, contact_hours=True)
+        self.assertEqual(
+            self.stored()["re_engagement"],
+            {"after_days": 3, "window": None, "max_nudges": 1},
+        )
+        before = self.s3.objects[settings_key("healthiest")]
+        for flags in ({"after_days": 0}, {"max": 9}, {"window": "07:00-08:30"},
+                      {"window": "8"}):  # fmt: skip
+            with self.subTest(flags=flags), self.assertRaises(tool.ToolError):
+                self.run_cmd(tool.cmd_re_engagement, **flags)
+        self.assertEqual(self.s3.objects[settings_key("healthiest")], before)
+        self.run_cmd(tool.cmd_re_engagement, off=True)
+        self.assertIsNone(self.stored()["re_engagement"])
+
+    def test_who_writes_first_and_the_first_message(self) -> None:
+        out = self.run_cmd(
+            tool.cmd_first_contact, mode="rudi_first", org_name="Kliniek"
+        )
+        self.assertEqual(
+            (self.stored()["first_contact"], self.stored()["org_name"]),
+            ("rudi_first", "Kliniek"),
+        )
+        self.assertIn("first_touch@en, first_touch@nl", out)  # no template yet
+        out = self.run_cmd(tool.cmd_first_message, text=[f"en={FIRST}"])
+        self.assertEqual(self.stored()["first_message"], {"en": FIRST})
+        self.assertIn(FIRST.replace("{org}", "Kliniek"), out)
+        before = self.s3.objects[settings_key("healthiest")]
+        for flags in (
+            {},
+            {"text": ["en=Hello, I'm Rudi from {org}. How are you?"]},  # no AI
+            {"text": ["fr=" + FIRST]},
+            {"text": [f"en={FIRST}"], "clear": ["en"]},
+            {"org_name": "Kliniek {x}"},
+        ):
+            with self.subTest(flags=flags), self.assertRaises(tool.ToolError):
+                self.run_cmd(tool.cmd_first_message, **flags)
+        self.assertEqual(self.s3.objects[settings_key("healthiest")], before)
+        self.run_cmd(tool.cmd_first_message, clear=["en"])
+        self.assertEqual(self.stored()["first_message"], {})
+        out = self.run_cmd(tool.cmd_first_contact, mode="person_first")
+        self.assertEqual(self.stored()["first_contact"], "person_first")
+        self.assertIn("no first touch is sent", out)
+
+    def test_outreach_templates(self) -> None:
+        def templates(purpose: str, *var: str) -> str:
+            args = argparse.Namespace(
+                slug="healthiest", check_in=[f"nl={self.SID}:first-1@nl"],
+                var=list(var), purpose=purpose,
+            )  # fmt: skip
+            return quiet(tool.cmd_templates, args, self.docs, self.s3)
+
+        with self.assertRaises(tool.ToolError):  # {org} needs the organisation's name
+            templates("first_touch", "nl:1={org}")
+        self.run_cmd(tool.cmd_first_contact, mode="rudi_first", org_name="Kliniek")
+        with self.assertRaises(tool.ToolError):  # a first touch knows no goal
+            templates("first_touch", "nl:1={goal}")
+        out = templates("first_touch", "nl:1={org}")
+        stored = self.stored()["templates"]["first_touch"]["nl"]
+        self.assertEqual(
+            (stored["template_key"], stored["variables"]),
+            ("first-1@nl", {"1": "{org}"}),
+        )
+        self.assertIn("first_touch@nl:", out)
+        self.assertIn("first_touch@en", out)  # still missing
+        args = tool._parser().parse_args(
+            ["templates", "healthiest", "--template", f"en={self.SID}",
+             "--purpose", "re_engagement"]
+        )  # fmt: skip
+        self.assertEqual(
+            (args.check_in, args.purpose), ([f"en={self.SID}"], "re_engagement")
+        )
+
+    def test_bootstrap_keeps_the_outreach_settings(self) -> None:
+        mod = types.SimpleNamespace(**vars(fake_module()), TENANT_NAME="Healthiest")
+        first, _ = tool.build_settings(None, mod, "healthiest", SENDER)
+        self.assertEqual(
+            (first.org_name, first.first_contact), ("Healthiest", "person_first")
+        )
+        data = tool.settings_to_dict(first)
+        data.update(
+            org_name="Healthiest Gent",
+            first_contact="rudi_first",
+            first_message={"en": FIRST, "nl": FIRST.replace("Hi", "Hoi")},
+            re_engagement={"after_days": 3, "window": None, "max_nudges": 1},
+        )
+        data["cadence"]["days"] = ["mon", "tue"]
+        again, changes = tool.build_settings(data, mod, "healthiest", SENDER)
+        self.assertEqual(changes, [])
+        self.assertEqual(again.org_name, "Healthiest Gent")
+        self.assertEqual(again.cadence.days, ("mon", "tue"))
+        self.assertEqual(again.re_engagement, tool.ReEngagement(3, None, 1))
+        only_nl, _ = tool.build_settings(
+            data, types.SimpleNamespace(**vars(mod) | {"LOCALES": ("nl",)}), "healthiest",
+            SENDER,
+        )  # fmt: skip
+        self.assertEqual(set(only_nl.first_message), {"nl"})
+
+
+class ImportCommandTest(unittest.TestCase):
+    """import: the CSV checked here, sent in batches, numbers never printed in full."""
+
+    # A file in the repository that the fake git calls ignored; its text comes from `read`
+    # (nothing is written to disk).
+    INSIDE = os.path.abspath(__file__)
+
+    def setUp(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+        self.answers: list[dict[str, Any]] = []
+        self.git: list[list[str]] = []
+
+    def ignored(self, cmd: list[str], **_: Any) -> Any:
+        self.git.append(cmd)
+        return types.SimpleNamespace(returncode=0)
+
+    def invoke(self, payload: dict[str, Any]) -> dict[str, Any]:
+        self.calls.append(payload)
+        if self.answers:
+            return self.answers.pop(0)
+        return {
+            "ok": True,
+            "created": len(payload["contacts"]),
+            "first_touch_due": len(payload["contacts"]),
+            "first_contact": "rudi_first",
+            "users": [
+                {
+                    "entry": i,
+                    "user_id": "usr_" + "0" * 31 + str(i % 10),
+                    "outcome": "created",
+                }
+                for i in range(len(payload["contacts"]))
+            ],
+        }
+
+    def run_import(self, text: str, dry_run: bool = False) -> str:
+        args = argparse.Namespace(slug="healthiest", file=self.INSIDE, dry_run=dry_run)
+        return quiet(
+            tool.cmd_import, args, None if dry_run else self.invoke,
+            run=self.ignored, read=lambda path: text,
+        )  # fmt: skip
+
+    @staticmethod
+    def csv(*numbers: str, locale: str = "nl") -> str:
+        lines = [CSV_HEADER] + [f"{n},{locale},hc-3,2026-12-01,ja" for n in numbers]
+        return "\n".join(lines) + "\n"
+
+    def test_dry_run_checks_and_sends_nothing(self) -> None:
+        out = self.run_import(self.csv(PERSON, OTHER), dry_run=True)
+        self.assertIn("2 contact(s) checked: 1 batch(es)", out)
+        self.assertIn("nothing was sent", out)
+        self.assertEqual(self.calls, [])
+        self.assertEqual(self.git[0][-1], self.INSIDE)  # the path was checked with git
+        self.assertNotIn(PERSON, out)
+
+    def test_sent_in_batches_with_ids_and_counts_only(self) -> None:
+        numbers = [f"+324900{n:05d}" for n in range(1000, 1120)]
+        out = self.run_import(self.csv(*numbers))
+        self.assertEqual([len(c["contacts"]) for c in self.calls], [50, 50, 20])
+        self.assertEqual(
+            {(c["action"], c["tenant"]) for c in self.calls},
+            {("import_contacts", "healthiest")},
+        )
+        self.assertEqual(self.calls[0]["contacts"][0]["consent"]["calls"], True)
+        self.assertIn("row 2: usr_", out)
+        self.assertIn("row 121: usr_", out)
+        self.assertIn("created 120", out)
+        self.assertIn("Rudi writes first", out)
+        for n in numbers:
+            self.assertNotIn(n[3:], out)
+
+    def test_problems_refuse_the_file_with_masked_numbers(self) -> None:
+        numbers = [f"+324900{n:05d}" for n in range(1000, 1060)]
+        numbers[55] = numbers[1]  # the same person in two batches
+        with self.assertRaises(tool.ToolError) as caught:
+            self.run_import(self.csv(*numbers))
+        message = str(caught.exception)
+        self.assertIn("row 57 (+3249…001): the same number as row 3", message)
+        self.assertNotIn(numbers[1], message)
+        with self.assertRaises(tool.ToolError) as caught:
+            self.run_import(self.csv(PERSON, locale="fr"))
+        self.assertIn("row 2 (+3249…303): locale must be one of", str(caught.exception))
+        self.assertEqual(self.calls, [])
+
+    def test_a_refused_batch_names_its_rows_and_what_went_in(self) -> None:
+        numbers = [f"+324900{n:05d}" for n in range(1000, 1060)]
+        self.answers = [
+            self.invoke({"contacts": [{}] * 50}),
+            {"ok": False, "error": "bad_contacts",
+             "problems": ["contacts[1]: locale must be one of en, nl"]},
+        ]  # fmt: skip
+        self.calls.clear()
+        with self.assertRaises(tool.ToolError) as caught:
+            self.run_import(self.csv(*numbers))
+        message = str(caught.exception)
+        self.assertIn("batch 2 of 2 refused: bad_contacts", message)
+        self.assertIn("row 53 (+3249…051): locale", message)
+        self.assertIn("batches 1-1 were imported", message)
+        failed = {"ok": False, "error": "KeyError", "detail": f"no key {numbers[0]}"}
+        self.answers = [failed]
+        with self.assertRaises(tool.ToolError) as caught:
+            self.run_import(self.csv(*numbers[:2]))
+        self.assertNotIn(numbers[0][3:], str(caught.exception))
+
+    def test_the_file_must_be_one_git_cannot_commit(self) -> None:
+        def tracked(cmd: list[str], **_: Any) -> Any:
+            return types.SimpleNamespace(returncode=1)
+
+        here = os.path.abspath(__file__)  # in the repository, not ignored
+        with self.assertRaises(tool.ToolError):
+            tool.check_import_file(here, run=tracked)
+        self.assertEqual(tool.check_import_file(here, run=self.ignored), here)
+
+        def never(cmd: list[str], **_: Any) -> Any:
+            raise AssertionError("git asked about a file outside the repository")
+
+        outside = os.path.abspath(sys.executable)
+        self.assertEqual(tool.check_import_file(outside, run=never), outside)
+        with self.assertRaises(tool.ToolError):
+            tool.check_import_file(os.path.join(ROOT, "imports", "no-such.csv"))
+
+    def test_dry_run_needs_no_aws(self) -> None:
+        def no_aws(profile: str) -> Any:
+            raise AssertionError("a dry run opened an AWS session")
+
+        real = tool._session
+        tool._session = no_aws
+        try:
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                code = tool.main(["import", "healthiest", "no-such.csv", "--dry-run"])
+        finally:
+            tool._session = real
+        self.assertEqual(code, 2)
+        self.assertIn("no file", out.getvalue())
+
+
 if __name__ == "__main__":
     unittest.main()

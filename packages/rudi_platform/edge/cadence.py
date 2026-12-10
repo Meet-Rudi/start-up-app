@@ -26,9 +26,29 @@ A connected check-in call (the voice edge marks it on the WhatsApp contact, extr
 `per_week_max`, starts the `min_gap_hours` like a message, and is the person engaging, so the
 WhatsApp check-ins before it no longer count as unanswered.
 
-`plan()` gives the next check-in: when (`at`, never before `now`), which kind, and since when it
-has been owed (`since`, stable from one scheduler run to the next: the dedupe key). It is due when
-`at <= now`. `due_checkin` and `next_checkin_at` are the two views of it the edge needs.
+Two more kinds of proactive message (docs/onboarding/welcome-zone.md §4, docs/platform/edge.md §5):
+
+    nudge        the tenant's re-engagement policy (`settings.re_engagement`; None: no nudges).
+                 Once someone has been quiet for `after_days` (no message and no connected call
+                 from them), the nudges replace the cadence's check-ins: a nudge at least
+                 `after_days` after the last message either way, inside the nudge window (the
+                 contact hours when it has none), at most `max_nudges` since they last engaged,
+                 then nothing until they write. A nudge is always the approved `re_engagement`
+                 template: `after_days` >= 1 day means the 24-hour window has closed.
+    first_touch  Rudi writes first (`settings.first_contact = "rudi_first"`): a person imported
+                 with consent (edge/outreach.py, extra["first_touch"]["status"] = "due") who has
+                 never written gets the approved `first_touch` template once. Nothing else is
+                 ever sent to someone who has not written: no nudges, no check-ins.
+
+Every kind: only on the tenant's days (`cadence.days`), inside its hours, local time. Nudges and
+first touches are recorded in `proactive_sent` like check-ins, so each counts against
+`per_week_max`. At most one proactive message per person per local day: no check-in, nudge or
+first touch goes on a day one went already (or a check-in call connected). The one exception is
+a commitment follow-up, Rudi keeping a promise made in a live conversation inside the window.
+
+`plan()` gives the next proactive message: when (`at`, never before `now`), which kind, and since
+when it has been owed (`since`, stable from one scheduler run to the next: the dedupe key). It is
+due when `at <= now`. `due_checkin` and `next_checkin_at` are the two views of it the edge needs.
 
 Standard library only.
 """
@@ -42,10 +62,22 @@ from dataclasses import dataclass
 
 from .. import timeline
 from .admission import is_admitted
-from .contracts import WINDOW, Contact, TenantSettings, parse_iso
+from .contracts import (
+    RUDI_FIRST,
+    WEEKDAYS,
+    WINDOW,
+    Contact,
+    TenantSettings,
+    parse_iso,
+)
 
 COMMITMENT = "commitment"
 CADENCE = "cadence"
+NUDGE = "nudge"
+FIRST_TOUCH = "first_touch"
+# The first-touch marker's states (Contact.extra["first_touch"]["status"]).
+TOUCH_DUE, TOUCH_SENT, TOUCH_FAILED = "due", "sent", "failed"
+MAX_TOUCH_TRIES = 3  # failed sends of a first touch, then it is given up (and logged)
 MAX_UNANSWERED = 3  # check-ins in a row without an answer, then wait for them (CM: 3)
 COMMITMENT_SPACING = datetime.timedelta(minutes=45)  # CM's MIN_OUTREACH_SPACING
 SPREAD_MARGIN_MIN = 60  # the latest spread start leaves this much of the day (2 runs)
@@ -57,7 +89,7 @@ WEEK_HOURS = 7 * 24
 @dataclass(frozen=True)
 class Plan:
     at: datetime.datetime  # the earliest allowed moment, never before `now`
-    kind: str  # COMMITMENT | CADENCE
+    kind: str  # COMMITMENT | CADENCE | NUDGE | FIRST_TOUCH
     since: datetime.datetime  # when it became owed; stable between runs
 
 
@@ -70,9 +102,11 @@ def _minutes(t: datetime.time) -> int:
     return t.hour * 60 + t.minute
 
 
-def spread_minutes(user_id: str, settings: TenantSettings) -> int:
-    """This person's stable offset into the day's check-in hours, in minutes."""
-    start, end = (_hhmm(h) for h in settings.cadence.hours)
+def spread_minutes(
+    user_id: str, settings: TenantSettings, hours: tuple[str, str] | None = None
+) -> int:
+    """This person's stable offset into the day's check-in hours (or `hours`), in minutes."""
+    start, end = (_hhmm(h) for h in (hours or settings.cadence.hours))
     room = _minutes(end) - _minutes(start) - SPREAD_MARGIN_MIN
     if room <= 0:
         return 0
@@ -103,6 +137,30 @@ def call_times(contact: Contact) -> list[datetime.datetime]:
     return sorted(t for t in times if t is not None)
 
 
+def nudge_times(contact: Contact) -> list[datetime.datetime]:
+    """The re-engagement nudges sent to this person (extra["nudges"]), oldest first."""
+    raw = contact.extra.get("nudges")
+    if not isinstance(raw, list):
+        return []
+    times = (timeline.parse(v) for v in raw if isinstance(v, str))
+    return sorted(t for t in times if t is not None)
+
+
+def first_touch_of(contact: Contact) -> Mapping[str, object]:
+    """The first-touch marker an import leaves (extra["first_touch"]): {status, since, …}."""
+    raw = contact.extra.get("first_touch")
+    return raw if isinstance(raw, Mapping) else {}
+
+
+def awaiting_first_touch(contact: Contact | None) -> bool:
+    """Imported, never written, and Rudi's first message has not reached them (due, or given up
+    after failed sends): nothing else may reach them first (the call placer asks this too)."""
+    if contact is None or contact.last_inbound_at:
+        return False
+    marker = first_touch_of(contact)
+    return bool(marker) and marker.get("status") != TOUCH_SENT
+
+
 def _first_slot(
     start: datetime.datetime,
     tz: datetime.tzinfo,
@@ -129,54 +187,91 @@ def _first_slot(
 def plan(
     contact: Contact, settings: TenantSettings, now: datetime.datetime
 ) -> Plan | None:
-    """The next check-in for `contact`, or None when none is owed (see the module docstring)."""
+    """The next proactive message for `contact`, or None when none is owed (see the module
+    docstring)."""
     if settings.paused or settings.checkins_paused:
         return None
     if contact.status != "active" or not is_admitted(contact, settings):
         return None
-    last_in = parse_iso(contact.last_inbound_at)
-    if last_in is None:
-        return None  # they have never written: nobody to check in with
     cadence = settings.cadence
     tz = timeline.zone(contact.timezone, default=settings.timezone)
     opens_at, closes_at = (_hhmm(h) for h in cadence.hours)
     sent = sorted(t for t in (timeline.parse(v) for v in contact.proactive_sent) if t)
     calls = call_times(contact)
-    engaged = max([last_in, *calls])  # a connected call is the person engaging too
-    unanswered = [t for t in sent if t > engaged]
-    if len(unanswered) >= MAX_UNANSWERED:
-        return None
     checkins = sent + calls  # a call is one of the week's check-ins
+    busy_days = {t.astimezone(tz).date() for t in checkins}
 
     def room(at: datetime.datetime) -> bool:
-        week = at.astimezone(tz).isocalendar()[:2]
+        """One of the tenant's days, and the week has room."""
+        local = at.astimezone(tz)
+        if WEEKDAYS[local.weekday()] not in cadence.days:
+            return False
+        week = local.isocalendar()[:2]
         used = sum(1 for t in checkins if t.astimezone(tz).isocalendar()[:2] == week)
         return used < cadence.per_week_max
 
+    def free(at: datetime.datetime) -> bool:
+        """`room`, and nothing proactive went to them that local day yet."""
+        return room(at) and at.astimezone(tz).date() not in busy_days
+
+    def spread(hours: tuple[str, str]) -> datetime.time:
+        offset = datetime.timedelta(
+            minutes=spread_minutes(contact.user_id, settings, hours)
+        )
+        return (
+            datetime.datetime.combine(datetime.date.min, _hhmm(hours[0])) + offset
+        ).time()
+
+    last_in = parse_iso(contact.last_inbound_at)
+    if last_in is None:  # they have never written: at most Rudi's first message, once
+        marker = first_touch_of(contact)
+        if settings.first_contact != RUDI_FIRST or marker.get("status") != TOUCH_DUE:
+            return None
+        since = timeline.parse(marker.get("since")) or timeline.parse(
+            contact.created_at
+        )
+        since = since or now
+        at = _first_slot(max(since, now), tz, spread(cadence.hours), closes_at, free)
+        return Plan(at, FIRST_TOUCH, since) if at is not None else None
+
+    engaged = max([last_in, *calls])  # a connected call is the person engaging too
     last_out = parse_iso(contact.last_outbound_at)
+    last_any = max(engaged, last_out) if last_out is not None else engaged
     plans: list[Plan] = []
 
-    promised = parse_iso(contact.commitment_at)
-    if cadence.commitment_followups and promised is not None and promised > last_in:
-        since = promised
-        if last_out is not None:
-            since = max(since, last_out + COMMITMENT_SPACING)
-        at = _first_slot(max(since, now), tz, opens_at, closes_at, room)
-        if at is not None and at < last_in + WINDOW:
-            plans.append(Plan(at, COMMITMENT, since))
+    # Quiet for `after_days`: the re-engagement policy speaks for Rudi, not the cadence.
+    nudging = settings.re_engagement
+    quiet_from = None
+    if nudging is not None:
+        quiet = datetime.timedelta(days=nudging.after_days)
+        quiet_from = engaged + quiet
+        nudged = [t for t in nudge_times(contact) if t > engaged]
+        if len(nudged) < nudging.max_nudges:
+            since = last_any + quiet
+            hours = nudging.window or cadence.hours
+            at = _first_slot(max(since, now), tz, spread(hours), _hhmm(hours[1]), free)
+            if at is not None:
+                plans.append(Plan(at, NUDGE, since))
 
-    gap = datetime.timedelta(hours=cadence.min_gap_hours)
-    if unanswered and cadence.per_week_min > 0:
-        gap = max(gap, datetime.timedelta(hours=WEEK_HOURS / cadence.per_week_min))
-    last_any = max(engaged, last_out) if last_out is not None else engaged
-    since = last_any + gap
-    offset = datetime.timedelta(minutes=spread_minutes(contact.user_id, settings))
-    spread_opens = (
-        datetime.datetime.combine(datetime.date.min, opens_at) + offset
-    ).time()
-    at = _first_slot(max(since, now), tz, spread_opens, closes_at, room)
-    if at is not None:
-        plans.append(Plan(at, CADENCE, since))
+    unanswered = [t for t in sent if t > engaged]
+    if len(unanswered) < MAX_UNANSWERED:
+        promised = parse_iso(contact.commitment_at)
+        if cadence.commitment_followups and promised is not None and promised > last_in:
+            since = promised
+            if last_out is not None:
+                since = max(since, last_out + COMMITMENT_SPACING)
+            # A promise kept is not outreach: it may follow another message the same day.
+            at = _first_slot(max(since, now), tz, opens_at, closes_at, room)
+            if at is not None and at < last_in + WINDOW:
+                plans.append(Plan(at, COMMITMENT, since))
+
+        gap = datetime.timedelta(hours=cadence.min_gap_hours)
+        if unanswered and cadence.per_week_min > 0:
+            gap = max(gap, datetime.timedelta(hours=WEEK_HOURS / cadence.per_week_min))
+        since = last_any + gap
+        at = _first_slot(max(since, now), tz, spread(cadence.hours), closes_at, free)
+        if at is not None and (quiet_from is None or at < quiet_from):
+            plans.append(Plan(at, CADENCE, since))
 
     if not plans:
         return None
@@ -186,7 +281,7 @@ def plan(
 def due_checkin(
     contact: Contact, settings: TenantSettings, now: datetime.datetime
 ) -> str | None:
-    """ "commitment" or "cadence" when a check-in is due now, else None."""
+    """The kind due now ("commitment", "cadence", "nudge" or "first_touch"), else None."""
     p = plan(contact, settings, now)
     return p.kind if p is not None and p.at <= now else None
 

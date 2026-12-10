@@ -2,8 +2,10 @@
 MEET_RUDI platform — a tenant's edge settings and identity (docs/platform/edge.md §3).
 
     tenants/{slug}/config/settings.json   TenantSettings: sender, languages, admission, templates,
-                                          cadence, models, alert address and escalation texts
-                                          (written by tools/edge_tenant.py)
+                                          cadence (hours, days), models, alert address and
+                                          escalation texts, who writes first, the first message
+                                          and the re-engagement policy (written by
+                                          tools/edge_tenant.py)
     tenants/{slug}/config/identity.json   TenantIdentity: ten_, cln_, cvr_ and the content hash
 
 Both hold no personal data. The sender is our own number: configuration, never code or git.
@@ -22,6 +24,7 @@ import json
 import logging
 import re
 import time
+import unicodedata
 import zoneinfo
 from collections.abc import Callable, Mapping
 from typing import Any, Generic, TypeVar
@@ -32,13 +35,18 @@ from ..ids import Cat, is_id
 from .contracts import (
     ADMISSIONS,
     ESCALATION_KINDS,
+    FIRST_CONTACTS,
+    PERSON_FIRST,
     TEMPLATE_PURPOSES,
+    WEEKDAYS,
     Cadence,
     EscalationSettings,
+    ReEngagement,
     TemplateRef,
     TenantIdentity,
     TenantSettings,
 )
+from .language import mentions_ai
 
 E164_RE = re.compile(r"^\+[1-9]\d{6,14}$")
 HHMM_RE = re.compile(r"^(?:[01]\d|2[0-3]):[0-5]\d$")
@@ -51,16 +59,34 @@ VARIABLE_NAME_RE = re.compile(r"^[A-Za-z0-9_]{1,20}$")
 # their conversation state (personal: resolved per message, never stored in settings or logged).
 PERSONA_TOKEN = "{persona_name}"
 GOAL_TOKEN = "{goal}"
-TEMPLATE_TOKENS = (PERSONA_TOKEN, GOAL_TOKEN)
+# The organisation's name (settings.org_name): fixed per tenant, not personal.
+ORG_TOKEN = "{org}"
+TEMPLATE_TOKENS = (PERSONA_TOKEN, GOAL_TOKEN, ORG_TOKEN)
 # Template purposes, in the order a check-in tries them: the goal template first, then (when no
 # goal is known yet) one without personal variables. CM's re-engagement does the same with one
 # template and a generic phrase ("ons afgesproken doel") in place of a missing goal.
 CHECK_IN = "check_in"
 CHECK_IN_NO_GOAL = "check_in_no_goal"
 CHECK_IN_PURPOSES = (CHECK_IN, CHECK_IN_NO_GOAL)
-PURPOSES = tuple(dict.fromkeys((*TEMPLATE_PURPOSES, *CHECK_IN_PURPOSES)))
-# Purposes whose templates may not carry a personal value.
-IMPERSONAL_PURPOSES = (CHECK_IN_NO_GOAL,)
+# Rudi's first message to an imported person, and the nudge after a quiet spell: one template
+# per language each, always a template (edge/cadence.py, edge/service.py).
+FIRST_TOUCH = "first_touch"
+RE_ENGAGEMENT = "re_engagement"
+OUTREACH_PURPOSES = (FIRST_TOUCH, RE_ENGAGEMENT)
+PURPOSES = tuple(
+    dict.fromkeys((*TEMPLATE_PURPOSES, *CHECK_IN_PURPOSES, *OUTREACH_PURPOSES))
+)
+# Purposes whose templates may not carry a personal value (a first touch knows no goal yet).
+IMPERSONAL_PURPOSES = (CHECK_IN_NO_GOAL, FIRST_TOUCH)
+# No outreach outside these local hours, whatever the settings say ("never at night"): the call
+# scheduler's bounds (edge/voice_settings.py EARLIEST, LATEST).
+DAY_BOUNDS = ("08:00", "21:00")
+MAX_AFTER_DAYS = 14
+MAX_NUDGES = 5
+MAX_ORG_NAME = 80
+# A first message is short (docs/onboarding/welcome-zone.md §5): the phrase library's longest,
+# with a long organisation name, fits.
+MAX_FIRST_MESSAGE = 320
 # Languages the platform catalogue has fixed texts for: a tenant may only serve these.
 KNOWN_LOCALES = tuple(sorted(PLATFORM_STRINGS))
 SETTINGS_FILE = "settings.json"
@@ -186,11 +212,26 @@ def settings_to_dict(s: TenantSettings) -> dict[str, Any]:
             "min_gap_hours": s.cadence.min_gap_hours,
             "hours": list(s.cadence.hours),
             "commitment_followups": s.cadence.commitment_followups,
+            "days": list(s.cadence.days),
         },
         "paused": s.paused,
         "checkins_paused": s.checkins_paused,
         "alert_email": s.alert_email,
         "escalation": escalation_to_dict(s.escalation),
+        "org_name": s.org_name,
+        "first_contact": s.first_contact,
+        "first_message": dict(sorted(s.first_message.items())),
+        "re_engagement": re_engagement_to_dict(s.re_engagement),
+    }
+
+
+def re_engagement_to_dict(r: ReEngagement | None) -> dict[str, Any] | None:
+    if r is None:
+        return None
+    return {
+        "after_days": r.after_days,
+        "window": list(r.window) if r.window else None,
+        "max_nudges": r.max_nudges,
     }
 
 
@@ -247,6 +288,14 @@ def _cadence_from(data: Any, problems: list[str]) -> Cadence:
     ):
         problems.append('cadence.hours must be ["HH:MM", "HH:MM"]')
         hours = base.hours
+    days = data.get("days")
+    if days is None:
+        days = base.days  # absent: every day, as before days existed
+    elif not isinstance(days, list | tuple) or not all(
+        isinstance(d, str) for d in days
+    ):
+        problems.append('cadence.days must be a list like ["mon", "tue"]')
+        days = base.days
     return Cadence(
         per_week_min=_count(data, "per_week_min", base.per_week_min, problems),
         per_week_max=_count(data, "per_week_max", base.per_week_max, problems),
@@ -255,7 +304,57 @@ def _cadence_from(data: Any, problems: list[str]) -> Cadence:
         commitment_followups=_flag(
             data, "commitment_followups", base.commitment_followups, problems
         ),
+        days=tuple(days),
     )
+
+
+def _hours_pair(value: Any, what: str, problems: list[str]) -> tuple[str, str] | None:
+    """["HH:MM", "HH:MM"] as a pair, None for null; a problem (and None) otherwise."""
+    if value is None:
+        return None
+    if (
+        not isinstance(value, list | tuple)
+        or len(value) != 2
+        or not all(isinstance(h, str) for h in value)
+    ):
+        problems.append(f'{what} must be null or ["HH:MM", "HH:MM"]')
+        return None
+    return (str(value[0]), str(value[1]))
+
+
+def _re_engagement_from(data: Any, problems: list[str]) -> ReEngagement | None:
+    if data is None:
+        return None  # absent: no nudges, as before the policy existed
+    if not isinstance(data, Mapping):
+        problems.append("re_engagement must be null or an object")
+        return None
+    base = ReEngagement()
+    numbers: dict[str, int] = {}
+    for key, default in (
+        ("after_days", base.after_days),
+        ("max_nudges", base.max_nudges),
+    ):
+        value = data.get(key, default)
+        if isinstance(value, bool) or not isinstance(value, int):
+            problems.append(f"re_engagement.{key} must be a whole number")
+            value = default
+        numbers[key] = value
+    return ReEngagement(
+        after_days=numbers["after_days"],
+        window=_hours_pair(data.get("window"), "re_engagement.window", problems),
+        max_nudges=numbers["max_nudges"],
+    )
+
+
+def _first_message_from(data: Any, problems: list[str]) -> dict[str, str]:
+    if data is None:
+        return {}
+    if not isinstance(data, Mapping) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in data.items()
+    ):
+        problems.append("first_message must map locale -> text")
+        return {}
+    return dict(data)
 
 
 def _texts(data: Mapping[str, Any], key: str, problems: list[str]) -> dict[str, str]:
@@ -358,6 +457,10 @@ def settings_from_dict(data: Any) -> TenantSettings:
         checkins_paused=_flag(data, "checkins_paused", False, problems),
         alert_email=str(data.get("alert_email") or ""),
         escalation=_escalation_from(data.get("escalation"), problems),
+        org_name=str(data.get("org_name") or ""),
+        first_contact=str(data.get("first_contact") or PERSON_FIRST),
+        first_message=_first_message_from(data.get("first_message"), problems),
+        re_engagement=_re_engagement_from(data.get("re_engagement"), problems),
     )
     problems += validate_settings(settings)
     if problems:
@@ -400,6 +503,7 @@ def validate_settings(s: TenantSettings) -> list[str]:
     if s.alert_email and not EMAIL_RE.match(s.alert_email):
         problems.append("alert_email is not an e-mail address")
     problems += _escalation_problems(s)
+    problems += _outreach_problems(s)
     return problems
 
 
@@ -494,6 +598,129 @@ def _cadence_problems(c: Cadence) -> list[str]:
         problems.append("cadence.hours must be two HH:MM times")
     elif start >= end:
         problems.append("cadence.hours must start before they end (same day)")
+    if not c.days:
+        problems.append("cadence.days is empty: name at least one day")
+    unknown = [d for d in c.days if d not in WEEKDAYS]
+    if unknown:
+        problems.append(
+            f"cadence.days: {', '.join(map(repr, unknown))} not one of "
+            + ", ".join(WEEKDAYS)
+        )
+    if len(set(c.days)) != len(c.days):
+        problems.append("cadence.days names a day twice")
+    return problems
+
+
+# ----------------------------------------------------------------- who writes first, nudges
+def fill_org(text: str, org_name: str) -> str:
+    """`text` with {org} replaced by the organisation's name."""
+    return text.replace(ORG_TOKEN, org_name)
+
+
+# What may follow the closing "?": emoji and other symbols, joiners, closing quotes, brackets.
+_TRAILING = frozenset(("So", "Sk", "Mn", "Cf", "Pe", "Pf"))
+
+
+def _ends_with_question(text: str) -> bool:
+    """The last sentence is a question; emoji, quotes and brackets after the "?" are fine."""
+    core = text.rstrip()
+    while core and unicodedata.category(core[-1]) in _TRAILING:
+        core = core[:-1].rstrip()
+    return core.endswith(("?", "？"))
+
+
+def first_message_problems(text: str, org_name: str) -> list[str]:
+    """Why a first message cannot be used (docs/onboarding/welcome-zone.md §5, as far as code can
+    tell; the Rudi team still reads every text a tenant writes): it must say Rudi is an AI, name
+    the organisation ({org} or its name), end with a question and stay short."""
+    problems: list[str] = []
+    if not text.strip():
+        return ["is empty"]
+    if "{" in text.replace(ORG_TOKEN, "") or "}" in text.replace(ORG_TOKEN, ""):
+        problems.append("may hold no placeholder but {org}")
+    if ORG_TOKEN in text and not org_name:
+        problems.append("uses {org}, but org_name is not set")
+    named = ORG_TOKEN in text or (
+        bool(org_name) and org_name.casefold() in text.casefold()
+    )
+    if not named:
+        problems.append("must name the organisation ({org} or its name)")
+    if not mentions_ai(text):
+        problems.append("must say Rudi is an AI")
+    if not _ends_with_question(text):
+        problems.append("must end with a question")
+    if len(fill_org(text, org_name or "")) > MAX_FIRST_MESSAGE:
+        problems.append(f"must stay short: {MAX_FIRST_MESSAGE} characters at most")
+    return problems
+
+
+def first_message_for(s: TenantSettings, locale: str) -> str:
+    """The tenant's first message in `locale` with {org} filled in, or "" (the clone's greeting
+    is used then)."""
+    text = s.first_message.get(locale, "")
+    return fill_org(text, s.org_name) if text.strip() else ""
+
+
+def _within(window: tuple[str, str], outer: tuple[str, str]) -> bool:
+    return outer[0] <= window[0] and window[1] <= outer[1]
+
+
+def _outreach_problems(s: TenantSettings) -> list[str]:
+    problems: list[str] = []
+    if s.org_name and (
+        len(s.org_name) > MAX_ORG_NAME
+        or not s.org_name.strip()
+        or any(c in s.org_name for c in "{}\n\r\t")
+    ):
+        problems.append(
+            f"org_name must be one line of 1–{MAX_ORG_NAME} characters without {{ or }}"
+        )
+    if s.first_contact not in FIRST_CONTACTS:
+        problems.append(f"first_contact must be one of {', '.join(FIRST_CONTACTS)}")
+    for loc, text in sorted(s.first_message.items()):
+        if loc not in s.locales:
+            problems.append(
+                f"first_message.{loc}: {loc!r} is not one of the tenant's locales"
+            )
+        problems += [
+            f"first_message.{loc} {p}" for p in first_message_problems(text, s.org_name)
+        ]
+    for purpose, per_locale in s.templates.items():
+        for loc, t in per_locale.items():
+            if ORG_TOKEN in t.variables.values() and not s.org_name:
+                problems.append(
+                    f"templates.{purpose}.{loc}: a variable is {ORG_TOKEN}, but org_name "
+                    "is not set"
+                )
+    r = s.re_engagement
+    if r is not None:
+        if not 1 <= r.after_days <= MAX_AFTER_DAYS:
+            problems.append(f"re_engagement.after_days must be 1–{MAX_AFTER_DAYS}")
+        if not 0 <= r.max_nudges <= MAX_NUDGES:
+            problems.append(f"re_engagement.max_nudges must be 0–{MAX_NUDGES}")
+        if r.window is not None:
+            start, end = r.window
+            if not (HHMM_RE.match(start) and HHMM_RE.match(end)):
+                problems.append("re_engagement.window must be two HH:MM times")
+            elif start >= end:
+                problems.append(
+                    "re_engagement.window must start before it ends (same day)"
+                )
+            elif not _within(r.window, s.cadence.hours):
+                problems.append(
+                    "re_engagement.window must lie inside the contact hours "
+                    f"(cadence.hours {s.cadence.hours[0]}-{s.cadence.hours[1]})"
+                )
+            elif not _within(r.window, DAY_BOUNDS):
+                problems.append(
+                    "re_engagement.window must lie inside "
+                    f"{DAY_BOUNDS[0]}-{DAY_BOUNDS[1]} (never at night)"
+                )
+        elif not _within(s.cadence.hours, DAY_BOUNDS):
+            problems.append(
+                "re_engagement has no window and the contact hours reach outside "
+                f"{DAY_BOUNDS[0]}-{DAY_BOUNDS[1]}: give a window (never at night)"
+            )
     return problems
 
 
