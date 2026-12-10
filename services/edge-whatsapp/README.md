@@ -180,6 +180,26 @@ python deploy.py edge-scheduler
 bootstrap mints a new clone version id for the changed content and uploads the assets; the deploy
 ships the definition in the layer.
 
+## Failed PlanetScale writes
+
+The scheduler replays them from S3 every 30 minutes (docs/platform/edge.md §4, at most 25 people
+a run). To replay a tenant's now, or one person whatever their marker says (USER_ID is the
+`usr_…` id from a `mirror_failed` or `mirror_replay_failed` log line):
+
+```cmd
+aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+  --cli-binary-format raw-in-base64-out --payload "{\"action\":\"replay_mirror\",\"tenant\":\"healthiest\"}" ^
+  --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+type %TEMP%\edge-admin.json
+aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+  --cli-binary-format raw-in-base64-out --payload "{\"action\":\"replay_mirror\",\"tenant\":\"healthiest\",\"user_id\":\"USER_ID\"}" ^
+  --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+type %TEMP%\edge-admin.json
+```
+
+The answer holds ids and counts only: `replayed`, `gone` (no record left), `failed` with
+`errors` by error class, and `left` (not reached in this call; run it again).
+
 ## If a deploy fails
 
 - `edge-whatsapp` at the event source mapping with "execution role does not have permissions to

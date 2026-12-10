@@ -47,7 +47,8 @@ tenants/{slug}/conversations/{usr_…}/escalations/{created_at}_{esc_…}.json  
 tenants/{slug}/conversations/{usr_…}/alerts.json   when each kind was last e-mailed (the 12-hour limit)
 tenants/{slug}/escalations/{created_at}_{esc_…}.json   the tenant's index entry of that escalation (§6)
 tenants/{slug}/escalations/active.json             every escalation not closed yet, for the cockpit (§6)
-tenants/{slug}/mirror/pending/{usr_…}.json         a PlanetScale write that failed (ids only), for replay
+tenants/{slug}/mirror/pending/{usr_…}.json         a PlanetScale write that failed (ids only), for replay (§4); never deleted
+tenants/{slug}/mirror/pending-voice/{usr_…}.json   the same for call records
 tenants/{slug}/unadmitted/{usr_…}.json             when a not-admitted number was last told so (no handle)
 ```
 
@@ -62,7 +63,7 @@ record is mirrored to PlanetScale (`runtime_end_users`, `runtime_handles`, `runt
 `runtime_turns`, `runtime_messages`, `runtime_consents`, `runtime_escalations`) through
 `TenantBound` (§0e). A failed
 mirror write never fails a turn: it is logged (error kind only) and a pending marker is written,
-so a replay job can resync from S3. Personal columns (`value_enc`, `state_enc`, `body_enc`) hold
+so the replay (below) resyncs that person from S3. Personal columns (`value_enc`, `state_enc`, `body_enc`) hold
 AWS Encryption SDK messages under the tenant key; without a key, those rows/columns are skipped.
 Reads move to PlanetScale later, once the mirror has proven itself.
 
@@ -76,6 +77,63 @@ so mirroring its record again (a replay) copies a status the cockpit moved (§6)
 read path uses `primary-main-read`. Failed mirror writes log the driver's error number (`code`)
 and its message with every quoted value, id and long number removed (`detail`, at most 200
 characters).
+
+**Replay** (`edge/mirror_replay.py`). Every 30 minutes, after its check-ins, the scheduler
+replays each routed tenant's failed writes: it lists `mirror/pending/` and
+`mirror/pending-voice/`, skips the markers already closed, and resyncs each pending person
+*whole* from S3, whatever the marker's `ops` say: the voice and WhatsApp contacts (end user,
+handle, conversation), consents, escalations, and both channels' messages and turns. Every
+mirror statement is safe to repeat: rows are upserts on the record's own id (a handle and a
+conversation also on their unique key), and consents and escalations are `ON DUPLICATE KEY
+UPDATE id = id`, so a replay never resets an escalation the cockpit moved on. A repeat only
+re-seals the envelopes and counts `state_rev` up. The pass is bounded: at most 25 people per
+run, fewest attempts first; nothing new starts once its `RunBudget` says to hand over (at most
+120 s of the scheduler function's 300 s); and three failures in a row end a tenant's pass. A
+record the mirror refuses as it is (a malformed id or time, refused by the live write too) is
+skipped and counted, never retried for ever. On demand, the admin action
+`{"action": "replay_mirror", "tenant": "<slug>"}` runs the same bounded pass inside the admin
+function's 60 s; with `"user_id": "usr_…"` it replays that one person whatever their marker
+says, unless it says `forgotten` (below: then nothing is written and the answer lists the id
+under `forgotten`). It answers with ids and counts only.
+
+**Markers are overwritten, never deleted** (decision #52: only the data janitor deletes, and
+the runner role has no delete right). A replayed person's marker gets `"status": "replayed"`
+with `replayed_at`, `replays`, `written` and `skipped`. A person with no contact left on either
+channel (their records were removed meanwhile) gets `"status": "gone"`, and nothing is written. A failed replay
+leaves the marker pending, with `attempts`, `last_attempt_at` and `last_error` (the error
+class). The overwrite is conditional (If-Match on the ETag read), so a failure written during a
+replay keeps its marker pending. A new failure after `replayed` or `gone` starts a fresh
+pending marker, keeping `replays` and `last_replayed_at`. A marker without a status is pending
+(markers written before the replay existed). Logs are `mirror_replay_*` JSON lines with ids,
+counts and error classes. The scheduler's `scheduler_run` line adds `mirror_pending`,
+`mirror_replayed`, `mirror_gone`, `mirror_failed`, `mirror_left` and `mirror_errors` (tenants
+whose identity, salt or key could not be read).
+
+**Forgotten people stay forgotten.** The admin action `forget` (this edge's; the call admin's
+`forget`, edge-voice.md, does not mark yet) deletes the person's PlanetScale rows, then
+overwrites their markers that exist, in `mirror/pending/` and
+`mirror/pending-voice/`, with `"status": "forgotten"` and `forgotten_at` (overwritten, never
+deleted, and none created where there was none; the answer counts them in `markers_forgotten`).
+The replay skips a forgotten marker like a `gone` one, in its pass and when an operator names the
+person. A marker that cannot be overwritten makes the answer `"ok": false, "error":
+"marker_failed"`: run `forget` again, or a replay could write the deleted rows back.
+
+After a forget, a new failed mirror write for that person (`_mark_pending` in the dual write
+and in `voice_store.py`, one rule, `dualwrite.failure_marker`) starts the marker over **only if
+the person has a contact in S3 again**, WhatsApp's `contact.json` or the calls'
+`voice/contact.json` (a listing, no read): they wrote again after the forget, so their records
+are to be mirrored again, and the new pending marker keeps `last_forgotten_at`. Without a
+contact the failure is a straggler from before the forget (a turn still in flight): the marker
+stays `forgotten`, nothing is written, and the dual write logs `mirror_pending_kept_forgotten`
+(the operation only).
+
+Until the data janitor removes the forgotten person's S3 records (decision #52: the runner role
+cannot delete, so `forget` reports `s3_delete_failed` today), those records stay in S3, contact
+included. So today any later failed write for that person restarts the marker, and the replay
+then resyncs the person whole, old records with the new, back into PlanetScale; the same goes
+for an operator's `replay_mirror` naming the person once the marker is pending again. The
+janitor closes that gap: with the records gone, only a person who wrote again has a contact, and
+only what they wrote since is mirrored.
 
 ## 5. Flows
 

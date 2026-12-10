@@ -72,7 +72,7 @@ tenants/{slug}/conversations/{usr_…}/voice/messages/{stamp}_{msg_…}.json   S
 tenants/{slug}/conversations/{usr_…}/voice/turns/{stamp}_{trn_…}.json      SSE-KMS (call_opening | call_turn)
 tenants/{slug}/conversations/{usr_…}/voice/calls/{stamp}_{sch_…}.json      ids, statuses, times
 tenants/{slug}/conversations/{usr_…}/consents/…, escalations/…             beside WhatsApp's
-tenants/{slug}/mirror/pending-voice/{usr_…}.json                           mirror writes to replay
+tenants/{slug}/mirror/pending-voice/{usr_…}.json                           mirror writes to replay (edge.md §4)
 tenants/{slug}/voice-relay/{hash}.json                                     socket -> call (ids; no ids once closed)
 platform/edge/voice/connections/{hash}.json                                socket -> tenant
 ```

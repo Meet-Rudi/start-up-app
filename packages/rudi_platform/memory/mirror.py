@@ -27,8 +27,15 @@ come from S3 (the record); a future PlanetScale read path uses the reader creden
 tables (their unique keys lead with tenant_id; ids are random or derived per tenant) as long as
 the update never names tenant_id. Updated values are bound again as %s rather than read with
 VALUES() (deprecated in MySQL 8) or a row alias, so the statements stay in the plain dialect the
-guard reads and that every MySQL 8 and Vitess version runs. A replay of the same record is
-harmless: rows are keyed by the record's own id.
+guard reads and that every MySQL 8 and Vitess version runs.
+
+**Every statement is safe to repeat** (edge/mirror_replay.py writes a person's records again,
+however many of them are there already): rows are keyed by the record's own id (a handle and a
+conversation also by their unique key), so a repeat updates the row that is there, with the
+same values, and never adds one. What a repeat changes: sealed columns get a new envelope of the
+same plaintext, and a conversation's state_rev counts the write (it counts writes, not
+changes). A consent and an escalation are `ON DUPLICATE KEY UPDATE id = id`, a no-op: a consent
+is append-only, and an escalation's status belongs to the cockpit once the row is there.
 
 Personal values are encrypted with the tenant's envelope (privacy/envelope.py) under the context
 {"tenant_id": …, "table": …}: the handle (value_enc; found by lookup_hash = HMAC-SHA256 of the
