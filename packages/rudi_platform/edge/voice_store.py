@@ -29,8 +29,9 @@ WhatsApp contact.json is touched the same way, for two things only: the call mar
 (`extra["voice"]`, what the check-in cadence will count) and a freeze heard on a call.
 
 Dual write as memory/dualwrite.py: S3 first (its errors propagate), then the mirror; a mirror
-failure is logged (operation and error class only) and leaves a pending marker. Standard library
-only; the S3 client and the mirror are injected.
+failure is logged (operation and error class only) and leaves a pending marker, in the same
+format (dualwrite.pending_marker), which edge/mirror_replay.py replays. Standard library only;
+the S3 client and the mirror are injected.
 """
 
 from __future__ import annotations
@@ -45,7 +46,7 @@ from typing import Any
 
 from .. import naming
 from ..ids import Cat, is_id
-from ..memory.dualwrite import error_fields
+from ..memory.dualwrite import error_fields, pending_marker
 from ..memory.tenant_s3 import (
     CONTACT_FILE,
     CONVERSATIONS,
@@ -442,17 +443,8 @@ class VoiceRecords:
         try:
             key = self.pending_key(user_id)
             data, _ = self._get(key)
-            now = iso(self._now())
-            marker = data or {
-                "user_id": user_id,
-                "ops": [],
-                "first_failed_at": now,
-                "count": 0,
-            }
-            ops = [str(o) for o in marker.get("ops") or []]
-            marker["ops"] = sorted({*ops, op})
-            marker["last_failed_at"] = now
-            marker["count"] = int(marker.get("count") or 0) + 1
+            # As DualWrite's: a marker the replay closed (edge/mirror_replay.py) starts over.
+            marker = pending_marker(data, user_id, op, iso(self._now()))
             self._put(key, marker, personal=False)
         except Exception as e:  # noqa: BLE001 - the log line above already says it failed
             fields = {

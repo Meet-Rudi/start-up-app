@@ -11,11 +11,16 @@ Implements edge.contracts.RecordStore around a primary store (TenantS3Records) a
   error also its errno and its message with every quoted literal and long number removed, never
   a value) and a pending marker is written to tenants/{slug}/mirror/pending/{usr_…}.json:
 
-      {"user_id": "usr_…", "ops": ["contact", "message"], "first_failed_at": "…",
-       "last_failed_at": "…", "count": 3}
+      {"user_id": "usr_…", "status": "pending", "ops": ["contact", "message"],
+       "first_failed_at": "…", "last_failed_at": "…", "count": 3}
 
-  ids and operation names only, so a replay job can resync that user from S3. A failure writing
-  the marker is logged and swallowed too.
+  ids and operation names only, so the replay (edge/mirror_replay.py) can resync that user from
+  S3. A failure writing the marker is logged and swallowed too. The replay never deletes a
+  marker (decision #52: only the data janitor deletes); it overwrites it with status "replayed"
+  or "gone", or counts its failed attempts (attempts, last_attempt_at, last_error). A marker
+  without a status is pending (markers written before the replay existed). A new failure after
+  a replayed or gone marker starts a new pending one (pending_marker), keeping how often the
+  person was replayed before (replays, last_replayed_at).
 - Codes, unadmitted notices and the alert marker (when each kind was last e-mailed) have no
   mirror counterpart and go to the primary only.
 
@@ -28,7 +33,7 @@ import datetime
 import json
 import logging
 import re
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any
 
 from .. import naming
@@ -49,6 +54,15 @@ from .tenant_s3 import is_missing
 PENDING = "mirror/pending"
 LOG_TAG = "EDGE_MIRROR"
 DETAIL_MAX = 200
+# A marker's status: pending until the replay closed it (replayed, or gone: no record left).
+MARKER_PENDING = "pending"
+MARKER_REPLAYED = "replayed"
+MARKER_GONE = "gone"
+MARKER_CLOSED = (MARKER_REPLAYED, MARKER_GONE)
+# Kept across failures: the replay's attempts on a pending marker, and the history of earlier
+# replays (also across a restart).
+_ATTEMPT_FIELDS = ("attempts", "last_attempt_at", "last_error")
+_HISTORY_FIELDS = ("replays", "last_replayed_at")
 # A driver message can quote the row ("Duplicate entry 'usr_…' for key …", Vitess's BindVars):
 # every quoted literal goes, an unclosed one to the end, and any long digit run.
 # A quoted literal may hold escaped quotes (Vitess: value:\"usr_…\" inside "…").
@@ -81,6 +95,46 @@ def error_fields(error: BaseException) -> dict[str, Any]:
     if len(args) > 1:
         out["detail"] = scrub_detail(str(args[1]))
     return out
+
+
+def marker_closed(marker: Mapping[str, Any] | None) -> bool:
+    """Has the replay closed this marker (replayed, or gone)?"""
+    return marker is not None and marker.get("status") in MARKER_CLOSED
+
+
+def pending_marker(
+    previous: Mapping[str, Any] | None, user_id: str, op: str, now: str
+) -> dict[str, Any]:
+    """The marker after `op` failed for `user_id` at `now`, from the one stored (or None).
+
+    A pending marker counts on (ops, count, the replay's attempts kept). A marker the replay
+    closed starts over as a new pending one: ops [op], count 1, first_failed_at now; only how
+    often the person was replayed before is kept (replays, last_replayed_at)."""
+    old: Mapping[str, Any] = previous or {}
+    if marker_closed(old):
+        replays = old.get("replays")
+        history: dict[str, Any] = {
+            "replays": replays if type(replays) is int else 0,
+            "last_replayed_at": str(
+                old.get("replayed_at") or old.get("last_replayed_at") or ""
+            ),
+        }
+        old = {}
+    else:
+        history = {k: old[k] for k in (*_ATTEMPT_FIELDS, *_HISTORY_FIELDS) if k in old}
+    ops = [str(o) for o in old.get("ops") or [] if isinstance(o, str)]
+    if op not in ops:
+        ops.append(op)
+    count = old.get("count")
+    return {
+        "user_id": user_id,
+        "status": MARKER_PENDING,
+        "ops": ops,
+        "first_failed_at": str(old.get("first_failed_at") or now),
+        "last_failed_at": now,
+        "count": (count if type(count) is int else 0) + 1,
+        **history,
+    }
 
 
 class DualWrite:
@@ -191,18 +245,7 @@ class DualWrite:
         try:
             key = self.pending_key(user_id)
             now = iso(datetime.datetime.now(datetime.UTC))
-            marker = self._read_marker(key) or {}
-            ops = [str(o) for o in marker.get("ops") or [] if isinstance(o, str)]
-            if op not in ops:
-                ops.append(op)
-            count = marker.get("count")
-            body = {
-                "user_id": user_id,
-                "ops": ops,
-                "first_failed_at": str(marker.get("first_failed_at") or now),
-                "last_failed_at": now,
-                "count": (count if isinstance(count, int) else 0) + 1,
-            }
+            body = pending_marker(self._read_marker(key), user_id, op, now)
             self._s3.put_object(
                 Bucket=self._bucket,
                 Key=key,

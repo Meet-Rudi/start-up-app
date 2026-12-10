@@ -71,7 +71,7 @@ from ..gateway import AllRateLimited
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
 from ..memory.state import from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
-from . import admission, cadence, escalation, forget
+from . import admission, cadence, escalation, forget, mirror_replay
 from .contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
@@ -1588,6 +1588,7 @@ class SchedulerService:
         clock: Clock = timeline.now_utc,
         budget_s: float = SCHEDULER_BUDGET_S,
         monotonic: Callable[[], float] = time.monotonic,
+        replay: Callable[[list[str], float], dict[str, int]] | None = None,
     ) -> None:
         self.config = config
         self.routes = routes
@@ -1597,17 +1598,21 @@ class SchedulerService:
         self.clock = clock
         self.budget_s = budget_s
         self.monotonic = monotonic
+        self.replay = replay  # failed mirror writes (mirror_replay.Replayer.scheduled)
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], clients: AwsClients) -> SchedulerService:
         config = EdgeConfig.from_env(env, clients)
         configure_logging(config)
+        tenant_config = TenantConfig(clients.s3, config.bucket)
+        replayer = mirror_replay.Replayer.for_deployment(config, clients, tenant_config)
         return cls(
             config=config,
             routes=RouteTable(clients.s3, config.bucket),
-            tenant_config=TenantConfig(clients.s3, config.bucket),
+            tenant_config=tenant_config,
             records_for=reading_records(clients, config),
             sqs=clients.sqs,
+            replay=replayer.scheduled if replayer is not None else None,
         )
 
     def run(self, event: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -1643,6 +1648,9 @@ class SchedulerService:
                     totals["errors"] += 1
                     log_event(log, "scheduler_contact_failed", level=logging.ERROR,
                               tenant=slug, user=user_id, error=type(e).__name__)  # fmt: skip
+        if self.replay is not None:  # then failed PlanetScale writes, in the time left
+            spent = self.monotonic() - started
+            totals.update(self.replay(self.routes.tenants(), spent))
         log_event(log, "scheduler_run", **totals)
         return totals
 
@@ -1710,6 +1718,7 @@ class AdminService:
         "check_tenant",
         "simulate",
         "forget",
+        "replay_mirror",
     )
 
     def __init__(
@@ -2078,6 +2087,21 @@ class AdminService:
             return out
         log_event(log, "forgotten", tenant=slug, user=user_id, objects=out["objects"])
         return out
+
+    def _replay_mirror(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Replay failed PlanetScale writes now (mirror_replay.py): the tenant's pending
+        people, or one person (user_id) whatever their marker says. Ids and counts only."""
+        user_id = str(event.get("user_id") or "").strip() or None
+        if user_id is not None and not is_id(user_id, Cat.USER):
+            raise AdminError("bad_user_id", "user_id must be a usr_ id")
+        if self.database is None:
+            raise AdminError("mirror_off", "no PlanetScale mirror (MIRROR, DB_SECRET)")
+        replayer = mirror_replay.Replayer(
+            s3=self.s3, bucket=self.config.bucket, region=self.config.region,
+            tenant_config=self.tenant_config, keys=self.runtimes, connect=self.database,
+            clock=self.clock,
+        )  # fmt: skip
+        return replayer.on_demand(_arg(event, "tenant"), user_id)
 
 
 def _arg(event: Mapping[str, Any], name: str) -> str:
