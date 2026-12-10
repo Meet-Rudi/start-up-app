@@ -1085,7 +1085,7 @@
       if (a.dataset.act === "create") {
         const slug = r.organisation.toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 30);
         formDialog({ eyebrow: `${r.organisation} · Requested → Shaping`, title: "Create the tenant", ok: "Create tenant",
-          lead: "The tenant gets its id and its slug, fixed for ever: the slug names its folder tenants/{slug}/ in every bucket. Use the organisation's short name, never a person's.",
+          lead: "The tenant gets its id and its slug, fixed for ever: the slug names its folder tenants/{slug}/ in every bucket and its welcome zone, onboarding/{slug}/. Use the organisation's short name, never a person's. The person who sent the request is invited to onboarding: for now the e-mail comes to the team, to forward.",
           fields: [
             { name: "slug", label: "Slug", required: true, value: slug, help: "Lowercase letters, digits and single dashes." },
             { name: "name", label: "Display name", required: true, value: r.organisation },

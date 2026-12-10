@@ -27,7 +27,9 @@
     "sign-in codes and invitations (the same identity as above; unset = nobody can sign in).",
     "cockpit_domain + cockpit_certificate_arn: the cockpit's own name (e.g. admin.meetrudi.eu)",
     "and its ACM certificate in eu-central-1 (USER-TODO #8); both unset = Function URL only.",
-    "cockpit_pages_url: the GitHub Pages copy (unset = the template's default)."
+    "cockpit_pages_url: the GitHub Pages copy (unset = the template's default).",
+    "onboarding_invite_to: when a request becomes a tenant, the invitation to its welcome zone",
+    "goes to this address, for the team to forward (unset = no invitation is sent)."
   ],
   "planetscale_host": "your-database-host.example.com",
   "planetscale_port": "3306",
@@ -47,6 +49,7 @@
   "cockpit_admins": "first.admin@example.eu,second.admin@example.eu",
   "cockpit_mail_from": "sender@example.eu",
   "cockpit_mail_from_name": "Rudi platform cockpit",
+  "onboarding_invite_to": "team@example.eu",
   "cockpit_domain": "admin.example.eu",
   "cockpit_certificate_arn": "arn:aws:acm:eu-central-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
 }

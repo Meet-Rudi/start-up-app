@@ -323,6 +323,12 @@ class StageTests(unittest.TestCase):
         self.assertEqual(t["stage"], 2)
         self.assertEqual(t["request_id"], self.w.prospect)
         self.assertTrue(out["tenant"]["id"].startswith("ten_"))
+        # No invitation address set: nothing is mailed, and the cockpit says so.
+        self.assertEqual(
+            out["invite"], {"sent": False, "redirected": False, "why": "no_address"}
+        )
+        self.assertEqual(self.w.mailer.messages, [])
+        self.assertIn("onboarding_invite_to", out["toast"])
         with self.assertRaises(BadRequest):  # a slug is taken for ever
             self.w.app.act(
                 me,
@@ -332,6 +338,57 @@ class StageTests(unittest.TestCase):
                     "slug": "synthetic-clinic",
                 },
             )
+
+    def test_create_tenant_invites_to_onboarding_via_the_team(self):
+        """The request's sender is invited to the welcome zone; for now the mail goes to the
+        team's own address, naming who it is meant for, and the audit trail holds no address."""
+        self.w.app.invite_to = "team@meetrudi.example"
+        me = self.w.me(self.w.boss)
+        out = self.w.app.act(
+            me,
+            {
+                "action": "request.create_tenant",
+                "id": self.w.prospect,
+                "slug": "synthetic-clinic",
+                "name": "Synthetic Clinic",
+            },
+        )
+        self.assertEqual(out["invite"], {"sent": True, "redirected": True, "why": ""})
+        [(to, subject, text, html)] = self.w.mailer.messages
+        self.assertEqual(to, "team@meetrudi.example")
+        self.assertIn("Synthetic Clinic", subject)
+        link = "https://meet-rudi.github.io/start-up-app/onboarding/synthetic-clinic/"
+        self.assertIn(link, text)
+        self.assertIn(link, html)
+        self.assertIn(PROSPECT_EMAIL, text)  # the box says who to forward it to
+        t = self.w.app.registry.tenant("synthetic-clinic")
+        events = [
+            e
+            for e in self.w.app.audit.recent(500)
+            if e.get("action_key") == "onboarding.invite"
+        ]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0].get("tenant_id"), t["id"])
+        self.assertNotIn(PROSPECT_EMAIL, json.dumps(events[0]))
+        self.assertNotIn("team@meetrudi.example", json.dumps(events[0]))
+
+    def test_invitation_failure_never_fails_the_tenant(self):
+        self.w.app.invite_to = "team@meetrudi.example"
+
+        def refuse(*_a, **_k):
+            raise RuntimeError("throttled")
+
+        self.w.mailer.message = refuse
+        out = self.w.app.act(
+            self.w.me(self.w.boss),
+            {
+                "action": "request.create_tenant",
+                "id": self.w.prospect,
+                "slug": "synthetic-clinic",
+            },
+        )
+        self.assertEqual(out["invite"]["why"], "mail_failed")
+        self.assertEqual(self.w.app.registry.tenant("synthetic-clinic")["stage"], 2)
 
 
 class WarRoomTests(unittest.TestCase):

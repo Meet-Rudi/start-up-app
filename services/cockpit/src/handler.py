@@ -238,7 +238,15 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
         base_url=base,
     )
     accounts = Accounts(docs, mailer, admins_from_env())
-    return accounts, Cockpit(docs, accounts, client, release=RELEASE, link=base)
+    return accounts, Cockpit(
+        docs,
+        accounts,
+        client,
+        release=RELEASE,
+        link=base,
+        invite_to=os.environ.get("ONBOARDING_INVITE_TO", "").strip(),
+        onboarding_url=os.environ.get("ONBOARDING_URL", "").strip(),
+    )
 
 
 def limits_check() -> dict[str, Any]:

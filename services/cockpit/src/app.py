@@ -29,6 +29,7 @@ from money import (
     months_back,
     vat_rule,
 )
+from onboarding import send_invitation
 from prospects import Prospects
 from registry import (
     STAGES,
@@ -44,6 +45,8 @@ from s3docs import Conflict, Docs
 
 ALERTS_STATE_KEY = platform_s3_key("cockpit", "ops", "alerts.json")
 ARENA_URL = "https://meet-rudi.github.io/start-up-app/training-arena/enter_arena.html"
+# The tenant welcome zone; a tenant's page is {ONBOARDING_URL}{slug}/ (welcome-zone.md §7).
+ONBOARDING_URL = "https://meet-rudi.github.io/start-up-app/onboarding/"
 
 SUBPROCESSORS = [
     {
@@ -155,9 +158,14 @@ class Cockpit:
         limits_http: Any = None,
         limits_secrets: Any = None,
         link: str = "",
+        invite_to: str = "",
+        onboarding_url: str = "",
     ) -> None:
         self.docs = docs
         self.accounts = accounts
+        # Onboarding invitations (onboarding.py): for now all to the team's own address.
+        self.invite_to = invite_to
+        self.onboarding_url = onboarding_url or ONBOARDING_URL
         self.clock = clock
         self.release = release
         self.audit = Audit(docs, clock)
@@ -1589,11 +1597,46 @@ class Cockpit:
                 "slug": t["slug"],
             },
         )
+        invite = self._invite_to_onboarding(me, t, r)
         return {
             "ok": True,
             "tenant": {"slug": t["slug"], "id": t["id"]},
-            "toast": "Tenant {} created in Shaping".format(t["display_name"]),
+            "invite": invite,
+            "toast": "Tenant {} created in Shaping. {}".format(
+                t["display_name"],
+                {
+                    "": "The onboarding invitation went to the team's address, to forward.",
+                    "no_address": "No onboarding invitation sent: no address is set "
+                    "(onboarding_invite_to).",
+                    "no_sender": "No onboarding invitation sent: the cockpit has no sender.",
+                    "no_mailer": "No onboarding invitation sent: mail is off here.",
+                    "mail_failed": "The onboarding invitation could not be sent; try "
+                    "again later.",
+                }[invite["why"]],
+            ),
         }
+
+    def _invite_to_onboarding(
+        self, me: dict[str, Any], t: dict[str, Any], r: dict[str, Any]
+    ) -> dict[str, Any]:
+        """The request's sender is invited to the welcome zone (onboarding.py). For now the mail
+        goes to the team's own address, which forwards it."""
+        out = send_invitation(
+            getattr(self.accounts, "mailer", None),
+            invite_to=self.invite_to,
+            base_url=self.onboarding_url,
+            tenant=t,
+            request=r,
+            contact=self.prospects.contact(r),
+        )
+        self.audit.add(
+            me,
+            "onboarding.invite",
+            tenant_id=t["id"],
+            target=t["id"],
+            decision={**out, "request": r["id"]},
+        )
+        return out
 
     # ---- war room
     def _live_for(self, b: dict[str, Any]) -> tuple[dict[str, Any], LiveService]:

@@ -37,6 +37,15 @@ Parameters:
     Description: >
       The GitHub Pages copy of the page (services/cockpit/build_pages.py). Its origin alone may
       call the API across sites, with a bearer token instead of the cookie. Empty: nobody.
+  # Onboarding invitations (src/onboarding.py): when a request becomes a tenant, its sender's
+  # invitation to the welcome zone goes to this address, for the team to forward. Empty: none.
+  OnboardingInviteTo:
+    Type: String
+    Default: ""
+  OnboardingUrl:
+    Type: String
+    Default: "https://meet-rudi.github.io/start-up-app/onboarding/"
+    Description: The welcome zone; a tenant's page is this address plus its slug.
   # admin.meetrudi.eu (USER-TODO #8). Both empty: no custom domain, only the Function URL.
   CustomDomain:
     Type: String
@@ -99,6 +108,8 @@ Resources:
           COCKPIT_DATA: /opt/cockpit_data
           COCKPIT_STATIC: /opt/static
           COCKPIT_PAGES_URL: !Ref PagesUrl
+          ONBOARDING_INVITE_TO: !Ref OnboardingInviteTo
+          ONBOARDING_URL: !Ref OnboardingUrl
           # The address in the hourly check's mails (no request to take it from).
           COCKPIT_LINK: !If [HasDomain, !Sub "https://${CustomDomain}/", !Ref PagesUrl]
       # The AI services' credits and limits, every hour (limits.py). A SAM Schedule event makes

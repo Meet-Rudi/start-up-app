@@ -548,18 +548,27 @@ class SesMailer:
         self.sender_name = sender_name or "Rudi platform cockpit"
         self.base_url = base_url
 
-    def _send(self, to: str, subject: str, body: str) -> None:
+    def _send(self, to: str, subject: str, body: str, html: str = "") -> bool:
         if not self.sender:
             print("mail.skipped reason=no-sender")
-            return
+            return False
+        content: dict[str, Any] = {"Text": {"Data": body, "Charset": "UTF-8"}}
+        if html:
+            content["Html"] = {"Data": html, "Charset": "UTF-8"}
         self.ses.send_email(
             Source=f"{self.sender_name} <{self.sender}>",
             Destination={"ToAddresses": [to]},
             Message={
                 "Subject": {"Data": subject, "Charset": "UTF-8"},
-                "Body": {"Text": {"Data": body, "Charset": "UTF-8"}},
+                "Body": content,
             },
         )
+        return True
+
+    def message(self, to: str, subject: str, text: str, html: str = "") -> bool:
+        """Any other mail (onboarding.py: the invitation to a tenant's welcome zone). False when
+        no sender is set; SES errors are raised to the caller."""
+        return self._send(to, subject, text, html)
 
     def code(self, to: str, code: str, purpose: str) -> None:
         what = "sign in to" if purpose == "sign_in" else "set your password for"

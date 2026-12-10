@@ -129,6 +129,11 @@ class FakeMailer:
         self.codes: list[tuple[str, str, str]] = []
         self.invites: list[str] = []
         self.notices: list[tuple[str, str, str]] = []
+        self.messages: list[tuple[str, str, str, str]] = []
+
+    def message(self, to: str, subject: str, text: str, html: str = "") -> bool:
+        self.messages.append((to, subject, text, html))
+        return True
 
     def code(self, to: str, code: str, purpose: str) -> None:
         self.codes.append((to, code, purpose))

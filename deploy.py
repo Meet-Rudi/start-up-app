@@ -161,6 +161,8 @@ COMPONENTS = {
             "Admins": {"from_config": "cockpit_admins"},
             # The GitHub Pages copy (the template's default when unset).
             "PagesUrl": {"from_config": "cockpit_pages_url"},
+            # Where onboarding invitations go for now (the team forwards them); unset: none.
+            "OnboardingInviteTo": {"from_config": "onboarding_invite_to"},
             # admin.meetrudi.eu: both set (USER-TODO #8) -> the custom domain is created.
             "CustomDomain": {"from_config": "cockpit_domain"},
             "CertificateArn": {"from_config": "cockpit_certificate_arn"},
