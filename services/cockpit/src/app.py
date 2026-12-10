@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 import datetime
+import hmac
 import io
 import re
 from typing import Any
@@ -29,9 +30,16 @@ from money import (
     months_back,
     vat_rule,
 )
-from onboarding import send_invitation
+from onboarding import (
+    addresses,
+    brussels_time,
+    cockpit_link,
+    send_completed,
+    send_invitation,
+)
 from prospects import Prospects
 from registry import (
+    ORDER,
     SLUG_RE,
     STAGES,
     TARGET_DAYS,
@@ -124,6 +132,14 @@ LOCKED_NOTE = (
     "closed and only Rudi writes to the person."
 )
 _UID = re.compile(r"[A-Za-z0-9_\-]{1,80}")
+# A welcome-zone submission's S3 key, kept in the audit trail (ids and paths only).
+_SUBMISSION_KEY = re.compile(r"[A-Za-z0-9/_.=:+\-]{1,300}")
+
+
+def _log_slug(slug: str) -> str:
+    """A slug as it may go into a log line: a well-formed one, else "-"."""
+    slug = str(slug or "").strip().lower()
+    return slug if SLUG_RE.match(slug) and len(slug) <= 40 else "-"
 
 
 def _now() -> datetime.datetime:
@@ -161,12 +177,19 @@ class Cockpit:
         link: str = "",
         invite_to: str = "",
         onboarding_url: str = "",
+        notify_to: str | list[str] = "",
+        notify_cc: str | list[str] = "",
     ) -> None:
         self.docs = docs
         self.accounts = accounts
         # Onboarding invitations (onboarding.py): for now all to the team's own address.
         self.invite_to = invite_to
         self.onboarding_url = onboarding_url or ONBOARDING_URL
+        # Who hears that a tenant sent its welcome zone: the request form's list (to and copies).
+        self.notify_to = addresses(notify_to)
+        self.notify_cc = addresses(notify_cc)
+        # The cockpit's own address, for links in mails sent without a request.
+        self.link = link
         self.clock = clock
         self.release = release
         self.audit = Audit(docs, clock)
@@ -542,9 +565,12 @@ class Cockpit:
             (
                 "stuck",
                 "Stuck in a stage",
-                (
-                    "Longer than the stage's target: Requested 7 days, "
-                    "Shaping 30, Training 30, Staging 7"
+                "Longer than the stage's target: "
+                + ", ".join(
+                    "{} {}{}".format(
+                        STAGES[s], TARGET_DAYS[s], " days" if i == 0 else ""
+                    )
+                    for i, s in enumerate(s for s in ORDER if s in TARGET_DAYS)
                 ),
                 len(stuck),
                 "#tenants?view=stuck",
@@ -628,7 +654,8 @@ class Cockpit:
                     }
                 break
         pipeline = []
-        for s in (1, 2, 3, 4, 5, 6, 7):
+        # In display order; Declined is no part of the pipeline.
+        for s in (s for s in ORDER if s != 0):
             if s == 1:
                 items = [
                     r
@@ -707,12 +734,15 @@ class Cockpit:
             if r["state"] == "complete"
             and r["status"] not in ("declined", "converted", "test")
         ]
-        counts = {s: sum(1 for r in rows if r["stage"] == s) for s in range(2, 8)}
+        counts = {
+            s: sum(1 for r in rows if r["stage"] == s) for s in ORDER if s not in (0, 1)
+        }
         counts[1] = len(open_reqs)
         return {
             "tenants": rows,
             "stage_counts": counts,
             "stages": STAGES,
+            "stage_order": ORDER,
             "target_days": TARGET_DAYS,
             "requests_open": [
                 {
@@ -1671,6 +1701,116 @@ class Cockpit:
             decision={**out, "request": r["id"]},
         )
         return out
+
+    # ---- the welcome zone: direct invokes from its Lambda only (handler.py), never the web
+    def _welcome_tenant(
+        self, slug: str, email: str
+    ) -> tuple[dict[str, Any], dict[str, Any]] | None:
+        """The tenant and its request when `email` is the address the request was sent from
+        (trimmed, any case), else None. An unknown slug, a tenant without a request and a wrong
+        address are the same None, so the caller cannot tell them apart."""
+        slug = str(slug or "").strip().lower()
+        given = str(email or "").strip().lower()
+        if not given or not SLUG_RE.match(slug) or len(slug) > 40:
+            return None
+        t = next((x for x in self.registry.tenants() if x["slug"] == slug), None)
+        if t is None or not t.get("request_id"):
+            return None
+        r = self.prospects.load(str(t["request_id"]))
+        if r is None:
+            return None
+        want = self.prospects.contact(r)["contact_email"].strip().lower()
+        if not want or not hmac.compare_digest(want.encode(), given.encode()):
+            return None
+        return t, r
+
+    def onboarding_access(self, slug: str, email: str) -> bool:
+        """May this address open the tenant's welcome zone ({"onboarding_access": ...})? The log
+        holds the slug and the outcome, never the address; nothing goes into the audit trail,
+        which a page that checks often would flood."""
+        ok = self._welcome_tenant(slug, email) is not None
+        print(
+            f"onboarding.access slug={_log_slug(slug)} ok={'true' if ok else 'false'}"
+        )
+        return ok
+
+    def onboarding_complete(
+        self, slug: str, email: str, submission: str, submitted_at: str
+    ) -> dict[str, Any]:
+        """The tenant sent its welcome zone ({"onboarding_complete": ...}). With the right
+        address: the criterion is ticked; from Shaping the tenant moves to Onboarded through the
+        same path as a person's move (record, stage_since, audit), by the platform itself; a
+        re-send, or a tenant in another stage, does not move. The team's list gets a short notice
+        whose failure never fails the send."""
+        found = self._welcome_tenant(slug, email)
+        if found is None:
+            print(f"onboarding.complete refused slug={_log_slug(slug)}")
+            return {"ok": False}
+        t, r = found
+        before = t["stage"]
+        self.registry.set_check(
+            t["id"], "welcome_sent", True, "", "Sent from the welcome zone"
+        )
+        moved, why = False, ""
+        if before == 2:
+            try:
+                move = self.registry.ask_move(
+                    None,
+                    t["id"],
+                    8,
+                    "The tenant sent its welcome zone",
+                    trigger="welcome-zone",
+                )
+            except RegistryError as e:  # e.g. a person's move waits for a second person
+                why = "move_waiting" if e.status == 409 else "move_refused"
+            else:
+                moved = move["status"] == "applied"
+                self.audit.add(
+                    None,
+                    "stage.move",
+                    tenant_id=t["id"],
+                    target=move["id"],
+                    reason=move["reason"],
+                    decision={
+                        "from": move["from"],
+                        "to": move["to"],
+                        "kind": move["kind"],
+                        "unmet": move["unmet"],
+                        "trigger": "welcome-zone",
+                    },
+                )
+        else:
+            why = "already_onboarded" if before == 8 else "other_stage"
+        stage = self.registry.tenant(t["id"])["stage"]
+        mail = send_completed(
+            getattr(self.accounts, "mailer", None),
+            notify_to=self.notify_to,
+            notify_cc=self.notify_cc,
+            tenant=t,
+            when=brussels_time(str(submitted_at or ""), self.clock()),
+            stage_label=STAGES[stage],
+            onboarded=stage == 8,
+            link=cockpit_link(self.link, t["slug"]),
+        )
+        key = str(submission or "").strip()
+        self.audit.add(
+            None,
+            "onboarding.complete",
+            tenant_id=t["id"],
+            target=t["id"],
+            decision={
+                "slug": t["slug"],
+                "request": r["id"],
+                "submission": key if _SUBMISSION_KEY.fullmatch(key) else "",
+                "moved": moved,
+                "from": before,
+                "stage": stage,
+                "not_moved": why,
+                "mailed": mail["mailed"],
+                "not_mailed": mail["why"],
+            },
+        )
+        return {"ok": True, "moved": moved, "stage": stage, "mailed": mail["mailed"]}
 
     # ---- war room
     def _live_for(self, b: dict[str, Any]) -> tuple[dict[str, Any], LiveService]:

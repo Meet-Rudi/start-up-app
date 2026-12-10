@@ -103,13 +103,15 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused by the router for screen r
 .stat__value { margin-top: 4px; font: 500 30px/1.15 var(--font-display); letter-spacing: -0.03em; }
 .stat__sub { margin-top: 4px; font-size: 12px; color: var(--ink-muted); }
 
-/* Stage: five pips and the stage's name. Status: a word on a quiet fill, never colour alone. */
+/* Stage: six pips (Requested, Shaping, Onboarded, Training, Staging, Live) and the stage's name.
+   Selectors use the stored stage number; Onboarded (8) sits third. Status: a word on a quiet fill,
+   never colour alone. */
 .stage { display: inline-flex; align-items: center; gap: 4px; min-height: 26px; padding: 2px 11px 2px 9px; border-radius: 999px;
   background: var(--paper); box-shadow: inset 0 0 0 1px var(--pill-outline); font: 600 12px/1.3 var(--font-body); white-space: nowrap; }
 .stage i { width: 7px; height: 7px; border: 1px solid currentColor; border-radius: 50%; }
 .stage i:last-of-type { margin-right: 4px; }
-.stage[data-s="1"] i:nth-of-type(-n+1), .stage[data-s="2"] i:nth-of-type(-n+2), .stage[data-s="3"] i:nth-of-type(-n+3),
-.stage[data-s="4"] i:nth-of-type(-n+4), .stage[data-s="5"] i { background: currentColor; }
+.stage[data-s="1"] i:nth-of-type(-n+1), .stage[data-s="2"] i:nth-of-type(-n+2), .stage[data-s="8"] i:nth-of-type(-n+3),
+.stage[data-s="3"] i:nth-of-type(-n+4), .stage[data-s="4"] i:nth-of-type(-n+5), .stage[data-s="5"] i { background: currentColor; }
 .stage[data-s="5"] { background: var(--petrol); color: var(--ivory); box-shadow: none; }
 .status { display: inline-flex; align-items: center; gap: 6px; min-height: 24px; padding: 2px 10px; border-radius: 999px;
   background: var(--stone); font: 600 12px/1.3 var(--font-body); white-space: nowrap; }
@@ -340,7 +342,8 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused by the router for screen r
 .stage--off .i { width: 12px; height: 12px; }
 .star .i { width: 20px; height: 20px; }
 .star[aria-pressed="true"] .i { fill: var(--butter); }
-.track--5 { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.track--6 { grid-template-columns: repeat(6, minmax(0, 1fr)); }
+.track--6 b { overflow-wrap: anywhere; }
 .track .back { background: var(--card-apricot); }
 .follow-list .rows > li { padding: 12px 0; align-items: center; }
 .checks.mt { margin-top: 20px; }
@@ -491,7 +494,7 @@ h1[tabindex="-1"]:focus { outline: none; } /* focused by the router for screen r
 @media (max-width: 720px) {
   .me > span:not(.avatar), .env, .kbd { display: none; }
   .top { gap: 10px; min-height: 60px; }
-  .track--5 { grid-template-columns: 1fr 1fr; }
+  .track--6 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .cat > summary { flex-wrap: wrap; }
   .cat__counts { justify-content: flex-start; width: 100%; padding-left: 64px; }
   .stagebar { flex-wrap: nowrap; overflow-x: auto; padding-bottom: 6px; scrollbar-width: thin; }

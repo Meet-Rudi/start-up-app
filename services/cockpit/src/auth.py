@@ -548,16 +548,28 @@ class SesMailer:
         self.sender_name = sender_name or "Rudi platform cockpit"
         self.base_url = base_url
 
-    def _send(self, to: str, subject: str, body: str, html: str = "") -> bool:
+    def _send(
+        self,
+        to: str | list[str],
+        subject: str,
+        body: str,
+        html: str = "",
+        cc: list[str] | tuple[str, ...] = (),
+    ) -> bool:
         if not self.sender:
             print("mail.skipped reason=no-sender")
             return False
         content: dict[str, Any] = {"Text": {"Data": body, "Charset": "UTF-8"}}
         if html:
             content["Html"] = {"Data": html, "Charset": "UTF-8"}
+        destination: dict[str, list[str]] = {
+            "ToAddresses": [to] if isinstance(to, str) else list(to)
+        }
+        if cc:
+            destination["CcAddresses"] = list(cc)
         self.ses.send_email(
             Source=f"{self.sender_name} <{self.sender}>",
-            Destination={"ToAddresses": [to]},
+            Destination=destination,
             Message={
                 "Subject": {"Data": subject, "Charset": "UTF-8"},
                 "Body": content,
@@ -565,10 +577,18 @@ class SesMailer:
         )
         return True
 
-    def message(self, to: str, subject: str, text: str, html: str = "") -> bool:
-        """Any other mail (onboarding.py: the invitation to a tenant's welcome zone). False when
-        no sender is set; SES errors are raised to the caller."""
-        return self._send(to, subject, text, html)
+    def message(
+        self,
+        to: str | list[str],
+        subject: str,
+        text: str,
+        html: str = "",
+        cc: list[str] | tuple[str, ...] = (),
+    ) -> bool:
+        """Any other mail (onboarding.py: the invitation to a tenant's welcome zone, one address;
+        the notice that a tenant sent it, to the team's list with copies). False when no sender
+        is set; SES errors are raised to the caller."""
+        return self._send(to, subject, text, html, cc)
 
     def code(self, to: str, code: str, purpose: str) -> None:
         what = "sign in to" if purpose == "sign_in" else "set your password for"

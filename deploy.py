@@ -174,6 +174,9 @@ COMPONENTS = {
             "PagesUrl": {"from_config": "cockpit_pages_url"},
             # Where onboarding invitations go for now (the team forwards them); unset: none.
             "OnboardingInviteTo": {"from_config": "onboarding_invite_to"},
+            # Who hears that a tenant sent its welcome zone: the request form's list; unset: none.
+            "OnboardingNotifyTo": {"from_config": "prospect_notify_to"},
+            "OnboardingNotifyCc": {"from_config": "prospect_notify_cc"},
             # admin.meetrudi.eu: both set (USER-TODO #8) -> the custom domain is created.
             "CustomDomain": {"from_config": "cockpit_domain"},
             "CertificateArn": {"from_config": "cockpit_certificate_arn"},

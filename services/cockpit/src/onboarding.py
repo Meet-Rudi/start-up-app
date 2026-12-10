@@ -11,11 +11,17 @@ is a later switch, not a default.
 The mail carries the representative's name and address to our own team, about a business contact
 who asked us to get in touch (decision #48), like the request notices (services/prospect-intake).
 Logs and the audit trail carry ids only, never an address.
+
+The welcome zone opens only for the address the request was sent from (the invitation says so).
+When the tenant sends it, the team's list gets a short notice (send_completed) and the tenant
+moves Shaping → Onboarded (app.Cockpit.onboarding_complete).
 """
 
 from __future__ import annotations
 
+import datetime
 import html
+import zoneinfo
 from typing import Any
 
 # Rudi's colours (docs/design/rudi-brand.md), inline because mail clients drop style sheets.
@@ -40,6 +46,7 @@ TEXT = {
         "what": "In the welcome zone you check how your Rudi works: his languages and first "
         "message, when he reaches out, his voice, and the agreements. Six short steps, about "
         "ten minutes. Everything is filled in already: change what you like.",
+        "access": "The page first asks for the e-mail address you sent your request from.",
         "button": "Start onboarding",
         "later": "You can stop at any step and come back through the same link.",
         "questions": "Questions? Reply to this e-mail.",
@@ -81,6 +88,7 @@ def invitation(
     paras = [
         t["intro"].format(org=org),
         t["what"],
+        t["access"],
     ]
     subject = " ".join(t["subject"].format(org=org).split())[:200]
 
@@ -159,3 +167,143 @@ def send_invitation(
         return {"sent": False, "redirected": True, "why": "no_sender"}
     print(f"onboarding.invited tenant={tenant['id']} redirected=true")
     return {"sent": True, "redirected": True, "why": ""}
+
+
+# ---------------------------------------------------------------------------- completed
+# When the tenant sends its welcome zone, the team's list (the request form's NOTIFY_TO and
+# NOTIFY_CC) gets a short notice: who, when, the stage, a link to the tenant in the cockpit. No
+# choices: those stay with the tenant. For the team only, so English.
+NOTICE = {
+    "subject": "{name} has completed onboarding",
+    "sent": "{name} ({slug}) sent its welcome zone on {when}.",
+    "onboarded": "The tenant is now Onboarded: set up and enable its clone, then move it on.",
+    "elsewhere": "The tenant is in {stage}; its stage was not changed.",
+    "stored": "Their choices are stored with the tenant.",
+    "button": "Open the tenant in the cockpit",
+}
+MONTHS = (
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+)
+
+
+def addresses(value: str | list[str] | tuple[str, ...] | None) -> list[str]:
+    """Comma-separated addresses (a stack parameter) as a list, blanks dropped."""
+    items = value if isinstance(value, (list, tuple)) else str(value or "").split(",")
+    return [str(a).strip() for a in items if str(a).strip()]
+
+
+def brussels_time(value: str, fallback: datetime.datetime) -> str:
+    """An ISO time in Brussels, e.g. "10 December 2026, 14:05 (Brussels time)"; the fallback
+    (now) when it does not parse."""
+    try:
+        dt = datetime.datetime.fromisoformat(str(value or "").strip())
+    except ValueError:
+        dt = fallback
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=datetime.UTC)
+    try:
+        local, zone = (
+            dt.astimezone(zoneinfo.ZoneInfo("Europe/Brussels")),
+            "Brussels time",
+        )
+    except zoneinfo.ZoneInfoNotFoundError:
+        local, zone = dt.astimezone(datetime.UTC), "UTC"
+    return f"{local.day} {MONTHS[local.month - 1]} {local.year}, {local:%H:%M} ({zone})"
+
+
+def cockpit_link(base_url: str, slug: str) -> str:
+    """The tenant's page in the cockpit ("" without a cockpit address)."""
+    return f"{base_url.rstrip('/')}/#tenant?slug={slug}" if base_url else ""
+
+
+def completed_notice(
+    *, name: str, slug: str, when: str, stage_label: str, onboarded: bool, link: str
+) -> tuple[str, str, str]:
+    """(subject, html, text) of the notice that a tenant sent its welcome zone."""
+    e = html.escape
+    subject = " ".join(NOTICE["subject"].format(name=name).split())[:200]
+    paras = [
+        NOTICE["sent"].format(name=name, slug=slug, when=when),
+        NOTICE["onboarded"]
+        if onboarded
+        else NOTICE["elsewhere"].format(stage=stage_label),
+        NOTICE["stored"],
+    ]
+    p = f'style="margin:0 0 14px;font-size:15px;line-height:1.55;color:{PETROL}"'
+    button = (
+        f'<p style="margin:22px 0 0"><a href="{e(link)}" style="display:inline-block;'
+        f"background:{PETROL};color:{PAPER};text-decoration:none;font-weight:600;"
+        f'font-size:15px;padding:12px 22px;border-radius:999px">{e(NOTICE["button"])} &rarr;</a></p>'
+        if link
+        else ""
+    )
+    body_html = (
+        f'<div style="background:{IVORY};padding:24px 12px;font-family:{FONT};color:{PETROL}">'
+        f'<div style="max-width:560px;margin:0 auto;background:{PAPER};border:1px solid {LINE};'
+        f'border-radius:16px;padding:28px">'
+        f'<p style="margin:0 0 18px;font-size:13px;font-weight:600;color:{MUTED}">'
+        f"Rudi platform cockpit</p>"
+        + "".join(f"<p {p}>{e(x)}</p>" for x in paras)
+        + button
+        + f'<div style="height:4px;width:56px;background:{BUTTER};border-radius:2px;'
+        f'margin-top:18px"></div>'
+        f"</div></div>"
+    )
+    lines = [*(x + "\n" for x in paras)]
+    if link:
+        lines.append(f"{NOTICE['button']}: {link}")
+    return subject, body_html, "\n".join(lines).rstrip() + "\n"
+
+
+def send_completed(
+    mailer: Any,
+    *,
+    notify_to: list[str],
+    notify_cc: list[str],
+    tenant: dict[str, Any],
+    when: str,
+    stage_label: str,
+    onboarded: bool,
+    link: str,
+) -> dict[str, Any]:
+    """Send the notice to the team's list. Never raises: the welcome zone's send never fails on
+    its mail. Returns {"mailed", "why"} for the audit trail (no addresses)."""
+    to, cc = list(notify_to), list(notify_cc)
+    if not to:  # a list with only copies still reaches them
+        to, cc = cc, []
+    if not to:
+        return {"mailed": False, "why": "no_address"}
+    if mailer is None or not hasattr(mailer, "message"):
+        return {"mailed": False, "why": "no_mailer"}
+    subject, body_html, body_text = completed_notice(
+        name=tenant["display_name"],
+        slug=tenant["slug"],
+        when=when,
+        stage_label=stage_label,
+        onboarded=onboarded,
+        link=link,
+    )
+    try:
+        sent = mailer.message(to, subject, body_text, body_html, cc=cc)
+    except Exception as e:  # noqa: BLE001 - a throttle or a refusal must not fail the send
+        code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code", "")
+        print(
+            f"onboarding.complete_mail_failed tenant={tenant['id']} "
+            f"error={code or type(e).__name__}"
+        )
+        return {"mailed": False, "why": "mail_failed"}
+    if sent is False:
+        return {"mailed": False, "why": "no_sender"}
+    print(f"onboarding.complete_mailed tenant={tenant['id']} to={len(to)} cc={len(cc)}")
+    return {"mailed": True, "why": ""}

@@ -5,9 +5,11 @@ v1 keeps the cockpit's registry as three JSON documents under platform/cockpit/r
 of no tenant, decision #41): tenants, stage moves and request reviews. Ids are minted once and kept,
 so v2's PlanetScale registry takes them over unchanged.
 
-Lifecycle: 1 Requested, 2 Shaping, 3 Training, 4 Staging, 5 Live, 6 Paused, 7 Offboarding, and
-0 Declined. A request (S3, platform/prospects/) is stage 1; creating the tenant from it is the
-Requested → Shaping move. Rules (§2):
+Lifecycle: 1 Requested, 2 Shaping, 8 Onboarded, 3 Training, 4 Staging, 5 Live, 6 Paused,
+7 Offboarding, and 0 Declined. The numbers are stored in S3 records and never change, so a new stage
+takes the next free number and ORDER says where it is shown. A request (S3, platform/prospects/) is
+stage 1; creating the tenant from it is the Requested → Shaping move; the tenant's welcome zone,
+once sent, is the Shaping → Onboarded move (app.Cockpit.onboarding_complete). Rules (§2):
   - all criteria met: a forward move is one person's click, the reason optional;
   - criteria not met: moving anyway needs a reason and a second person;
   - backward moves, pauses, declines and offboarding always need a reason;
@@ -35,12 +37,17 @@ STAGES = {
     5: "Live",
     6: "Paused",
     7: "Offboarding",
+    8: "Onboarded",
 }
+# The order stages are shown, counted and compared in (forward or back). Never sort by number.
+ORDER = [1, 2, 8, 3, 4, 5, 6, 7, 0]
+RANK = {s: i for i, s in enumerate(ORDER)}
 # Days a tenant may sit in a stage before it counts as stuck (the "stuck in stage" queue).
-TARGET_DAYS = {1: 7, 2: 30, 3: 30, 4: 7}
+TARGET_DAYS = {1: 7, 2: 30, 8: 7, 3: 30, 4: 7}
 TARGETS = {
     1: [2, 0],
-    2: [3, 1, 0],
+    2: [8, 3, 1, 0],
+    8: [3, 2, 0],
     3: [4, 2, 6],
     4: [5, 3, 6],
     5: [6, 7],
@@ -48,7 +55,7 @@ TARGETS = {
     7: [5],
 }
 # Chance a tenant in this stage goes live, for the weighted pipeline (the rule is shown with it).
-WIN_CHANCE = {1: 0.1, 2: 0.3, 3: 0.5, 4: 0.8}
+WIN_CHANCE = {1: 0.1, 2: 0.3, 8: 0.4, 3: 0.5, 4: 0.8}
 
 TENANTS_KEY = platform_s3_key("cockpit", "registry", "tenants.json")
 MOVES_KEY = platform_s3_key("cockpit", "registry", "moves.json")
@@ -60,6 +67,10 @@ SLUG_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 # Criteria a person ticks on the tenant (with who and when), per target stage. "dpa" and "budget"
 # are read from the tenant's own fields instead.
 CRITERIA: dict[int, list[tuple[str, str]]] = {
+    # Ticked by the welcome zone itself when the tenant sends it (or by a person who has it).
+    8: [
+        ("welcome_sent", "The tenant sent its welcome zone"),
+    ],
     3: [
         ("answers_in", "Partner's answers received"),
         ("brief_approved", "Skill brief approved"),
@@ -83,6 +94,8 @@ CRITERIA: dict[int, list[tuple[str, str]]] = {
 }
 
 EFFECTS = {
+    "fwd8": "The tenant's choices from the welcome zone are in. The team sets up and enables "
+    "its clone, then moves it on to Training.",
     "fwd3": "Mint requests for the gaps are raised and arena rounds queued (Skill factory). "
     "The setup fee is due (billing).",
     "fwd4": "The version goes to staging; the smoke batch runs; the tenant's testers get access.",
@@ -129,7 +142,7 @@ def move_kind(src: int, dst: int) -> str:
         return "resume"
     if src == 7:
         return "cancel"
-    return "fwd" if dst > src else "back"
+    return "fwd" if RANK[dst] > RANK[src] else "back"
 
 
 class RegistryError(Exception):
@@ -383,23 +396,30 @@ class Registry:
 
     def ask_move(
         self,
-        actor: dict[str, Any],
+        actor: dict[str, Any] | None,
         tenant_id: str,
         dst: int,
         reason: str,
         notify_admin: bool = False,
+        trigger: str = "",
     ) -> dict[str, Any]:
-        """Apply a move, or file it for a second person. Returns the move record."""
+        """Apply a move, or file it for a second person. Returns the move record.
+
+        actor None is the platform itself (trigger says what, e.g. "welcome-zone"): its move is
+        applied only when no rule asks for a second person, and is never filed as waiting."""
         pv = self.preview(tenant_id, dst)
         reason = (reason or "").strip()
         if pv["needs_reason"] and len(reason) < 4:
             raise RegistryError(400, "Give a reason for this move.")
+        if actor is None and pv["four_eyes"]:
+            raise RegistryError(409, "This move needs a person.")
         if any(m["tenant_id"] == tenant_id for m in self.waiting()):
             raise RegistryError(
                 409,
                 "A move for this tenant is already waiting for a second "
                 "person. Approve or withdraw it first.",
             )
+        actor_id = (actor or {}).get("id", "")
         move = {
             "id": new_id(Cat.STAGE_MOVE),
             "tenant_id": tenant_id,
@@ -409,13 +429,15 @@ class Registry:
             "reason": reason[:500],
             "notify_admin": bool(notify_admin),
             "unmet": [c["label"] for c in pv["criteria"] if not c["met"]],
-            "requested_by": actor["id"],
+            "requested_by": actor_id,
             "requested_at": _iso(self.clock()),
             "status": "waiting" if pv["four_eyes"] else "applied",
-            "decided_by": "" if pv["four_eyes"] else actor["id"],
+            "decided_by": "" if pv["four_eyes"] else actor_id,
             "decided_at": "" if pv["four_eyes"] else _iso(self.clock()),
             "decision_reason": "",
         }
+        if trigger:
+            move["trigger"] = trigger[:40]
 
         def change(doc: dict[str, Any]) -> None:
             doc["moves"].append(move)

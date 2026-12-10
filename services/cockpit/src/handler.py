@@ -22,6 +22,11 @@ the role that will replace meetrudi-lambda-runner.
 {"limits_check": true}, sent every hour by the stack's EventBridge rule (never by the web, for
 the same reason), checks the AI services' credits and limits (limits.py).
 
+{"onboarding_access": {...}} and {"onboarding_complete": {...}} come from the welcome zone's
+Lambda (stack meetrudi-internal-prod-welcome-zone, role meetrudi-lambda-runner, let in by the
+template's WelcomeZoneInvoke permission): may an address open a tenant's welcome zone, and the
+tenant sent it (Shaping → Onboarded, a notice to the team).
+
 On its own origin the session token travels only in a `__Host-` cookie (HttpOnly, Secure,
 SameSite=Strict). Every POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is
 refused: a page elsewhere cannot act with somebody's session.
@@ -246,6 +251,8 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
         link=base,
         invite_to=os.environ.get("ONBOARDING_INVITE_TO", "").strip(),
         onboarding_url=os.environ.get("ONBOARDING_URL", "").strip(),
+        notify_to=os.environ.get("ONBOARDING_NOTIFY_TO", ""),
+        notify_cc=os.environ.get("ONBOARDING_NOTIFY_CC", ""),
     )
 
 
@@ -265,6 +272,41 @@ def onboarding_invite(params: dict[str, Any]) -> dict[str, Any]:
         print(f"onboarding.invite_invoke failed error={type(e).__name__}")
         return {"release": RELEASE, "ok": False, "error": type(e).__name__}
     return {"release": RELEASE, **out}
+
+
+def onboarding_access(params: dict[str, Any]) -> dict[str, Any]:
+    """{"onboarding_access": {"slug": "...", "email": "..."}} from the welcome zone's Lambda: may
+    this address open the tenant's welcome zone (app.Cockpit.onboarding_access)? Only a direct
+    invoke sends it; a Function URL request always carries requestContext. Answers {"ok": bool},
+    the same for an unknown tenant and a wrong address, and "error" only when the cockpit itself
+    failed. The address is never logged or answered."""
+    try:
+        _accounts, cockpit = build({})
+        ok = cockpit.onboarding_access(
+            str(params.get("slug", "")), str(params.get("email", ""))
+        )
+    except Exception as e:  # noqa: BLE001 - the caller reads the outcome
+        print(f"onboarding.access_invoke failed error={type(e).__name__}")
+        return {"ok": False, "error": type(e).__name__}
+    return {"ok": ok}
+
+
+def onboarding_complete(params: dict[str, Any]) -> dict[str, Any]:
+    """{"onboarding_complete": {"slug", "email", "submission", "submitted_at"}} from the welcome
+    zone's Lambda when the tenant sends it (app.Cockpit.onboarding_complete). Direct invoke only,
+    like onboarding_access. Answers {"ok": false} for an address that does not match, else
+    {"ok": true, "moved": bool, "stage": int, "mailed": bool}."""
+    try:
+        _accounts, cockpit = build({})
+        return cockpit.onboarding_complete(
+            str(params.get("slug", "")),
+            str(params.get("email", "")),
+            str(params.get("submission", "")),
+            str(params.get("submitted_at", "")),
+        )
+    except Exception as e:  # noqa: BLE001 - the caller reads the outcome and may send again
+        print(f"onboarding.complete_invoke failed error={type(e).__name__}")
+        return {"ok": False, "error": type(e).__name__}
 
 
 def limits_check() -> dict[str, Any]:
@@ -335,6 +377,14 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         event.get("onboarding_invite"), dict
     ):
         return onboarding_invite(event["onboarding_invite"])
+    if "requestContext" not in event and isinstance(
+        event.get("onboarding_access"), dict
+    ):
+        return onboarding_access(event["onboarding_access"])
+    if "requestContext" not in event and isinstance(
+        event.get("onboarding_complete"), dict
+    ):
+        return onboarding_complete(event["onboarding_complete"])
     out = _route(event)
     origin = _pages(event)
     if origin and (event.get("rawPath") or "").startswith("/api/"):

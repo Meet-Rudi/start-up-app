@@ -50,8 +50,12 @@
   const plural = (n, one, many) => `${num(n)} ${n === 1 ? one : many || one + "s"}`;
   const can = (p) => S.perms.has(p);
 
-  const STAGES = { 0: "Declined", 1: "Requested", 2: "Shaping", 3: "Training", 4: "Staging", 5: "Live", 6: "Paused", 7: "Offboarding" };
-  const TARGETS = { 1: [2, 0], 2: [3, 1, 0], 3: [4, 2, 6], 4: [5, 3, 6], 5: [6, 7], 6: [5, 7], 7: [5] };
+  // Stage numbers are stored and never change; ORDER is how they are shown and sorted (registry.py).
+  const STAGES = { 0: "Declined", 1: "Requested", 2: "Shaping", 8: "Onboarded", 3: "Training", 4: "Staging", 5: "Live", 6: "Paused", 7: "Offboarding" };
+  const ORDER = [1, 2, 8, 3, 4, 5, 6, 7, 0];
+  const PROGRESS = [1, 2, 8, 3, 4, 5]; // the way to Live: the pips of a stage chip and the track
+  const rank = (s) => ORDER.indexOf(s);
+  const TARGETS = { 1: [2, 0], 2: [8, 3, 1, 0], 8: [3, 2, 0], 3: [4, 2, 6], 4: [5, 3, 6], 5: [6, 7], 6: [5, 7], 7: [5] };
   const KIND_LABEL = { fwd: "forward", back: "back", pause: "pause", resume: "resume", offboard: "offboard", cancel: "stop offboarding", decline: "decline" };
 
   const S = { me: null, perms: new Set(), index: null, route: null, data: null, poll: null, sel: null, req: 0 };
@@ -328,7 +332,7 @@
   const panel = (eyebrow, title, body, extra = "", cls = "") => `<section class="panel ${cls}">
       <div class="panel__head"><div>${eyebrow ? `<p class="r-eyebrow">${eyebrow}</p>` : ""}<h2 class="panel__title">${title}</h2></div>${extra}</div>${body}</section>`;
   function stageChip(s) {
-    if (s >= 1 && s <= 5) return `<span class="stage" data-s="${s}"><i></i><i></i><i></i><i></i><i></i>${esc(STAGES[s])}</span>`;
+    if (PROGRESS.includes(s)) return `<span class="stage" data-s="${s}">${"<i></i>".repeat(PROGRESS.length)}${esc(STAGES[s])}</span>`;
     const ic = s === 6 ? "i-pause" : s === 7 ? "i-out" : "i-lock";
     return `<span class="stage stage--off">${icon(ic)}${esc(STAGES[s] || "?")}</span>`;
   }
@@ -669,6 +673,7 @@
       "stage.move": "moved a stage", "stage.ask": "asked a second person for a move", "stage.approve": "approved a move", "stage.decline": "declined a move", "stage.withdraw": "withdrew a move",
       "tenant.update": "changed a tenant", "tenant.criterion": "ticked a criterion", "tenant.dpa": "set a DPA state",
       "request.review": "reviewed a request", "request.decline": "declined a request", "request.contact_viewed": "viewed a requester's contact details",
+      "onboarding.invite": "sent an onboarding invitation", "onboarding.complete": "received a tenant's welcome zone",
       "conversation.pause": "paused Rudi for a person", "conversation.resume": "resumed Rudi for a person", "conversation.hand": "handed a conversation to the team", "conversation.hand_back": "handed a conversation back", "conversation.proactive_off": "stopped proactive messages for a person", "conversation.proactive_on": "restarted proactive messages for a person", "conversation.confirm_optout": "confirmed an opt-out", "feature.locked": "tried a function that is not enabled",
       "control.pause": "paused a tenant control", "control.resume": "resumed a tenant control",
       "route.enable": "switched a model on", "route.disable": "switched a model off", "route.up": "moved a model up", "route.down": "moved a model down",
@@ -693,7 +698,7 @@
     const countries = [...new Set(d.tenants.map((t) => t.country).filter(Boolean))].sort();
     const stagebar = `<div class="stagebar" role="group" aria-label="Stage">
       <button type="button" data-stage="" aria-pressed="${!st.stage}">All<span class="count">${num(d.tenants.length)}</span></button>
-      ${[1, 2, 3, 4, 5, 6, 7].map((s) => `<button type="button" data-stage="${s}" aria-pressed="${st.stage === String(s)}">${esc(STAGES[s])}<span class="count">${num(d.stage_counts[s] || 0)}</span></button>`).join("")}
+      ${(d.stage_order || ORDER).filter((s) => s !== 0).map((s) => `<button type="button" data-stage="${s}" aria-pressed="${st.stage === String(s)}">${esc(STAGES[s])}<span class="count">${num(d.stage_counts[s] || 0)}</span></button>`).join("")}
     </div>`;
     const sel = (f, label, opts) => `<label><span class="r-visually-hidden">${label}</span><select class="r-select" data-f="${f}">${opts.map(([v, l]) => `<option value="${esc(v)}" ${st[f] === v ? "selected" : ""}>${esc(l)}</option>`).join("")}</select></label>`;
     const toolbar = `<div class="toolbar">
@@ -739,7 +744,7 @@
       sort: (a, b, s) => s.sort === "name" ? a.name.localeCompare(b.name)
         : s.sort === "days" ? b.days_in_stage - a.days_in_stage
           : s.sort === "people" ? (b.people || 0) - (a.people || 0)
-            : a.stage - b.stage || a.name.localeCompare(b.name),
+            : rank(a.stage) - rank(b.stage) || a.name.localeCompare(b.name),
       row: (t) => `<tr class="is-link">
         <td><input type="checkbox" data-sel="${esc(t.id)}" ${selected.has(t.id) ? "checked" : ""} aria-label="Select ${esc(t.name)}"></td>
         <td><a class="rowlink" href="#tenant?slug=${esc(t.slug)}">${esc(t.name)}</a>${t.followed ? ` ${icon("i-star")}` : ""}<small>${esc(t.slug)} · <span class="mono">${esc(t.id.slice(0, 12))}…</span></small></td>
@@ -869,21 +874,23 @@
   function tenantOverview(d) {
     const t = d.tenant;
     const r = d.row;
-    const track = [1, 2, 3, 4, 5].map((s) => `<div class="${s < Math.min(t.stage, 6) ? "on" : s === t.stage ? "now" : ""}"><b>${esc(STAGES[s])}</b>${s === t.stage ? `${r.days_in_stage} days` : s < t.stage ? "done" : ""}</div>`).join("");
+    // Where the tenant is on the way to Live: Paused and Offboarding have passed it all, Declined none.
+    const at = PROGRESS.includes(t.stage) ? PROGRESS.indexOf(t.stage) : [6, 7].includes(t.stage) ? PROGRESS.length : -1;
+    const track = PROGRESS.map((s, i) => `<div class="${i < at ? "on" : i === at ? "now" : ""}"><b>${esc(STAGES[s])}</b>${i === at ? `${r.days_in_stage} days` : i < at ? "done" : ""}</div>`).join("");
     const nc = d.next_criteria;
     const crit = nc ? `<p class="r-small r-muted mt">To move to ${esc(nc.label)}:</p><ul class="checks mt">${nc.criteria.map((c) => `<li><span class="ck ${c.met ? "ck--ok" : "ck--todo"}">${c.met ? icon("i-check") : ""}</span>
         <div><b>${esc(c.label)}</b><small>${c.met ? "Met" : "Not met"}${c.note ? " · " + esc(c.note) : ""}</small>
         ${can("tenants.manage") && !["dpa", "budget"].includes(c.key) ? `<button class="link-btn" type="button" data-act="check" data-key="${esc(c.key)}" data-met="${c.met ? "0" : "1"}">${c.met ? "Mark not met" : "Mark met"}</button>` : ""}
         ${c.key === "dpa" ? `<small>Set on the details below.</small>` : ""}${c.key === "budget" ? `<small>Set with Edit details.</small>` : ""}</div></li>`).join("")}</ul>
         <div class="panel__foot">${can("stage.move") ? `<button class="r-btn r-btn--small" type="button" data-act="move" data-to="${nc.to}">Move to ${esc(nc.label)}</button>` : ""}
-        ${d.targets.filter((x) => x.kind !== "fwd").map((x) => `<button class="link-btn" type="button" data-act="move" data-to="${x.to}">${esc(x.kind === "back" ? "Send back to " + x.label : x.label)}</button>`).join("")}</div>`
+        ${d.targets.filter((x) => x.to !== nc.to).map((x) => `<button class="link-btn" type="button" data-act="move" data-to="${x.to}">${esc(x.kind === "back" ? "Send back to " + x.label : x.kind === "fwd" ? "Move to " + x.label : x.label)}</button>`).join("")}</div>`
       : `<div class="panel__foot">${can("stage.move") ? d.targets.map((x) => `<button class="${x.kind === "resume" ? "r-btn r-btn--small" : "link-btn"}" type="button" data-act="move" data-to="${x.to}">${esc(x.label)} (${esc(KIND_LABEL[x.kind] || x.kind)})</button>`).join("") : ""}</div>`;
     const dpaSel = can("tenants.manage") ? `<select class="r-select" data-dpa aria-label="DPA state">${[["unknown", "Not recorded"], ["not_sent", "Not sent"], ["sent", "Sent, not signed"], ["signed", "Signed"]].map(([v, l]) => `<option value="${v}" ${t.dpa.status === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : esc(t.dpa.status);
     const live = d.live ? `<div class="stats mt">${stat("Wrote in the last 30 days", num(d.live.figures.active_30d), "active people")}${stat("In the 24-hour window", num(d.live.figures.in_window))}${stat("Need a person", num(d.live.figures.frozen + d.live.figures.handed))}${stat("Health", health(r.health).replace(/<[^>]+>/g, "") || "—")}</div>${controlsLine(d.live.controls)}` : "";
     const req = d.request ? `<p class="r-small mt">From request <a class="r-link" href="#request?id=${esc(d.request.id)}">${esc(d.request.organisation)}</a>, sent ${day(d.request.sent_at)}.</p>` : "";
     return `<div class="grid g-21">
       <div class="stack">
-        ${panel("Stage", `${esc(STAGES[t.stage])}${r.over_target ? " · over its target time" : ""}.`, `<div class="track track--5">${track}</div>${t.stage >= 6 ? `<p class="panel__note">${stageChip(t.stage)} since ${day(t.stage_since)}</p>` : ""}${crit}`)}
+        ${panel("Stage", `${esc(STAGES[t.stage])}${r.over_target ? " · over its target time" : ""}.`, `<div class="track track--6">${track}</div>${[6, 7].includes(t.stage) ? `<p class="panel__note">${stageChip(t.stage)} since ${day(t.stage_since)}</p>` : ""}${crit}`)}
         ${d.live ? panel("Live service", "Right now.", live, `<a class="r-link" href="#warroom?t=${esc(t.slug)}">War room</a>`) : ""}
       </div>
       ${panel("Details", "What we know.", `<dl class="dl">
@@ -949,7 +956,7 @@
     const moves = d.moves.length ? `<div class="t-wrap"><table class="t"><thead><tr><th>When</th><th>Move</th><th>State</th><th>Asked by</th><th>Decided by</th><th>Reason</th></tr></thead><tbody>${d.moves.map((m) => `<tr>
         <td>${dayTime(m.requested_at)}</td><td>${esc(STAGES[m.from])} → <b>${esc(STAGES[m.to])}</b><small>${esc(KIND_LABEL[m.kind] || m.kind)}</small></td>
         <td>${status(m.status === "applied" ? "ok" : m.status === "waiting" ? "watch" : "quiet", m.status)}</td>
-        <td>${esc(m.by_name) || "—"}</td><td>${esc(m.decided_name) || "—"}</td><td>${esc(m.reason || m.decision_reason) || "—"}${m.unmet && m.unmet.length ? `<small>Unmet: ${esc(m.unmet.join(", "))}</small>` : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="r-small r-muted">No moves recorded in the cockpit yet.</p>`;
+        <td>${esc(m.by_name) || (m.trigger === "welcome-zone" ? "The welcome zone" : "—")}</td><td>${esc(m.decided_name) || (m.trigger === "welcome-zone" ? "The welcome zone" : "—")}</td><td>${esc(m.reason || m.decision_reason) || "—"}${m.unmet && m.unmet.length ? `<small>Unmet: ${esc(m.unmet.join(", "))}</small>` : ""}</td></tr>`).join("")}</tbody></table></div>` : `<p class="r-small r-muted">No moves recorded in the cockpit yet.</p>`;
     const audit = d.audit.length ? `<ul class="feed">${d.audit.map((e) => `<li><time>${dayTime(e.occurred_at)}</time><span><b>${esc(e.actor)}</b> · ${esc(actionLabel(e.action_key))}${e.reason ? ` — “${esc(e.reason)}”` : ""}</span></li>`).join("")}</ul>` : `<p class="r-small r-muted">Nothing in the last 30 days.</p>`;
     return `<div class="stack">${panel("Stage moves", "Forward and back, with reasons.", moves)}${panel("Audit trail", "Last 30 days, this tenant.", audit)}</div>`;
   }

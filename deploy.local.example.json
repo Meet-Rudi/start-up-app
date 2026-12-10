@@ -29,7 +29,9 @@
     "and its ACM certificate in eu-central-1 (USER-TODO #8); both unset = Function URL only.",
     "cockpit_pages_url: the GitHub Pages copy (unset = the template's default).",
     "onboarding_invite_to: when a request becomes a tenant, the invitation to its welcome zone",
-    "goes to this address, for the team to forward (unset = no invitation is sent)."
+    "goes to this address, for the team to forward (unset = no invitation is sent).",
+    "The cockpit also reads prospect_notify_to and prospect_notify_cc: when a tenant sends its",
+    "welcome zone, the same list gets a short notice (both unset = no notice)."
   ],
   "planetscale_host": "your-database-host.example.com",
   "planetscale_port": "3306",

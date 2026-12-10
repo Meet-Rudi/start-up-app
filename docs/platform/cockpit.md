@@ -55,7 +55,8 @@ Principles:
 | Stage | Enters when | Leaves when |
 |---|---|---|
 | 1 Requested | A request is sent (form) or logged by hand | A person creates the tenant, or declines |
-| 2 Shaping | Tenant created, or a partner is shaped before a request | Answers in, brief approved, scope vetted, skills matched, DPA signed |
+| 2 Shaping | Tenant created, or a partner is shaped before a request | The tenant sends its welcome zone; or, for a partner shaped by hand, the Training criteria are met |
+| 8 Onboarded | The tenant sent its welcome zone (added 2026-12-10) | The team has set up and enabled the clone and meets the Training criteria |
 | 3 Training | Missing skills are minted, the first version is proven in the arena | Every gate of the version passed and was released |
 | 4 Staging | The version is on staging | The smoke batch passed, the tenant accepted, a second person approves |
 | 5 Live | Published, serving people | Paused or offboarded |
@@ -73,8 +74,10 @@ target with what is met, what will happen, a reason field and "tell the tenant's
 |---|---|---|---|
 | Requested | Shaping | Fit check, acceptable use, slug chosen | Tenant created: id, key, salt, `tenants/{slug}/`; clone draft filled from the request; DPA sent |
 | Requested | Declined | Reason | Archived; a kind no-thank-you after review; contact details deleted after 30 days |
-| Shaping | Training | Answers in, brief approved, scope vetted, skills matched, DPA signed | Mint requests for the gaps; arena rounds queued; setup fee billed |
+| Shaping | Onboarded | The tenant sent its welcome zone (the welcome zone moves it; a person may, criterion ticked or with a reason and a second person) | The team is told; it sets up and enables the clone |
+| Shaping, Onboarded | Training | Answers in, brief approved, scope vetted, skills matched, DPA signed | Mint requests for the gaps; arena rounds queued; setup fee billed |
 | Shaping | Requested | Reason | Back to a request; nothing deleted; mint requests on hold |
+| Onboarded | Shaping, Declined | Reason | Back to shaping, or the tenant is declined; nothing deleted |
 | Training | Staging | Every gate passed and released, budget set, channels connected | Version deployed to staging, smoke batch runs, the tenant's testers get access |
 | Training | Shaping | Reason | Arena rounds and mint requests stop, results kept, version back to draft |
 | Staging | Live | Smoke batch passed, tenant accepted, templates approved, **second person** | Version published (immutable), channels switch at the next message, billing starts |
@@ -92,6 +95,32 @@ Rules:
 - **Staging → Live and offboarding** always need four eyes.
 - **Waiting moves** sit in "Your queue" for the other platform people, and anyone but the requester can approve them.
 - **Every move** is audited. It also updates the counts and lists, and can notify the tenant's admin.
+
+**Stage numbers and order.** Numbers are stored in the S3 records and never change: Onboarded,
+added later, is 8. Every list, count, chip and forward/back test follows the display order
+Requested, Shaping, Onboarded, Training, Staging, Live, Paused, Offboarding, Declined
+(`registry.ORDER`). Onboarded's target time is 7 days; its pipeline chance 0.4.
+
+**The welcome zone** (`/onboarding/{slug}/`, its own Lambda, stack
+`meetrudi-internal-prod-welcome-zone`) reaches the cockpit only by direct invoke, never through
+the web (a Lambda permission lets in the role `meetrudi-lambda-runner`):
+
+- `{"onboarding_access": {"slug", "email"}}` → `{"ok": bool}`. The page asks for the e-mail
+  address the request was sent from (the invitation says so); `ok` only when the tenant exists,
+  came from a request, and the address equals the request's contact e-mail (trimmed, any case).
+  An unknown slug and a wrong address get the same answer. Logs hold the slug and the outcome,
+  never the address. (Later: a verified secret or a WhatsApp code.)
+- `{"onboarding_complete": {"slug", "email", "submission", "submitted_at"}}` → `{"ok": false}`
+  without access, else `{"ok": true, "moved", "stage", "mailed"}`. It ticks "The tenant sent its
+  welcome zone"; a tenant in Shaping moves to Onboarded through the same path as a person's move,
+  by the platform (trigger `welcome-zone`); a re-send, or a tenant in another stage, does not
+  move. The audit trail gets `onboarding.complete` (tenant, request, submission key, moved), ids
+  only.
+- **The notice.** The request form's list (`prospect_notify_to` / `prospect_notify_cc`, stack
+  parameters `OnboardingNotifyTo` / `OnboardingNotifyCc`) gets "{name} has completed onboarding":
+  when, the stage, and a link to the tenant in the cockpit. No choices; those stay with the
+  tenant. A failed mail never fails the send. The team then enables the clone and moves it on by
+  hand.
 
 ## 3. Features (a)
 

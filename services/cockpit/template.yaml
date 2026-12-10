@@ -9,7 +9,8 @@ Description: >
   check of the AI services' credits and limits runs (limits.py), which mails the super-admins
   when one nears its level. State lives as JSON under platform/cockpit/ in the EU data bucket.
   Uses the console-made meetrudi-lambda-runner role; no IAM resources here (infra/iam/README.md
-  §0): the schedule is an EventBridge rule with a Lambda permission, no role.
+  §0): the schedule is an EventBridge rule with a Lambda permission, no role, and the welcome
+  zone's Lambda is let in by a Lambda permission too.
 
 Parameters:
   Release:
@@ -46,6 +47,15 @@ Parameters:
     Type: String
     Default: "https://meet-rudi.github.io/start-up-app/onboarding/"
     Description: The welcome zone; a tenant's page is this address plus its slug.
+  # When a tenant sends its welcome zone, these hear of it (a short notice with a link to the
+  # cockpit): the request form's list, prospect-intake's NotifyTo and NotifyCc. Comma-separated;
+  # both empty: no notice.
+  OnboardingNotifyTo:
+    Type: String
+    Default: ""
+  OnboardingNotifyCc:
+    Type: String
+    Default: ""
   # admin.meetrudi.eu (USER-TODO #8). Both empty: no custom domain, only the Function URL.
   CustomDomain:
     Type: String
@@ -110,6 +120,8 @@ Resources:
           COCKPIT_PAGES_URL: !Ref PagesUrl
           ONBOARDING_INVITE_TO: !Ref OnboardingInviteTo
           ONBOARDING_URL: !Ref OnboardingUrl
+          ONBOARDING_NOTIFY_TO: !Ref OnboardingNotifyTo
+          ONBOARDING_NOTIFY_CC: !Ref OnboardingNotifyCc
           # The address in the hourly check's mails (no request to take it from).
           COCKPIT_LINK: !If [HasDomain, !Sub "https://${CustomDomain}/", !Ref PagesUrl]
       # The AI services' credits and limits, every hour (limits.py). A SAM Schedule event makes
@@ -132,6 +144,20 @@ Resources:
         env: prod
         service: cockpit
         cost-center: platform
+
+  # The welcome zone's Lambda (stack meetrudi-internal-prod-welcome-zone) invokes this function
+  # directly with {"onboarding_access": ...} and {"onboarding_complete": ...} (handler.py). It
+  # runs as meetrudi-lambda-runner, as this function does, and that console-made role may not
+  # allow lambda:InvokeFunction on it; this resource-based permission lets the role in without a
+  # console IAM change. A Lambda permission, not an IAM resource (CLAUDE.md §7). The Function URL
+  # cannot send these events (they carry no requestContext). Every Lambda on that shared role can
+  # now invoke the cockpit; narrow the principal when the welcome zone gets its own role.
+  WelcomeZoneInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref CockpitFunction
+      Action: lambda:InvokeFunction
+      Principal: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
 
   # ------------------------------------------------------------------ admin.meetrudi.eu
   # An HTTP API in front of the same function: the 2.0 payload a Function URL sends, so the

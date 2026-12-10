@@ -7,8 +7,10 @@ Run:  python -m unittest discover -s services/cockpit/tests -v
 
 from __future__ import annotations
 
+import contextlib
 import datetime
 import glob
+import io
 import json
 import os
 import shutil
@@ -52,6 +54,7 @@ from fakes import (
     PROSPECT_NAME,
     FakeMailer,
     FakeS3,
+    FakeSES,
     seed_live,
     seed_prospect,
 )
@@ -361,6 +364,9 @@ class StageTests(unittest.TestCase):
         self.assertIn(link, text)
         self.assertIn(link, html)
         self.assertIn(PROSPECT_EMAIL, text)  # the box says who to forward it to
+        # The page asks for the request's address, and the invitation says so.
+        self.assertIn("e-mail address you sent your request from", text)
+        self.assertIn("e-mail address you sent your request from", html)
         t = self.w.app.registry.tenant("synthetic-clinic")
         events = [
             e
@@ -432,6 +438,343 @@ class StageTests(unittest.TestCase):
         )
         self.assertEqual(out["invite"]["why"], "mail_failed")
         self.assertEqual(self.w.app.registry.tenant("synthetic-clinic")["stage"], 2)
+
+    def test_onboarded_sits_between_shaping_and_training_everywhere(self):
+        """Stage 8 is shown, counted and compared in display order, never by its number."""
+        from registry import ORDER, move_kind
+
+        self.assertEqual(ORDER, [1, 2, 8, 3, 4, 5, 6, 7, 0])
+        self.assertEqual(
+            (move_kind(2, 8), move_kind(8, 3), move_kind(8, 2)), ("fwd", "fwd", "back")
+        )
+        me = self.w.me(self.w.boss)
+        sr = self.w.app.registry.tenant("smart-running")
+        self.w.app.registry._change_tenant(sr["id"], lambda t: t.update(stage=8))
+        ov = self.w.app.page(me, "overview", {})
+        self.assertEqual([p["stage"] for p in ov["pipeline"]], [1, 2, 8, 3, 4, 5, 6, 7])
+        onb = next(p for p in ov["pipeline"] if p["stage"] == 8)
+        self.assertEqual(
+            (onb["label"], onb["count"], onb["target_days"]), ("Onboarded", 1, 7)
+        )
+        stuck = next(q for q in ov["queue"] if q["key"] == "stuck")
+        self.assertIn("Shaping 30, Onboarded 7, Training 30", stuck["rule"])
+        tn = self.w.app.page(me, "tenants", {})
+        self.assertEqual(tn["stage_order"], [1, 2, 8, 3, 4, 5, 6, 7, 0])
+        self.assertEqual((tn["stage_counts"][8], tn["stage_counts"][2]), (1, 1))
+        self.assertEqual(tn["stages"][8], "Onboarded")
+        page = self.w.app.page(me, "tenant", {"slug": "smart-running"})
+        self.assertEqual([x["to"] for x in page["targets"]], [3, 2, 0])
+        # Next come Training's criteria, as they do from Shaping.
+        self.assertEqual(page["next_criteria"]["to"], 3)
+
+    def test_manual_moves_to_and_from_onboarded(self):
+        me = self.w.me(self.w.boss)
+        reg = self.w.app.registry
+        sr = reg.tenant("smart-running")
+        # Shaping → Onboarded by hand: unticked, it needs a reason and a second person.
+        pv = reg.preview(sr["id"], 8)
+        self.assertEqual((pv["kind"], pv["four_eyes"]), ("fwd", True))
+        self.assertEqual([c["key"] for c in pv["criteria"]], ["welcome_sent"])
+        self.assertIn("enables", pv["effect"])
+        # Ticked, it is one person's click.
+        self.w.app.act(
+            me,
+            {
+                "action": "tenant.check",
+                "tenant_id": sr["id"],
+                "key": "welcome_sent",
+                "met": True,
+            },
+        )
+        out = self.w.app.act(
+            me, {"action": "stage.move", "tenant_id": sr["id"], "to": 8}
+        )
+        self.assertEqual(out["move"]["status"], "applied")
+        self.assertEqual(reg.tenant(sr["id"])["stage"], 8)
+        # Onboarded → Training is forward with Training's criteria; back to Shaping needs a reason.
+        pv = reg.preview(sr["id"], 3)
+        self.assertEqual(pv["kind"], "fwd")
+        self.assertIn("dpa", [c["key"] for c in pv["criteria"]])
+        self.assertTrue(reg.preview(sr["id"], 2)["needs_reason"])
+        self.assertEqual(reg.preview(sr["id"], 0)["kind"], "decline")
+        with self.assertRaises(RegistryError):
+            reg.preview(sr["id"], 4)
+        with self.assertRaises(BadRequest):
+            self.w.app.act(me, {"action": "stage.move", "tenant_id": sr["id"], "to": 2})
+        self.w.app.act(
+            me,
+            {
+                "action": "stage.move",
+                "tenant_id": sr["id"],
+                "to": 2,
+                "reason": "Redo it",
+            },
+        )
+        self.assertEqual(reg.tenant(sr["id"])["stage"], 2)
+        # Shaping → Training stays possible (partners shaped by hand skip the welcome zone).
+        self.assertEqual(reg.preview(sr["id"], 3)["kind"], "fwd")
+
+
+TEAM = "team@meetrudi.example"
+COPY = "copy@meetrudi.example"
+SUBMISSION = "tenants/synthetic-clinic/onboarding/submissions/onb_example.json"
+
+
+class WelcomeZoneTests(unittest.TestCase):
+    """The welcome zone's invokes: who may open it, and what its send does."""
+
+    def setUp(self):
+        self.w = World()
+        self.app = self.w.app
+        self.app.act(
+            self.w.me(self.w.boss),
+            {
+                "action": "request.create_tenant",
+                "id": self.w.prospect,
+                "slug": "synthetic-clinic",
+                "name": "Synthetic Clinic",
+            },
+        )
+        self.t = self.app.registry.tenant("synthetic-clinic")
+        self.app.notify_to, self.app.notify_cc = [TEAM], [COPY]
+        self.app.link = "https://cockpit.example/"
+        self.w.mailer.messages.clear()
+        self.w.mailer.message_cc.clear()
+
+    def complete(self, email=PROSPECT_EMAIL, at="2026-12-03T13:05:00Z"):
+        return self.app.onboarding_complete("synthetic-clinic", email, SUBMISSION, at)
+
+    def events(self, action):
+        return [e for e in self.app.audit.recent(500) if e["action_key"] == action]
+
+    def test_access_with_the_request_address_trimmed_any_case(self):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            ok = self.app.onboarding_access(
+                "synthetic-clinic", "  " + PROSPECT_EMAIL.upper() + " "
+            )
+        self.assertTrue(ok)
+        self.assertIn("onboarding.access slug=synthetic-clinic ok=true", log.getvalue())
+        self.assertNotIn(PROSPECT_EMAIL, log.getvalue().lower())
+
+    def test_access_refused_alike_for_wrong_address_unknown_slug_and_no_request(self):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            for slug, email in [
+                ("synthetic-clinic", "someone@else.example"),
+                ("synthetic-clinic", ""),
+                ("no-such-tenant", PROSPECT_EMAIL),
+                ("smart-running", PROSPECT_EMAIL),  # a tenant without a request
+                ("Not A Slug", PROSPECT_EMAIL),
+            ]:
+                with self.subTest(slug=slug, email=email):
+                    self.assertFalse(self.app.onboarding_access(slug, email))
+        self.assertNotIn(PROSPECT_EMAIL, log.getvalue())
+        self.assertNotIn("someone@else.example", log.getvalue())
+
+    def test_access_and_complete_through_the_handler_answer_the_contract(self):
+        real = handler.build
+        handler.build = lambda event: (self.w.accounts, self.app)
+        try:
+            ask = {"slug": "synthetic-clinic", "email": PROSPECT_EMAIL}
+            self.assertEqual(
+                handler.handler({"onboarding_access": ask}, None), {"ok": True}
+            )
+            for wrong in (
+                {"slug": "synthetic-clinic", "email": "x@y.example"},
+                {"slug": "nobody", "email": PROSPECT_EMAIL},
+            ):
+                self.assertEqual(
+                    handler.handler({"onboarding_access": wrong}, None), {"ok": False}
+                )
+            done = handler.handler(
+                {
+                    "onboarding_complete": {
+                        **ask,
+                        "submission": SUBMISSION,
+                        "submitted_at": "2026-12-03T13:05:00Z",
+                    }
+                },
+                None,
+            )
+            self.assertEqual(
+                done, {"ok": True, "moved": True, "stage": 8, "mailed": True}
+            )
+            self.assertEqual(
+                handler.handler(
+                    {"onboarding_complete": {**ask, "email": "x@y.example"}}, None
+                ),
+                {"ok": False},
+            )
+        finally:
+            handler.build = real
+
+    def test_the_events_are_not_reachable_from_the_web(self):
+        calls = []
+        real = (handler.onboarding_access, handler.onboarding_complete)
+
+        def fake(name):
+            return lambda p: calls.append((name, p)) or {"ok": True}
+
+        handler.onboarding_access = fake("access")
+        handler.onboarding_complete = fake("done")
+        ask = {"slug": "synthetic-clinic", "email": PROSPECT_EMAIL}
+        try:
+            for key in ("onboarding_access", "onboarding_complete"):
+                handler.handler(
+                    {
+                        "requestContext": {"http": {"method": "POST"}},
+                        "rawPath": "/api/action",
+                        key: ask,
+                    },
+                    None,
+                )
+            self.assertEqual(calls, [])
+            handler.handler({"onboarding_access": ask}, None)
+            handler.handler({"onboarding_complete": ask}, None)
+            self.assertEqual([c[0] for c in calls], ["access", "done"])
+        finally:
+            handler.onboarding_access, handler.onboarding_complete = real
+
+    def test_complete_moves_shaping_to_onboarded_once(self):
+        self.w.clock.at = NOW + datetime.timedelta(hours=3)
+        out = self.complete()
+        self.assertEqual(out, {"ok": True, "moved": True, "stage": 8, "mailed": True})
+        t = self.app.registry.tenant("synthetic-clinic")
+        self.assertEqual(t["stage"], 8)
+        self.assertEqual(
+            t["stage_since"], self.w.clock.at.isoformat(timespec="seconds")
+        )
+        self.assertTrue(t["checks"]["welcome_sent"]["met"])
+        [move] = [m for m in self.app.registry.moves() if m["to"] == 8]
+        self.assertEqual(
+            (move["from"], move["status"], move["kind"], move["trigger"]),
+            (2, "applied", "fwd", "welcome-zone"),
+        )
+        self.assertEqual((move["requested_by"], move["decided_by"]), ("", ""))
+        [ev] = [e for e in self.events("stage.move") if e["target"] == move["id"]]
+        self.assertEqual((ev["actor"], ev["decision"]["to"]), ("system", 8))
+        # The tenant sends it again: no second move, stage_since kept, the team hears again.
+        self.w.clock.at = NOW + datetime.timedelta(days=1)
+        again = self.complete()
+        self.assertEqual(
+            again, {"ok": True, "moved": False, "stage": 8, "mailed": True}
+        )
+        self.assertEqual(len([m for m in self.app.registry.moves() if m["to"] == 8]), 1)
+        t2 = self.app.registry.tenant("synthetic-clinic")
+        self.assertEqual(t2["stage_since"], t["stage_since"])
+        self.assertEqual(len(self.w.mailer.messages), 2)
+        audit = self.events("onboarding.complete")
+        self.assertEqual(sorted(e["decision"]["moved"] for e in audit), [False, True])
+        first = next(e for e in audit if e["decision"]["moved"])
+        self.assertEqual(
+            (
+                first["tenant_id"],
+                first["decision"]["request"],
+                first["decision"]["submission"],
+            ),
+            (self.t["id"], self.w.prospect, SUBMISSION),
+        )
+        blob = json.dumps(audit)
+        for address in (PROSPECT_EMAIL, TEAM, COPY):
+            self.assertNotIn(address, blob)
+
+    def test_complete_does_not_move_a_tenant_in_another_stage(self):
+        self.app.registry._change_tenant(self.t["id"], lambda t: t.update(stage=3))
+        out = self.complete()
+        self.assertEqual(out, {"ok": True, "moved": False, "stage": 3, "mailed": True})
+        self.assertEqual(self.app.registry.tenant(self.t["id"])["stage"], 3)
+        self.assertEqual([m for m in self.app.registry.moves() if m["to"] == 8], [])
+        [(_to, _subject, text, _html)] = self.w.mailer.messages
+        self.assertIn("is in Training", text)
+        self.assertNotIn("now Onboarded", text)
+
+    def test_complete_waits_behind_a_persons_waiting_move(self):
+        asked = self.app.act(
+            self.w.me(self.w.boss),
+            {
+                "action": "stage.move",
+                "tenant_id": self.t["id"],
+                "to": 3,
+                "reason": "Partner is ready",
+            },
+        )
+        self.assertEqual(asked["move"]["status"], "waiting")
+        out = self.complete()
+        self.assertEqual(out, {"ok": True, "moved": False, "stage": 2, "mailed": True})
+        [ev] = self.events("onboarding.complete")
+        self.assertEqual(ev["decision"]["not_moved"], "move_waiting")
+
+    def test_complete_with_a_wrong_address_changes_and_mails_nothing(self):
+        moves = len(self.app.registry.moves())
+        out = self.complete(email="someone@else.example")
+        self.assertEqual(out, {"ok": False})
+        t = self.app.registry.tenant("synthetic-clinic")
+        self.assertEqual(t["stage"], 2)
+        self.assertNotIn("welcome_sent", t.get("checks") or {})
+        self.assertEqual(len(self.app.registry.moves()), moves)
+        self.assertEqual(self.w.mailer.messages, [])
+        self.assertEqual(self.events("onboarding.complete"), [])
+        self.assertEqual(
+            self.app.onboarding_complete("nobody", PROSPECT_EMAIL, SUBMISSION, ""),
+            {"ok": False},
+        )
+
+    def test_the_notice_goes_to_the_list_with_copies(self):
+        self.complete()
+        [(to, subject, text, html)] = self.w.mailer.messages
+        self.assertEqual((to, self.w.mailer.message_cc), ([TEAM], [[COPY]]))
+        self.assertEqual(subject, "Synthetic Clinic has completed onboarding")
+        self.assertIn(
+            "Synthetic Clinic (synthetic-clinic) sent its welcome zone on "
+            "3 December 2026, 14:05 (Brussels time).",
+            text,
+        )
+        self.assertIn(
+            "The tenant is now Onboarded: set up and enable its clone, then move it on.",
+            text,
+        )
+        self.assertIn("Their choices are stored with the tenant.", text)
+        link = "https://cockpit.example/#tenant?slug=synthetic-clinic"
+        self.assertIn(link, text)
+        self.assertIn(link.replace("&", "&amp;"), html)
+        self.assertNotIn(PROSPECT_EMAIL, text + html)
+
+    def test_a_list_of_copies_only_still_hears_and_no_list_is_no_mail(self):
+        self.app.notify_to = []
+        self.complete()
+        [(to, *_rest)] = self.w.mailer.messages
+        self.assertEqual((to, self.w.mailer.message_cc), ([COPY], [[]]))
+        self.app.notify_cc = []
+        out = self.complete()
+        self.assertEqual((out["ok"], out["mailed"]), (True, False))
+        self.assertEqual(len(self.w.mailer.messages), 1)
+
+    def test_a_failed_notice_never_fails_the_send(self):
+        def refuse(*_a, **_k):
+            raise RuntimeError("throttled")
+
+        self.w.mailer.message = refuse
+        out = self.complete()
+        self.assertEqual(out, {"ok": True, "moved": True, "stage": 8, "mailed": False})
+        [ev] = self.events("onboarding.complete")
+        self.assertEqual(ev["decision"]["not_mailed"], "mail_failed")
+
+    def test_ses_mailer_sends_to_a_list_with_copies(self):
+        ses = FakeSES()
+        mailer = auth.SesMailer(ses, "sender@meetrudi.example", "Rudi")
+        self.assertTrue(
+            mailer.message(
+                [TEAM, "two@meetrudi.example"], "s", "t", "<p>h</p>", cc=[COPY]
+            )
+        )
+        self.assertTrue(mailer.message(TEAM, "s", "t"))
+        one, two = ses.sent
+        self.assertEqual(
+            (one["to_all"], one["cc"], one["html"]),
+            ([TEAM, "two@meetrudi.example"], [COPY], "<p>h</p>"),
+        )
+        self.assertEqual((two["to_all"], two["cc"]), ([TEAM], []))
 
 
 class WarRoomTests(unittest.TestCase):

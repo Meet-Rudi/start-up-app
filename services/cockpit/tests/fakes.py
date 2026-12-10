@@ -110,15 +110,19 @@ class FakeSES:
         self.fail_for = fail_for
 
     def send_email(self, Source: str, Destination: dict, Message: dict) -> dict:
-        to = Destination["ToAddresses"][0]
-        if self.fail_for and to == self.fail_for:
+        to_all = list(Destination["ToAddresses"])
+        cc = list(Destination.get("CcAddresses", []))
+        if self.fail_for and self.fail_for in to_all + cc:
             raise ClientError("MessageRejected")
         self.sent.append(
             {
                 "from": Source,
-                "to": to,
+                "to": to_all[0],
+                "to_all": to_all,
+                "cc": cc,
                 "subject": Message["Subject"]["Data"],
                 "body": Message["Body"]["Text"]["Data"],
+                "html": (Message["Body"].get("Html") or {}).get("Data", ""),
             }
         )
         return {"MessageId": f"m{len(self.sent)}"}
@@ -129,10 +133,14 @@ class FakeMailer:
         self.codes: list[tuple[str, str, str]] = []
         self.invites: list[str] = []
         self.notices: list[tuple[str, str, str]] = []
-        self.messages: list[tuple[str, str, str, str]] = []
+        self.messages: list[tuple[Any, str, str, str]] = []
+        self.message_cc: list[list[str]] = []  # the copies of each message, in step
 
-    def message(self, to: str, subject: str, text: str, html: str = "") -> bool:
+    def message(
+        self, to: Any, subject: str, text: str, html: str = "", cc: Any = ()
+    ) -> bool:
         self.messages.append((to, subject, text, html))
+        self.message_cc.append(list(cc))
         return True
 
     def code(self, to: str, code: str, purpose: str) -> None:
