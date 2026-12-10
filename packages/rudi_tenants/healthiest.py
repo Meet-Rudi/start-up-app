@@ -29,9 +29,17 @@ Belgium's, as in CM, and the objection gate's identity questions are off (two ch
 settings), and the clone processes health data (consent: the invitation code follows
 Healthiest's consent form; the edge records it).
 
-Checkpoint 1 is WhatsApp. Calls come at checkpoint 2: add "voice" to CHANNELS (the Voice-call pack
-then joins), give the journey a voice variant and decide, as CM did, whether the objection gate
-and the persona block run on calls; `health_guidance@voice` may add a call version of the guidance.
+Checkpoint 1 was WhatsApp. Checkpoint 2 adds calls (docs/platform/edge-voice.md): "voice" is in
+CHANNELS, so the Voice-call pack joins; its skills serve calls only, and no WhatsApp prompt or
+memory field changes. On a call:
+  - The journey's voice variant starts at goal (the edge's call placer starts a check-in call at
+    commit or committed when the person has a goal) and ends the call the moment they commit, as
+    CM's does. In `committed` the call says goodbye too, on the turn they agree the next step
+    (`farewell_in`); the edge hangs up after that reply.
+  - The objection gate and the persona block run on calls as well (unlike CM v1): a wrong number
+    or "stop calling me" must stop the calls, and Rudi should sound like the same Rudi.
+  - Call-backs are promised only inside the check-in hours (`CHECK_IN_HOURS`).
+  - The guidance is the same asset on both channels (no `health_guidance@voice`).
 
 The registry is in memory until PlanetScale holds it: `seed()` builds the clone into a store at
 every start, with the ids of the tenant's TenantIdentity, so the edge serves the same ids each time.
@@ -75,7 +83,7 @@ PURPOSE = (
 )
 LOCALES = ("nl", "en")  # the first is the clone's default language: a Flemish clinic
 TIMEZONE = "Europe/Brussels"
-CHANNELS = ("whatsapp",)  # checkpoint 2 adds "voice" (see the module docstring)
+CHANNELS = ("whatsapp", "voice")  # voice: checkpoint 2 (see the module docstring)
 
 # When Rudi may say he will check in, in the person's local time. The edge's scheduler sends
 # check-ins only inside TenantSettings.cadence.hours, so the two must match, or Rudi would promise
@@ -138,6 +146,13 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "quiet_start": CHECK_IN_HOURS[1],
         "quiet_end": CHECK_IN_HOURS[0],
     },
+    # Calls (voice only): a call-back is promised inside the same hours, and the call says
+    # goodbye on the turn they commit, in commit (CM's) and in the check-in loop.
+    "call-goals-and-whatsapp-handoff": {
+        "quiet_start": CHECK_IN_HOURS[1],
+        "quiet_end": CHECK_IN_HOURS[0],
+    },
+    "call-closing-and-time-budget": {"farewell_in": ["commit", "committed"]},
 }
 
 # Prompt sections replaced or extended (only sections their manifest marks overridable).
@@ -190,6 +205,11 @@ JOURNEY: dict[str, Any] = {
             "on": {"committed": "committed", "gave_up": "concluded"},
         },
         "committed": {"skill": "check-in-follow-up", "on": {"goal_changed": "commit"}},
+    },
+    # A call starts at goal unless the edge says otherwise (start_phase), and ends the moment
+    # the person commits, as CM's calls do.
+    "channels": {
+        "voice": {"start": "goal", "on": {"commit": {"committed": "concluded"}}},
     },
 }
 

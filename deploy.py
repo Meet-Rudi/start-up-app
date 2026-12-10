@@ -21,7 +21,10 @@ Components:
                                           queue, processor, admin and layer
     edge-scheduler -> stack meetrudi-tenant-prod-pool-scheduler : the edge's check-ins (deploy
                                           after every edge-whatsapp deploy: same layer version)
-                    (setup order: services/edge-whatsapp/README.md)
+    edge-voice -> stack meetrudi-tenant-prod-pool-edge-voice : the edge's check-in calls (placer,
+                                          socket, status callback, admin; deploy after every
+                                          edge-whatsapp deploy: same layer version)
+                    (setup order: services/edge-whatsapp/README.md, docs/platform/edge-voice.md)
 
 Runs `sam build` (where needed) + `sam deploy` with every flag pre-filled. No manual steps.
 Deploy `base` once before `ask-ai`.
@@ -226,6 +229,26 @@ COMPONENTS = {
     "edge-scheduler": {
         "stack": "meetrudi-tenant-prod-pool-scheduler",
         "template": "services/edge-scheduler/template.yaml",
+        "build": True,
+        "params": {
+            "Release": {"from_git": True},
+            "EdgeLayerArn": {
+                "from_stack": ("meetrudi-tenant-prod-pool-edge-whatsapp", "EdgeLayerArn"),
+                "required": "deploy edge-whatsapp first: python deploy.py edge-whatsapp",
+            },
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
+            "AlertMailFrom": {"from_config": "tester_mail_from"},
+            "AlertMailTo": {"from_config": "tester_support_email"},
+        },
+    },
+    # Check-in calls (docs/platform/edge-voice.md): placer every 15 minutes, the ConversationRelay
+    # socket, Twilio's status callback, the admin. Runs the layer version edge-whatsapp deployed
+    # last, so deploy it after every edge-whatsapp deploy.
+    "edge-voice": {
+        "stack": "meetrudi-tenant-prod-pool-edge-voice",
+        "template": "services/edge-voice/template.yaml",
         "build": True,
         "params": {
             "Release": {"from_git": True},
@@ -625,6 +648,12 @@ def main():
     elif name == "edge-scheduler":
         print("Function    :", _stack_output(comp["stack"], "FunctionName"))
         print(">> Runs at :00 and :30 (UTC); each tenant's own hours and pauses apply in code.")
+    elif name == "edge-voice":
+        print("Socket      :", _stack_output(comp["stack"], "RelayUrl"))
+        print("Status URL  :", _stack_output(comp["stack"], "StatusUrl"))
+        print("Admin       :", _stack_output(comp["stack"], "AdminFunctionName"))
+        print(">> Calls start only once tenants/<slug>/config/voice.json has enabled: true")
+        print("   (python tools/edge_voice.py show <slug>) and a participant agreed to calls.")
     elif name.startswith("tenant-keys-"):
         print("Key alias   :", _stack_output(comp["stack"], "KeyAlias"))
         print("Salt secret :", _stack_output(comp["stack"], "SaltSecretName"), "(name only)")

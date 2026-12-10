@@ -1,0 +1,2218 @@
+"""
+MEET_RUDI platform — the tenant edge's phone calls: the Lambda entry points of edge-voice
+(docs/platform/edge-voice.md).
+
+    VoiceService.place_due(event)  every 15 minutes: applies the call flags of used invitation
+                                   codes, then places the calls that are due (voice_calls.decide);
+                                   does nothing outside every tenant's window
+    VoiceService.relay(event)      the ConversationRelay socket (API Gateway WebSocket, stage
+                                   "live"): setup → the opening, prompt → one turn, $disconnect
+    VoiceService.status(event)     Twilio's call status callback (Function URL; signature checked)
+    VoiceService.admin(event)      direct invoke: enable_calls, disable_calls, flag_codes,
+                                   call_now, simulate_call, forget, check_voice, plan
+
+A call runs on the platform path, like a WhatsApp turn: the tenant's clone (rudi_tenants.load),
+its EU-only cascade (the tenant's allow-list, the endpoints too slow for a call moved last, no
+429 retries), de-identification at the boundary (names become aliases from a vault that lives
+only as long as the call), and every record in the dual write (voice_store.py). The conversation
+is the person's own on channel "voice": same usr_ as their WhatsApp contact, its own cnv_ and
+engine state.
+
+One call, as CM's (services/call/src/ws.py) with the tenant's clone:
+
+    setup     claim the attempt (first setup wins), link the socket to it, build the call brief
+              from the WhatsApp conversation (their goal, restored, then scrubbed into the call's
+              vault; the stage the check-in starts from), open: a short model-written greeting
+    prompt    scrub; the escalation detector (escalation.py, as on WhatsApp); the first utterance
+              is screened for an answerphone; one engine turn, speak. The AI disclosure is part
+              of the first reply (call-opening-and-greeting); when the model left it out, the
+              fixed disclosure goes first. The call ends when the journey concludes (they
+              committed, or time is up) or, in a farewell stage, on the turn they agree their
+              next step.
+      safety  no engine turn: the crisis signposting (112 and the clone's helpline) and the
+              hand-over line, then hang up (the line must be free to call 112). Recorded first
+              (EscalationRecord, the WhatsApp edge's record and e-mail), Rudi support in copy
+      asks for a person: the hand-over line instead of the engine turn; the call goes on
+      medical question: the engine's reply with the hand-over line after it; unhappy: the
+              reply; both recorded and e-mailed
+      halt    the objection gate: the fixed "stopped" line, hang up, no more calls; a wrong number
+              freezes the WhatsApp conversation too; Rudi support gets an e-mail (ids and kind).
+              Also a safety message ("laat me met rust, ik wil niet meer leven"): the crisis
+              signposting is said first, and it is escalated as well
+      failure one failed turn: "say that again"; two in a row, or a failed opening: the
+              operational-pause line and hang up (the attempt's outcome is "ours", not a check-in)
+    end       the vault and the call brief are dropped; a connected call marks the WhatsApp
+              contact (extra["voice"]) so it counts as one of the week's check-ins
+
+Logs are JSON lines with ids, labels, counts and timings; never a number, a name or anything
+said (CLAUDE.md §5). Handles given to the admin are never logged.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import datetime
+import functools
+import json
+import logging
+import re
+import secrets
+import time
+import urllib.parse
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from typing import Any
+
+from .. import timeline
+from ..gateway import AIError, AllRateLimited
+from ..ids import Cat, is_id, new_id, pseudonym_id
+from ..memory.state import ConversationState, from_flat, to_flat
+from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
+from . import escalation, forget
+from .contracts import (
+    CHANNEL_WHATSAPP,
+    ESCALATION_KINDS,
+    ConsentRecord,
+    Contact,
+    EscalationRecord,
+    MessageRecord,
+    TurnRecord,
+    iso,
+)
+from .routing import RouteTable
+from .runtime import (
+    AwsClients,
+    EdgeConfig,
+    TenantRuntime,
+    TenantRuntimes,
+    configure_logging,
+    connect_database,
+)
+from .service import (
+    SIMULATED_HANDLE,
+    SIMULATED_PREFIXES,
+    accepts,
+    goal_text,
+    header,
+    mask_number,
+    parse_form,
+    request_url,
+)
+from .settings import (
+    E164_RE,
+    SettingsError,
+    TenantConfig,
+    TtlCache,
+    log_event,
+    read_json,
+)
+from .voice_calls import (
+    GRANTED,
+    STALE,
+    WITHDRAWN,
+    CallDecision,
+    calls_of,
+    decide,
+    local_time,
+    may_start,
+    test_call,
+    week_start,
+)
+from .voice_settings import (
+    CHANNEL_VOICE,
+    CONSENT_PURPOSE,
+    CONSENT_VIA,
+    TERMINAL,
+    CallAttempt,
+    CallFlag,
+    VoiceChoice,
+    VoiceSettings,
+    format_slot,
+    parse_attempt_name,
+    parse_slot,
+    slot_problem,
+    voice_from_dict,
+    voice_problems,
+    voice_settings_key,
+)
+from .voice_store import (
+    VoiceRecords,
+    attempt_for,
+    connection_hash,
+    connection_route_key,
+    delete_keys,
+)
+from .voice_twilio import (
+    TwilioVoice,
+    build_twiml,
+    hang_up,
+    looks_like_voicemail,
+    parse,
+    say,
+)
+
+log = logging.getLogger(__name__)
+Clock = Callable[[], datetime.datetime]
+
+# The 13-minute rule, with the placer's 300 s Lambda timeout as the backstop.
+PLACER_BUDGET_S = 240.0
+# A prompt that arrives while the opening is still being written waits this long.
+OPENING_WAIT_S = 3.0
+CLOSING_SKILL = "call-closing-and-time-budget"
+# A halt on a call that freezes WhatsApp too.
+STOP_KINDS_FOR_WHATSAPP = ("wrong_number",)
+# The call brief's note (instruction text for the model, never spoken as it is).
+CALL_NOTE = (
+    "This is your regular check-in call with them, one of this week's check-ins. You also talk "
+    "with them on WhatsApp, where the conversation carries on after this call. Keep the call "
+    "short and warm. Never promise to call back at a set time: say you will check in on WhatsApp."
+)
+AI_MENTION = re.compile(
+    r"\b(?:AI|A\.I\.|KI|IA)\b|artificial intelligence|kunstmatige intelligentie|"
+    r"künstliche intelligenz|intelligence artificielle",
+    re.IGNORECASE,
+)
+CALL_STAGES = ("goal", "commit", "committed")
+
+
+def _label(value: Any, default: str = "other") -> str:
+    text = str(value or "")
+    ok = text and all(c.isascii() and (c.isalnum() or c in "_-") for c in text)
+    return text[:40].lower() if ok else default
+
+
+def mentions_ai(text: str) -> bool:
+    """Does a reply say Rudi is an AI (in any of the catalogue's languages)?"""
+    return bool(AI_MENTION.search(text or ""))
+
+
+def speakable_url(url: str) -> str:
+    """A web address as it should be read out on a call: no scheme, no "www.", no slash at
+    the end ("https://findahelpline.com/countries/be" -> "findahelpline.com/countries/be")."""
+    text = re.sub(
+        r"^[a-z][a-z0-9+.-]*://", "", str(url or "").strip(), flags=re.IGNORECASE
+    )
+    return re.sub(r"^www\.", "", text, flags=re.IGNORECASE).rstrip("/")
+
+
+def _skill_setting(rt: TenantRuntime, slug: str, key: str, default: Any) -> Any:
+    """One setting of one of the clone's skills (defaults overlaid with the clone's), or
+    `default` when the clone has no such skill (as service.py reads it)."""
+    try:
+        bound = rt.clone.skill(slug)
+        value = bound.resolved.settings.get(key) if bound is not None else None
+    except Exception:  # noqa: BLE001 - a clone without the skill or the setting
+        value = None
+    return default if value is None else value
+
+
+def _objection(text: str, rt: TenantRuntime) -> dict[str, Any] | None:
+    """The objection gate's word lists, with the clone's identity-questions setting: would this
+    utterance halt the call? (A safety utterance never reaches the engine, so they run here.)"""
+    try:
+        from rudi_skills.objection_gate.skill import check
+    except ImportError:
+        return None
+    identity = _skill_setting(rt, "objection-gate", "identity_questions", True)
+    return check(text, identity_questions=identity is not False)
+
+
+def _append_to_last_reply(state: Any, line: str) -> None:
+    """Add a line we put after the reply to the model's own copy of it (the last assistant
+    entry of the history), so the next turn knows it was said."""
+    history = getattr(state, "history", None)
+    if (
+        history
+        and isinstance(history[-1], dict)
+        and history[-1].get("role") == "assistant"
+    ):
+        history[-1]["content"] = f"{history[-1].get('content', '')} {line}"
+
+
+def _ok(body: str = "") -> dict[str, Any]:
+    return {"statusCode": 200, "body": body}
+
+
+# ------------------------------------------------------------------------------- configuration
+@dataclass(frozen=True)
+class VoiceConfig:
+    """edge-voice's own settings, from the Lambda environment."""
+
+    ws_url: str  # wss://{api}.execute-api.{region}.amazonaws.com/live (in the TwiML)
+    management_url: str  # https://… /live (post_to_connection)
+    status_url: str  # the status callback's Function URL
+    twilio_secret: str = "meetrudi/twilio/voice"
+    twilio_region: str = "ie1"
+
+    @classmethod
+    def from_env(cls, env: Mapping[str, str]) -> VoiceConfig:
+        def get(key: str, default: str = "") -> str:
+            return str(env.get(key, default) or default).strip()
+
+        return cls(
+            ws_url=get("WS_URL"),
+            management_url=get("WS_MANAGEMENT_URL"),
+            status_url=get("STATUS_URL"),
+            twilio_secret=get("TWILIO_VOICE_SECRET", "meetrudi/twilio/voice"),
+            twilio_region=get("TWILIO_REGION", "ie1"),
+        )
+
+
+class ApiGatewayRelay:
+    """Frames to Twilio over the socket. A dead socket is normal: they hung up."""
+
+    def __init__(self, client: Any) -> None:
+        self._client = client
+
+    def send(self, connection_id: str, payload: str) -> bool:
+        try:
+            self._client.post_to_connection(
+                ConnectionId=connection_id, Data=payload.encode("utf-8")
+            )
+            return True
+        except Exception as e:  # noqa: BLE001
+            log_event(
+                log, "relay_send_failed", level=logging.INFO, error=type(e).__name__
+            )
+            return False
+
+
+class CapturingRelay:
+    """Sends nothing; keeps the frames (simulate_call and tests). Never logged."""
+
+    def __init__(self) -> None:
+        self.frames: list[tuple[str, dict[str, Any]]] = []
+
+    def send(self, connection_id: str, payload: str) -> bool:
+        self.frames.append((connection_id, json.loads(payload)))
+        return True
+
+    def spoken(self) -> list[str]:
+        return [f["token"] for _, f in self.frames if f.get("type") == "text"]
+
+
+class AdminError(Exception):
+    def __init__(self, kind: str, detail: str = "") -> None:
+        super().__init__(detail or kind)
+        self.kind = kind
+
+
+@dataclass
+class TurnReport:
+    """What one opening or turn came to (simulate_call returns these). `spoken` is never
+    logged."""
+
+    kind: str  # opening | turn | voicemail | dropped
+    # replied | blocked | failed | halted | escalated | handover | ended
+    outcome: str = ""
+    spoken: str = ""
+    stage: str = ""
+    model: str = ""
+    latency_ms: int | None = None
+    ended: bool = False
+    end_reason: str = ""
+    escalation: str = ""  # the escalation kind the utterance raised, if any
+
+
+@dataclass
+class _Call:
+    """One live call, as the socket's handlers see it."""
+
+    rt: TenantRuntime
+    vs: VoiceSettings
+    records: VoiceRecords
+    user_id: str
+    name: str  # the attempt's name
+    connection_id: str
+    relay: Any
+    simulated: bool = False  # simulate_call: no socket, so no socket link is written
+
+
+# ----------------------------------------------------------------------------------- the service
+class VoiceService:
+    def __init__(
+        self,
+        *,
+        config: EdgeConfig,
+        voice: VoiceConfig,
+        routes: RouteTable,
+        tenant_config: TenantConfig,
+        runtimes: TenantRuntimes,
+        s3: Any,
+        twilio: Any,
+        relay: Any,
+        ses: Any = None,
+        database: Callable[[], Any] | None = None,
+        records_factory: Callable[[TenantRuntime], VoiceRecords] | None = None,
+        engine_factory: Callable[[Any, Any, list[Any]], Any] | None = None,
+        detector: escalation.Detector | None = None,
+        clock: Clock = timeline.now_utc,
+        monotonic: Callable[[], float] = time.monotonic,
+        sleep: Callable[[float], None] = time.sleep,
+        budget_s: float = PLACER_BUDGET_S,
+    ) -> None:
+        self.config = config
+        self.voice = voice
+        self.routes = routes
+        self.tenant_config = tenant_config
+        self.runtimes = runtimes
+        self.s3 = s3
+        self.twilio = twilio
+        self.relay_out = relay
+        self.ses = ses
+        self.database = database
+        self._make_records = records_factory or self._default_records
+        self._make_engine = engine_factory
+        # The WhatsApp edge's detector (escalation.py): the same safety rules on every channel.
+        self.detector: escalation.Detector = detector or escalation.LexiconDetector()
+        self.clock = clock
+        self.monotonic = monotonic
+        self.sleep = sleep
+        self.budget_s = budget_s
+        self._voice_settings: TtlCache[VoiceSettings] = TtlCache()
+        self._records: dict[str, tuple[tuple[Any, ...], VoiceRecords]] = {}
+        self._engines: dict[str, tuple[tuple[str, ...], Any]] = {}
+
+    @classmethod
+    def from_env(
+        cls, env: Mapping[str, str], clients: AwsClients, relay_client: Any = None
+    ) -> VoiceService:
+        from ..gateway import ModelGateway, SecretsManagerResolver, UrllibTransport
+        from .service import secret_reader
+
+        config = EdgeConfig.from_env(env, clients)
+        configure_logging(config)
+        voice = VoiceConfig.from_env(env)
+        tenant_config = TenantConfig(clients.s3, config.bucket)
+        # No 429 retries on a call: a back-off is dead air (CM's platform_call.py).
+        gateway = ModelGateway(
+            UrllibTransport(), SecretsManagerResolver(clients.secrets), max_retries=0
+        )
+        database = (
+            functools.partial(connect_database, config, clients.secrets)
+            if config.mirror
+            else None
+        )
+        return cls(
+            config=config,
+            voice=voice,
+            routes=RouteTable(clients.s3, config.bucket),
+            tenant_config=tenant_config,
+            runtimes=TenantRuntimes(config, clients, tenant_config, gateway=gateway),
+            s3=clients.s3,
+            twilio=TwilioVoice(
+                secret_reader(clients.secrets, voice.twilio_secret),
+                region=voice.twilio_region,
+            ),
+            relay=ApiGatewayRelay(relay_client) if relay_client is not None else None,
+            ses=clients.ses,
+            database=database,
+        )
+
+    # --------------------------------------------------------------------------- per tenant
+    def voice_settings(self, slug: str) -> VoiceSettings:
+        """tenants/{slug}/config/voice.json (re-read every minute); missing: calls off."""
+
+        def load() -> VoiceSettings:
+            data = read_json(self.s3, self.config.bucket, voice_settings_key(slug))
+            return VoiceSettings() if data is None else voice_from_dict(data)
+
+        return self._voice_settings.get(slug, load)
+
+    def records(self, rt: TenantRuntime) -> VoiceRecords:
+        key = (rt.identity, rt.kms_key_id, rt.salt)
+        cached = self._records.get(rt.slug)
+        if cached is None or cached[0] != key:
+            cached = (key, self._make_records(rt))
+            self._records[rt.slug] = cached
+        return cached[1]
+
+    def _default_records(self, rt: TenantRuntime) -> VoiceRecords:
+        mirror = None
+        if self.config.mirror:
+            from ..memory.mirror_voice import VoiceMirror
+
+            envelope = None
+            if rt.kms_key_id:
+                from ..privacy.envelope import KmsEnvelope
+
+                envelope = KmsEnvelope(rt.kms_key_id, region=self.config.region)
+            mirror = VoiceMirror.build(
+                lambda: connect_database(self.config, self.runtimes.clients.secrets),
+                rt.identity.tenant_id,
+                lookup_key=rt.salt,
+                envelope=envelope,
+            )
+        return VoiceRecords(
+            self.s3,
+            self.config.bucket,
+            rt.slug,
+            kms_key_id=rt.kms_key_id,
+            mirror=mirror,
+            clock=self.clock,
+        )
+
+    def engine(self, rt: TenantRuntime, vs: VoiceSettings) -> Any:
+        """The tenant's engine with the call cascade: its allow-list order, slow endpoints last.
+        Never an endpoint the tenant did not allow."""
+        cascade = list(getattr(rt.engine, "cascade", []) or [])
+        slow = set(vs.slow_models)
+        ordered = [e for e in cascade if e.name not in slow] + [
+            e for e in cascade if e.name in slow
+        ]
+        names = tuple(e.name for e in ordered)
+        if names == tuple(e.name for e in cascade) and self._make_engine is None:
+            return rt.engine
+        cached = self._engines.get(rt.slug)
+        if (
+            cached is not None
+            and cached[0] == names
+            and getattr(cached[1], "clone", None) is rt.clone
+        ):
+            return cached[1]
+        if self._make_engine is not None:
+            engine = self._make_engine(rt.clone, rt.engine.gateway, ordered)
+        else:
+            from ..engine.turn import TurnEngine
+
+            engine = TurnEngine(rt.clone, rt.engine.gateway, ordered)
+        self._engines[rt.slug] = (names, engine)
+        return engine
+
+    def _tenant(self, slug: str) -> tuple[TenantRuntime, VoiceSettings, VoiceRecords]:
+        if slug not in self.routes.tenants():
+            raise AdminError("unknown_tenant", "no route names this tenant")
+        rt = self.runtimes.get(slug)
+        vs = self.voice_settings(slug)
+        return rt, vs, self.records(rt)
+
+    # ----------------------------------------------------------------------------- the placer
+    def place_due(
+        self, event: Mapping[str, Any] | None = None, *, dry_run: bool = False
+    ) -> dict[str, Any]:
+        """Every 15 minutes. Returns counts per decision; places at most max_calls_per_run."""
+        now = self.clock()
+        started = self.monotonic()
+        totals: dict[str, int] = {"tenants": 0, "placed": 0, "errors": 0}
+        reasons: dict[str, int] = {}
+        for slug in self.routes.tenants():
+            try:
+                vs = self.voice_settings(slug)
+                if not vs.enabled:
+                    continue
+                settings = self.tenant_config.settings(slug)
+                tz = settings.timezone
+                if not may_start(local_time(now, tz), vs) and not dry_run:
+                    continue  # outside this tenant's window: nothing to read
+                rt = self.runtimes.get(slug)
+            except Exception as e:  # noqa: BLE001 - one tenant's bad config stops only it
+                totals["errors"] += 1
+                log_event(log, "placer_tenant_failed", level=logging.ERROR, tenant=slug,
+                          error=type(e).__name__)  # fmt: skip
+                continue
+            totals["tenants"] += 1
+            records = self.records(rt)
+            if not dry_run:
+                self._apply_flags(rt, vs, records, now, totals)
+            placed_here = 0
+            for user_id in records.voice_user_ids():
+                if self.monotonic() - started > self.budget_s:
+                    log_event(log, "placer_budget_stop", level=logging.WARNING)
+                    break
+                if placed_here >= vs.max_calls_per_run:
+                    reasons["run_limit"] = reasons.get("run_limit", 0) + 1
+                    break
+                try:
+                    decision = self._consider(rt, vs, records, user_id, now, dry_run)
+                except Exception as e:  # noqa: BLE001 - one person must not stop the run
+                    totals["errors"] += 1
+                    log_event(log, "placer_contact_failed", level=logging.ERROR,
+                              tenant=slug, user=user_id, error=type(e).__name__)  # fmt: skip
+                    continue
+                if decision is None:
+                    continue
+                reasons[decision.reason] = reasons.get(decision.reason, 0) + 1
+                if decision.call and not dry_run:
+                    placed_here += 1
+                    totals["placed"] += 1
+        out = {**totals, "reasons": dict(sorted(reasons.items())), "dry_run": dry_run}
+        log_event(log, "placer_run", **out)
+        return out
+
+    def _consider(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        records: VoiceRecords,
+        user_id: str,
+        now: datetime.datetime,
+        dry_run: bool,
+    ) -> CallDecision | None:
+        voice = records.get_contact(user_id)
+        if voice is None:
+            return None  # never agreed to calls
+        whatsapp = records.get_whatsapp(user_id)
+        tz = (whatsapp.timezone if whatsapp else "") or rt.settings.timezone
+        attempts = records.attempts(user_id, since=week_start(now, tz))
+        if whatsapp is not None and not dry_run:
+            self._remark(records, whatsapp, attempts)
+        decision = decide(
+            now,
+            voice_settings=vs,
+            settings=rt.settings,
+            whatsapp=whatsapp,
+            voice=voice,
+            attempts=attempts,
+        )
+        if decision.call and not dry_run and whatsapp is not None:
+            self._place(rt, vs, records, whatsapp, voice, decision, now)
+        return decision
+
+    def _remark(
+        self, records: VoiceRecords, whatsapp: Contact, attempts: list[CallAttempt]
+    ) -> None:
+        """Put back a call marker a concurrent WhatsApp write may have dropped."""
+        marker = whatsapp.extra.get("voice")
+        known = (
+            set((marker or {}).get("call_times") or [])
+            if isinstance(marker, Mapping)
+            else set()
+        )
+        for a in attempts:
+            if a.counts and a.answered_at and a.answered_at not in known:
+                records.mark_call(whatsapp.user_id, a.answered_at)
+
+    def _place(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        records: VoiceRecords,
+        whatsapp: Contact,
+        voice: Contact,
+        decision: CallDecision,
+        now: datetime.datetime,
+    ) -> CallAttempt:
+        locale = self._call_locale(rt, vs, whatsapp, voice)
+        attempt = attempt_for(
+            whatsapp.user_id,
+            new_id(Cat.SCHEDULE),
+            now,
+            kind=decision.kind,
+            retry_of=decision.retry_of,
+        )
+        attempt = dataclasses.replace(attempt, locale=locale)
+        records.create_attempt(attempt)
+        params = {"tenant": rt.slug, "user": whatsapp.user_id, "call": attempt.name}
+        twiml = build_twiml(self.voice.ws_url, vs.voices[locale], params)
+        status_url = ""
+        if self.voice.status_url:
+            status_url = self.voice.status_url + "?" + urllib.parse.urlencode(params)
+        placed = self.twilio.place_call(
+            whatsapp.handle,
+            twiml,
+            status_url=status_url,
+            ring_timeout_s=vs.ring_timeout_s,
+        )
+
+        def placed_mutation(data: dict[str, Any]) -> None:
+            if placed.ok:
+                data["call_sid"] = data.get("call_sid") or placed.call_sid
+                if data.get("status") in ("", "queued") and not data.get("answered_at"):
+                    data["status"] = placed.status or "queued"
+            else:
+                data.update(
+                    status="not-placed", outcome="failed", error=_label(placed.error)
+                )
+                data["ended_at"] = iso(self.clock())
+
+        records.update_attempt(whatsapp.user_id, attempt.name, placed_mutation)
+        log_event(log, "call_placed" if placed.ok else "call_not_placed",
+                  level=logging.INFO if placed.ok else logging.ERROR, tenant=rt.slug,
+                  user=whatsapp.user_id, attempt=attempt.id, kind=decision.kind,
+                  locale=locale, error=_label(placed.error, "") or None)  # fmt: skip
+        return attempt
+
+    @staticmethod
+    def _call_locale(
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        whatsapp: Contact | None,
+        voice: Contact | None,
+    ) -> str:
+        for locale in (
+            whatsapp.locale if whatsapp else "",
+            voice.locale if voice else "",
+            rt.settings.default_locale,
+        ):
+            if locale and locale in vs.voices and locale in rt.settings.locales:
+                return locale
+        return next(iter(vs.voices), rt.settings.default_locale)
+
+    # ------------------------------------------------------------------------- consent, flags
+    def _apply_flags(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        records: VoiceRecords,
+        now: datetime.datetime,
+        totals: dict[str, int],
+    ) -> None:
+        """A used invitation code whose flag says "calls": record the consent for its user."""
+        for flag in records.flags():
+            if flag.status != "pending":
+                continue
+            code = rt.records.get_code(flag.code)
+            if (
+                code is None
+                or code.status != "used"
+                or not is_id(code.used_by, Cat.USER)
+            ):
+                continue
+            whatsapp = records.get_whatsapp(code.used_by)
+            if whatsapp is None:
+                continue
+            self._enable(
+                rt,
+                records,
+                whatsapp,
+                flag.slot,
+                now,
+                form_version=code.form_version or None,
+            )
+            records.put_flag(
+                dataclasses.replace(
+                    flag, status="applied", applied_to=code.used_by, applied_at=iso(now)
+                )
+            )
+            totals["flags_applied"] = totals.get("flags_applied", 0) + 1
+            log_event(log, "call_flag_applied", tenant=rt.slug, user=code.used_by)
+
+    def _enable(
+        self,
+        rt: TenantRuntime,
+        records: VoiceRecords,
+        whatsapp: Contact,
+        slot: str,
+        now: datetime.datetime,
+        *,
+        form_version: str | None = None,
+        synthetic: bool = False,
+    ) -> Contact:
+        """Their voice conversation (made on first use) with the calls consent granted, and the
+        ConsentRecord "calls". A frozen voice conversation stays frozen."""
+        fresh = Contact(
+            user_id=whatsapp.user_id,
+            conversation_id=new_id(Cat.CONVERSATION),
+            tenant_id=rt.identity.tenant_id,
+            clone_id=rt.identity.clone_id,
+            channel=CHANNEL_VOICE,
+            handle=whatsapp.handle,
+            locale=whatsapp.locale,
+            timezone=whatsapp.timezone or rt.settings.timezone,
+            created_at=iso(now),
+            admitted_via=whatsapp.admitted_via,
+            persona_key=whatsapp.persona_key,
+            extra={"synthetic": True} if synthetic else {},
+        )
+
+        def grant(contact: Contact) -> None:
+            contact.handle = whatsapp.handle or contact.handle
+            contact.extra["calls"] = {
+                **calls_of(contact),
+                "consent": GRANTED,
+                "slot": slot,
+                "updated_at": iso(now),
+            }
+
+        voice = records.update_contact(whatsapp.user_id, grant, create=fresh)
+        if (
+            voice is None
+        ):  # update_contact creates it; only a mutator saying False returns None
+            raise RuntimeError("the voice conversation could not be written")
+        records.add_consent(voice, self._consent(rt, voice, True, now, form_version))
+        return voice
+
+    @staticmethod
+    def _consent(
+        rt: TenantRuntime,
+        voice: Contact,
+        granted: bool,
+        now: datetime.datetime,
+        form_version: str | None = None,
+    ) -> ConsentRecord:
+        return ConsentRecord(
+            id=new_id(Cat.CONSENT),
+            user_id=voice.user_id,
+            clone_id=rt.identity.clone_id,
+            purpose=CONSENT_PURPOSE,
+            is_granted=granted,
+            recorded_via=CONSENT_VIA,
+            recorded_at=iso(now),
+            form_version=form_version,
+        )
+
+    # ----------------------------------------------------------------------------- the call
+    def _call_brief(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        whatsapp: Contact | None,
+        locale: str,
+    ) -> dict[str, Any]:
+        """The call config (services/call's shape) from their WhatsApp conversation. Personal
+        (the goal, restored): kept in the voice contact while the call runs, never logged."""
+        goal = goal_text(whatsapp) if whatsapp is not None else ""
+        stage = whatsapp.stage if whatsapp is not None else ""
+        start = stage if stage in ("commit", "committed") and goal else "goal"
+        return {
+            "user_name": "",
+            "topic": goal,
+            "notes": CALL_NOTE,
+            "language": locale,
+            "timezone": (whatsapp.timezone if whatsapp else "") or rt.settings.timezone,
+            "call_goal": "",
+            "start_phase": start,
+            "max_minutes": vs.max_minutes,
+        }
+
+    @staticmethod
+    def _context(
+        config: Mapping[str, Any], vault: AliasVault, engine: Any, elapsed_s: int
+    ) -> dict[str, Any]:
+        from ..engine.voice import model_call_config
+
+        return {
+            "call": model_call_config(config, vault, engine),
+            "elapsed_s": int(elapsed_s),
+        }
+
+    @staticmethod
+    def _seed_memory(
+        state: ConversationState,
+        whatsapp: Contact | None,
+        vault: AliasVault,
+        detector: Any,
+        language: str,
+    ) -> None:
+        """What the check-in follows up (goal, step, when agreed), from WhatsApp: restored with
+        WhatsApp's vault, masked again with the call's."""
+        if whatsapp is None:
+            return
+        flat = whatsapp.state if isinstance(whatsapp.state, Mapping) else {}
+        wa_vault = AliasVault.from_dict(whatsapp.vault)
+        for name in ("goal", "commitment"):
+            value = flat.get(name)
+            if isinstance(value, str) and value.strip():
+                restored = restore_outbound(wa_vault, value, fallback="")
+                state.memory[name] = scrub_inbound(vault, restored, detector, language)[
+                    0
+                ]
+        for name in ("goal_domain", "commitment_agreed_at"):
+            value = flat.get(name)
+            if isinstance(value, str) and value:
+                state.memory[name] = value
+
+    def _farewell_stages(self, rt: TenantRuntime) -> tuple[str, ...]:
+        try:
+            skill = rt.clone.composed.skill(CLOSING_SKILL)
+            return tuple(skill.settings.get("farewell_in") or ()) if skill else ()
+        except Exception:  # noqa: BLE001 - no farewell stages: the journey alone ends calls
+            return ()
+
+    def _turn_record(
+        self,
+        rt: TenantRuntime,
+        voice: Contact,
+        turn_id: str,
+        kind: str,
+        outcome: str,
+        started: datetime.datetime,
+        stage_before: str | None,
+        stage_after: str | None,
+        guard: Mapping[str, Any],
+        latency_ms: int | None,
+        model: str,
+    ) -> TurnRecord:
+        return TurnRecord(
+            id=turn_id,
+            conversation_id=voice.conversation_id,
+            clone_version_id=str(rt.clone.version_id),
+            kind=kind,
+            outcome=outcome,
+            started_at=iso(started),
+            finished_at=iso(self.clock()),
+            stage_before=stage_before,
+            stage_after=stage_after,
+            skills=tuple(str(b.ref) for b in getattr(rt.clone, "skills", ())),
+            guard=dict(guard),
+            latency_ms=latency_ms,
+            model=model,
+        )
+
+    @staticmethod
+    def _message(
+        voice: Contact,
+        direction: str,
+        author: str,
+        text: str,
+        now: datetime.datetime,
+        turn_id: str | None,
+        delivered: bool,
+    ) -> MessageRecord:
+        return MessageRecord(
+            id=new_id(Cat.MESSAGE),
+            conversation_id=voice.conversation_id,
+            direction=direction,
+            author=author,
+            text=text,
+            created_at=iso(now),
+            turn_id=turn_id,
+            delivery="stored"
+            if direction == "in"
+            else ("sent" if delivered else "failed"),
+        )
+
+    def _open(self, call: _Call, call_sid: str) -> TurnReport:
+        """The person picked up: claim the attempt, then the opening."""
+        rt, vs, records = call.rt, call.vs, call.records
+        now = self.clock()
+
+        def claim(data: dict[str, Any]) -> bool | None:
+            if data.get("answered_at") or data.get("outcome"):
+                return False
+            if data.get("call_sid") and call_sid and data["call_sid"] != call_sid:
+                return False
+            data.update(answered_at=iso(now), status="in-progress")
+            if call_sid:
+                data["call_sid"] = call_sid
+            return None
+
+        attempt = records.update_attempt(call.user_id, call.name, claim)
+        if attempt is None:
+            call.relay.send(call.connection_id, hang_up("unknown-call"))
+            log_event(log, "call_setup_refused", tenant=rt.slug, user=call.user_id)
+            return TurnReport(
+                "opening", "failed", ended=True, end_reason="unknown-call"
+            )
+        if not call.simulated:
+            records.link(call.connection_id, call.user_id, call.name, iso(now))
+        voice = records.get_contact(call.user_id)
+        whatsapp = records.get_whatsapp(call.user_id)
+        if (
+            voice is None
+            or voice.status != "active"
+            or (whatsapp is not None and whatsapp.status != "active")
+        ):
+            call.relay.send(call.connection_id, hang_up("not-callable"))
+            self._finish(call, "not-callable", outcome="not-connected")
+            return TurnReport(
+                "opening", "failed", ended=True, end_reason="not-callable"
+            )
+        locale = attempt.locale or self._call_locale(rt, vs, whatsapp, voice)
+        brief = self._call_brief(rt, vs, whatsapp, locale)
+        if voice.extra.get("synthetic") is True and isinstance(
+            voice.extra.get("simulated_brief"), Mapping
+        ):
+            brief.update(voice.extra["simulated_brief"])
+
+        def begin(contact: Contact) -> None:
+            contact.locale = locale
+            contact.vault = {}
+            contact.extra["call"] = {
+                "attempt": call.name,
+                "connection": connection_hash(call.connection_id),
+                "answered_at": iso(now),
+                "config": brief,
+                "opening": "pending",
+                "turns": 0,
+                "failures": 0,
+            }
+
+        voice = records.update_contact(call.user_id, begin) or voice
+        engine = self.engine(rt, vs)
+        # The names WhatsApp's vault knows are masked on the call from the first word on, so
+        # the restored goal never reaches the model with a name the detector would miss.
+        vault = AliasVault()
+        if whatsapp is not None:
+            for name in AliasVault.from_dict(whatsapp.vault).mapping:
+                vault.alias_for(name)
+        # The person's language is known before anyone speaks: the opening is in it.
+        extra = {"greet_locale": locale} if accepts(engine.open, "greet_locale") else {}
+        started = self.monotonic()
+        try:
+            o = engine.open(
+                channel=CHANNEL_VOICE,
+                now=now,
+                persona_key=voice.persona_key,
+                vault=vault,
+                locale=locale,
+                tz=brief["timezone"],
+                context=self._context(brief, vault, engine, 0),
+                start_stage=brief["start_phase"],
+                end_user=call.user_id,
+                **extra,
+            )
+        except AIError as e:
+            reason = (
+                "rate-limited" if isinstance(e, AllRateLimited) else "ai-unavailable"
+            )
+            self._abandon(call, voice, locale, reason)
+            return TurnReport("opening", "failed", ended=True, end_reason=reason)
+        latency = int((self.monotonic() - started) * 1000)
+        self._seed_memory(o.state, whatsapp, o.vault, engine.detector, locale)
+        sent = call.relay.send(call.connection_id, say(o.reply)) if o.reply else False
+        schema = rt.clone.memory_schema(CHANNEL_VOICE)
+        gen = o.generation
+        model = gen.endpoint if gen else ""
+
+        def opened(contact: Contact) -> None:
+            progress = dict(contact.extra.get("call") or {})
+            if progress.get("attempt") != call.name:
+                return
+            progress["opening"] = "done"
+            contact.extra["call"] = progress
+            contact.state = to_flat(o.state, schema)
+            contact.vault = o.vault.to_dict()
+            contact.stage = o.stage or ""
+            contact.session_number = o.state.session
+            contact.clone_version_id = str(rt.clone.version_id)
+            if sent:
+                contact.last_outbound_at = iso(now)
+
+        voice = records.update_contact(call.user_id, opened) or voice
+        turn_id = new_id(Cat.TURN)
+        guard = {
+            k: v
+            for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
+            if v and v != "json"
+        }
+        outcome = "blocked" if o.leak_blocked else ("replied" if o.reply else "skipped")
+        records.add_message(
+            voice, self._message(voice, "out", "clone", o.reply, now, turn_id, sent)
+        )
+        records.add_turn(
+            voice,
+            self._turn_record(
+                rt,
+                voice,
+                turn_id,
+                "call_opening",
+                outcome,
+                now,
+                None,
+                o.stage,
+                guard,
+                latency,
+                model,
+            ),
+        )
+        log_event(log, "call_opened", tenant=rt.slug, user=call.user_id, model=model,
+                  ms=latency, stage=o.stage, outcome=outcome)  # fmt: skip
+        return TurnReport("opening", outcome, o.reply, o.stage or "", model, latency)
+
+    def _prompt(self, call: _Call, raw: str) -> TurnReport:
+        """One finished utterance."""
+        rt, vs, records = call.rt, call.vs, call.records
+        raw = (raw or "").strip()
+        if not raw:
+            return TurnReport("dropped")
+        voice = records.get_contact(call.user_id)
+        progress = (voice.extra.get("call") if voice else None) or {}
+        waited = 0.0
+        while (
+            voice is not None
+            and progress.get("attempt") == call.name
+            and progress.get("opening") == "pending"
+            and waited < OPENING_WAIT_S
+        ):
+            self.sleep(0.5)
+            waited += 0.5
+            voice = records.get_contact(call.user_id)
+            progress = (voice.extra.get("call") if voice else None) or {}
+        if voice is None or progress.get("attempt") != call.name:
+            return TurnReport("dropped")  # the call is over
+        if progress.get("opening") != "done":
+            log_event(log, "prompt_before_opening", tenant=rt.slug, user=call.user_id)
+            return TurnReport("dropped")
+        now = self.clock()
+        config = dict(progress.get("config") or {})
+        language = str(config.get("language") or rt.settings.default_locale)
+        tz = str(config.get("timezone") or rt.settings.timezone)
+        engine = self.engine(rt, vs)
+        vault = AliasVault.from_dict(voice.vault)
+        seq = int(progress.get("turns") or 0) + 1
+        masked, _found = scrub_inbound(vault, raw, engine.detector, language)
+        # Escalations first (escalation.py, the WhatsApp edge's rules): safety wins over
+        # everything, the answerphone screen included (a false alarm costs an e-mail).
+        detection = self._detect(rt, masked)
+        kind = detection.kind if detection is not None else ""
+        if seq == 1 and kind != escalation.SAFETY and looks_like_voicemail(masked):
+            call.relay.send(call.connection_id, hang_up("voicemail"))
+            self._finish(call, "voicemail", outcome="voicemail")
+            log_event(log, "call_voicemail", tenant=rt.slug, user=call.user_id)
+            return TurnReport("voicemail", "ended", ended=True, end_reason="voicemail")
+        # Stored as WhatsApp stores what arrives: Tier-1 identifiers out.
+        heard = redact(raw)[0]
+        if detection is not None and kind == escalation.SAFETY:
+            # "laat me met rust, ik wil niet meer leven": stop, the signposting first.
+            hit = _objection(masked, rt)
+            if hit:
+                return self._halted(call, voice, hit, language, heard, now, None,
+                                    voice.stage or None, None, {},
+                                    detection=detection)  # fmt: skip
+            return self._safety(call, voice, detection, language, heard, now, seq)
+        if detection is not None and kind == escalation.ASKS_FOR_PERSON:
+            line = self._handover_line(rt, kind, language, voice.persona_key)
+            if line:
+                return self._handover(call, voice, detection, line, masked, language,
+                                      heard, now, seq)  # fmt: skip
+        schema = rt.clone.memory_schema(CHANNEL_VOICE)
+        state = from_flat(voice.state, schema)
+        answered = timeline.parse(progress.get("answered_at")) or now
+        elapsed = max(int((now - answered).total_seconds()), 0)
+        turn_id = new_id(Cat.TURN)
+        started = self.monotonic()
+        try:
+            o = engine.turn(
+                state,
+                masked,
+                vault=vault,
+                channel=CHANNEL_VOICE,
+                locale=language,
+                tz=tz,
+                now=now,
+                persona_key=voice.persona_key,
+                end_user=call.user_id,
+                context=self._context(config, vault, engine, elapsed),
+            )
+        except AIError as e:
+            reason = (
+                "rate-limited" if isinstance(e, AllRateLimited) else "ai-unavailable"
+            )
+            return self._failed_turn(
+                call, voice, language, heard, now, turn_id, reason, seq, detection
+            )
+        except Exception as e:  # noqa: BLE001 - a dropped turn must not drop the call
+            log_event(log, "call_turn_failed", level=logging.ERROR, tenant=rt.slug,
+                      user=call.user_id, error=type(e).__name__)  # fmt: skip
+            return self._failed_turn(
+                call, voice, language, heard, now, turn_id, "error", seq, detection
+            )
+        latency = int((self.monotonic() - started) * 1000)
+        gen = o.generation
+        model = gen.endpoint if gen else ""
+        guard = {
+            k: v
+            for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
+            if v and v != "json"
+        }
+        if o.halt:
+            return self._halted(call, voice, dict(o.halt), language, heard, now, turn_id,
+                                state.stage, latency, guard)  # fmt: skip
+        record = self._record_escalation(rt, voice, detection, turn_id, now)
+        spoken, told = o.reply, "Rudi's usual reply on the call"
+        if record is not None and record.kind == escalation.MEDICAL_QUESTION and spoken:
+            line = self._handover_line(rt, record.kind, language, voice.persona_key)
+            if line:
+                spoken = f"{spoken} {line}"
+                _append_to_last_reply(o.state, line)
+                told = (
+                    "Rudi's usual reply on the call (results, medication and the plan are for "
+                    f"the care team), then: {line}"
+                )
+        if seq == 1 and spoken and not mentions_ai(spoken):
+            disclosure = rt.text("call_disclosure", language, voice.persona_key)
+            spoken = f"{disclosure} {spoken}"
+            guard["disclosure"] = "added"
+        farewell = (
+            o.stage_before in self._farewell_stages(rt)
+            and o.stage == o.stage_before
+            and (o.signals or {}).get("commitment_made") is True
+        )
+        ending = "engine-ended" if (o.ended or farewell) else ""
+        if spoken:
+            sent = call.relay.send(call.connection_id, say(spoken))
+        elif not ending:
+            spoken = rt.text("call_lost_thread", language, voice.persona_key)
+            sent = call.relay.send(call.connection_id, say(spoken))
+        else:
+            sent = False
+        if ending:
+            call.relay.send(call.connection_id, hang_up(ending))
+
+        def after(contact: Contact) -> None:
+            progress = dict(contact.extra.get("call") or {})
+            if progress.get("attempt") != call.name:
+                return
+            progress.update(turns=seq, failures=0)
+            contact.extra["call"] = progress
+            contact.state = to_flat(o.state, schema)
+            contact.vault = o.vault.to_dict()
+            contact.stage = o.stage or ""
+            contact.session_number = o.state.session
+            contact.clone_version_id = str(rt.clone.version_id)
+            contact.last_inbound_at = iso(now)
+            if sent:
+                contact.last_outbound_at = iso(now)
+
+        voice = records.update_contact(call.user_id, after) or voice
+        outcome = "blocked" if o.leak_blocked else ("replied" if spoken else "skipped")
+        records.add_message(
+            voice, self._message(voice, "in", "end_user", heard, now, turn_id, True)
+        )
+        if spoken:
+            records.add_message(
+                voice, self._message(voice, "out", "clone", spoken, now, turn_id, sent)
+            )
+        records.add_turn(
+            voice,
+            self._turn_record(
+                rt,
+                voice,
+                turn_id,
+                "call_turn",
+                outcome,
+                now,
+                o.stage_before,
+                o.stage,
+                guard,
+                latency,
+                model,
+            ),
+        )
+        log_event(log, "call_turn", tenant=rt.slug, user=call.user_id, seq=seq, model=model,
+                  ms=latency, stage=o.stage, outcome=outcome, ending=ending or None,
+                  escalation=record.kind if record else None,
+                  **{f"guard_{k}": v for k, v in guard.items()})  # fmt: skip
+        if ending:
+            self._finish(call, ending)
+        self._alert_escalation(rt, voice, record, told, now)
+        return TurnReport("turn", outcome, spoken, o.stage or "", model, latency,
+                          bool(ending), ending, kind)  # fmt: skip
+
+    def _failed_turn(
+        self,
+        call: _Call,
+        voice: Contact,
+        language: str,
+        heard: str,
+        now: datetime.datetime,
+        turn_id: str,
+        reason: str,
+        seq: int,
+        detection: escalation.Detection | None = None,
+    ) -> TurnReport:
+        rt, records = call.rt, call.records
+        record = self._record_escalation(rt, voice, detection, turn_id, now)
+        progress = dict(voice.extra.get("call") or {})
+        failures = int(progress.get("failures") or 0) + 1
+        records.add_message(
+            voice, self._message(voice, "in", "end_user", heard, now, turn_id, True)
+        )
+        records.add_turn(
+            voice,
+            self._turn_record(
+                rt,
+                voice,
+                turn_id,
+                "call_turn",
+                "failed",
+                now,
+                voice.stage or None,
+                voice.stage or None,
+                {"error": reason},
+                None,
+                "",
+            ),
+        )
+        kind = record.kind if record is not None else ""
+        if failures >= 2:
+            self._abandon(call, voice, language, reason)
+            self._alert_escalation(rt, voice, record,
+                                   "the fixed 'operational pause' line; the call ended", now)  # fmt: skip
+            return TurnReport(
+                "turn", "failed", ended=True, end_reason=reason, escalation=kind
+            )
+        line = rt.text("call_lost_thread", language, voice.persona_key)
+        call.relay.send(call.connection_id, say(line))
+
+        def count(contact: Contact) -> None:
+            p = dict(contact.extra.get("call") or {})
+            if p.get("attempt") == call.name:
+                p.update(failures=failures, turns=seq)
+                contact.extra["call"] = p
+
+        records.update_contact(call.user_id, count)
+        log_event(log, "call_turn_lost", level=logging.WARNING, tenant=rt.slug,
+                  user=call.user_id, reason=reason)  # fmt: skip
+        self._alert_escalation(
+            rt, voice, record, "the fixed 'say that again' line", now
+        )
+        return TurnReport("turn", "failed", line, escalation=kind)
+
+    def _abandon(self, call: _Call, voice: Contact, language: str, reason: str) -> None:
+        """End a call for our reasons: the operational-pause line, then hang up."""
+        line = call.rt.text("call_pause", language, voice.persona_key)
+        call.relay.send(call.connection_id, say(line))
+        call.relay.send(call.connection_id, hang_up(reason))
+        self._finish(call, reason, outcome="ours")
+        log_event(log, "call_abandoned", level=logging.ERROR, tenant=call.rt.slug,
+                  user=call.user_id, reason=reason)  # fmt: skip
+
+    def _halted(
+        self,
+        call: _Call,
+        voice: Contact,
+        halt: Mapping[str, Any],
+        language: str,
+        heard: str,
+        now: datetime.datetime,
+        turn_id: str | None,
+        stage: str | None,
+        latency: int | None,
+        guard: Mapping[str, Any],
+        *,
+        detection: escalation.Detection | None = None,
+    ) -> TurnReport:
+        """The objection gate stopped the call: no more calls; a wrong number stops WhatsApp
+        too. Durable before anything is said (as WhatsApp's freeze). `turn_id` None: no engine
+        turn ran (the word lists halted a safety utterance before it). A safety `detection`
+        wins the wording, as on WhatsApp: the crisis signposting is said first, the escalation
+        is recorded before anything is said, and the tenant's team hears of it too."""
+        rt, records = call.rt, call.records
+        record = None
+        if detection is not None and detection.kind == escalation.SAFETY:
+            record = self._record_escalation(rt, voice, detection, None, now)
+        kind = _label(halt.get("kind"))
+        frozen = {"kind": kind, "source": _label(halt.get("source"), "lexicon"), "at": iso(now),
+                  "channel": CHANNEL_VOICE}  # fmt: skip
+
+        def freeze(contact: Contact) -> None:
+            contact.status = "frozen"
+            contact.extra["frozen"] = frozen
+            contact.extra.pop("call", None)
+            contact.vault = {}
+
+        voice = records.update_contact(call.user_id, freeze) or voice
+        if kind in STOP_KINDS_FOR_WHATSAPP:
+
+            def freeze_whatsapp(contact: Contact) -> bool | None:
+                if contact.status == "frozen":
+                    return False
+                contact.status = "frozen"
+                contact.commitment_at = ""
+                contact.next_checkin_at = ""
+                contact.extra["frozen"] = frozen
+                return None
+
+            records.update_whatsapp(call.user_id, freeze_whatsapp, mirror=True)
+        log_event(log, "call_frozen", level=logging.WARNING, tenant=rt.slug,
+                  user=call.user_id, kind=kind)  # fmt: skip
+        line = rt.text("call_stopped_ack", language, voice.persona_key)
+        if record is not None:
+            line = f"{self._signpost(rt, language, voice.persona_key)} {line}"
+        sent = call.relay.send(call.connection_id, say(line))
+        call.relay.send(call.connection_id, hang_up("stopped"))
+        try:
+            records.add_message(
+                voice, self._message(voice, "in", "end_user", heard, now, turn_id, True)
+            )
+            records.add_message(
+                voice, self._message(voice, "out", "system", line, now, turn_id, sent)
+            )
+            if turn_id is not None:
+                records.add_turn(
+                    voice,
+                    self._turn_record(
+                        rt,
+                        voice,
+                        turn_id,
+                        "call_turn",
+                        "halted",
+                        now,
+                        stage,
+                        stage,
+                        {**guard, "halt": kind},
+                        latency,
+                        "",
+                    ),
+                )
+        except Exception as e:  # noqa: BLE001 - they are frozen already
+            log_event(log, "call_halt_record_failed", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+        self._finish(call, "stopped")
+        self._alert(rt.slug, call.user_id, kind, whatsapp_too=kind in STOP_KINDS_FOR_WHATSAPP,
+                    synthetic=voice.extra.get("synthetic") is True)  # fmt: skip
+        self._alert_escalation(rt, voice, record,
+                               "the crisis signposting (112 and a helpline), then the note that "
+                               "Rudi stops calling them (the objection gate stopped the call)",
+                               now)  # fmt: skip
+        return TurnReport("turn", "halted", line, stage or "", "", latency, True, "stopped",
+                          record.kind if record is not None else "")  # fmt: skip
+
+    def _alert(
+        self, slug: str, user_id: str, kind: str, *, whatsapp_too: bool, synthetic: bool
+    ) -> None:
+        """E-mail Rudi support: tenant slug, usr_ id and kind. Never text or numbers."""
+        if synthetic:
+            log_event(log, "alert_suppressed", tenant=slug, user=user_id)
+            return
+        if not (self.ses and self.config.alert_from and self.config.alert_to):
+            log_event(log, "alert_mail_off", level=logging.WARNING, tenant=slug)
+            return
+        scope = (
+            "Calls and WhatsApp are both stopped for this person."
+            if whatsapp_too
+            else "Calls are stopped for this person; their WhatsApp conversation goes on."
+        )
+        body = (
+            "A phone call on the tenant edge was stopped by the objection gate.\n\n"
+            f"Tenant : {slug}\nUser   : {user_id}\nKind   : {kind}\nChannel: voice\n\n"
+            f"{scope}\nPlease check with the tenant's team; to call again, unfreeze the voice "
+            "conversation and record the person's consent again.\n"
+        )
+        try:
+            self.ses.send_email(
+                Source=self.config.alert_from,
+                Destination={"ToAddresses": [self.config.alert_to]},
+                Message={
+                    "Subject": {
+                        "Data": f"[Rudi] Call stopped — {kind}",
+                        "Charset": "UTF-8",
+                    },
+                    "Body": {"Text": {"Data": body, "Charset": "UTF-8"}},
+                },
+            )
+            log_event(log, "alert_sent", tenant=slug, user=user_id, kind=kind)
+        except Exception as e:  # noqa: BLE001 - a bounce must not undo the freeze
+            log_event(
+                log, "alert_mail_failed", level=logging.ERROR, error=type(e).__name__
+            )
+
+    # ---------------------------------------------------------------------------- escalations
+    def _detect(self, rt: TenantRuntime, masked: str) -> escalation.Detection | None:
+        """What the utterance escalates to (escalation.py, as on WhatsApp), or None. When the
+        objection gate would halt it the halt comes first, so only a safety detection
+        survives: the halt then carries the crisis signposting (`_halted`)."""
+        if not masked.strip():
+            return None
+        try:
+            found = self.detector.detect(masked)
+        except Exception as e:  # noqa: BLE001 - a broken detector never stops a call
+            log_event(log, "escalation_detect_failed", level=logging.ERROR,
+                      error=type(e).__name__)  # fmt: skip
+            return None
+        if found is None or found.kind not in ESCALATION_KINDS:
+            return None
+        if found.kind != escalation.SAFETY and _objection(masked, rt):
+            return None
+        return found
+
+    @staticmethod
+    def _handover_line(
+        rt: TenantRuntime, kind: str, locale: str, persona_key: str
+    ) -> str:
+        """Who follows up and when, in `locale`; "" when the kind is off or the tenant has no
+        team name and response time for that language (escalation settings, as WhatsApp's)."""
+        e = rt.settings.escalation
+        team, when = e.team_name.get(locale, ""), e.response_text.get(locale, "")
+        if not e.is_on(kind) or not team or not when:
+            return ""
+        return rt.text("handover", locale, persona_key, team=team, when=when)
+
+    @staticmethod
+    def _signpost(rt: TenantRuntime, locale: str, persona_key: str) -> str:
+        """The crisis signposting in `locale`: 112 and the clone's helpline, its address made
+        speakable (no "https://")."""
+        helpline = str(
+            _skill_setting(rt, "crisis-signposting", "helpline_url", "")
+            or escalation.DEFAULT_HELPLINE
+        )
+        return rt.text(
+            "crisis_signpost", locale, persona_key, helpline=speakable_url(helpline)
+        )
+
+    def _safety(
+        self,
+        call: _Call,
+        voice: Contact,
+        detection: escalation.Detection,
+        language: str,
+        heard: str,
+        now: datetime.datetime,
+        seq: int,
+    ) -> TurnReport:
+        """No engine turn and no more coaching: the crisis signposting (112 and the helpline)
+        and the hand-over line, then hang up, so the line is free to call 112. Recorded before
+        anything is said; the e-mail (Rudi support in copy) goes after."""
+        rt, records = call.rt, call.records
+        record = self._record_escalation(rt, voice, detection, None, now)
+        text = self._signpost(rt, language, voice.persona_key)
+        line = self._handover_line(rt, detection.kind, language, voice.persona_key)
+        if line:
+            text = f"{text} {line}"
+        sent = call.relay.send(call.connection_id, say(text))
+        call.relay.send(call.connection_id, hang_up("safety"))
+
+        def after(contact: Contact) -> None:
+            progress = dict(contact.extra.get("call") or {})
+            if progress.get("attempt") != call.name:
+                return
+            progress.update(turns=seq, failures=0)
+            contact.extra["call"] = progress
+            contact.last_inbound_at = iso(now)
+            if sent:
+                contact.last_outbound_at = iso(now)
+
+        voice = records.update_contact(call.user_id, after) or voice
+        try:
+            records.add_message(
+                voice, self._message(voice, "in", "end_user", heard, now, None, True)
+            )
+            records.add_message(
+                voice, self._message(voice, "out", "system", text, now, None, sent)
+            )
+        except Exception as e:  # noqa: BLE001 - the escalation is recorded; the call ends
+            log_event(log, "call_safety_record_failed", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+        self._finish(call, "safety")
+        log_event(log, "call_escalated", level=logging.WARNING, tenant=rt.slug,
+                  user=call.user_id, kind=detection.kind, ending="safety")  # fmt: skip
+        told = (
+            "the crisis signposting (112 and a helpline)"
+            + (f", then: {line}" if line else "")
+            + "; then the call ended"
+        )
+        self._alert_escalation(rt, voice, record, told, now)
+        return TurnReport("turn", "escalated", text, voice.stage or "", "", None, True,
+                          "safety", detection.kind)  # fmt: skip
+
+    def _handover(
+        self,
+        call: _Call,
+        voice: Contact,
+        detection: escalation.Detection,
+        line: str,
+        masked: str,
+        language: str,
+        heard: str,
+        now: datetime.datetime,
+        seq: int,
+    ) -> TurnReport:
+        """asks-for-person: the hand-over line instead of the engine turn. The call goes on;
+        the model's history gets the exchange, so the next turn knows what was said."""
+        rt, records = call.rt, call.records
+        record = self._record_escalation(rt, voice, detection, None, now)
+        sent = call.relay.send(call.connection_id, say(line))
+        schema = rt.clone.memory_schema(CHANNEL_VOICE)
+        stamp = timeline.stamp(now)
+
+        def after(contact: Contact) -> None:
+            progress = dict(contact.extra.get("call") or {})
+            if progress.get("attempt") != call.name:
+                return
+            progress.update(turns=seq, failures=0)
+            contact.extra["call"] = progress
+            state = from_flat(contact.state, schema)
+            state.history += [
+                {"role": "user", "content": masked, "at": stamp},
+                {"role": "assistant", "content": line, "at": stamp},
+            ]
+            contact.state = to_flat(state, schema)
+            contact.last_inbound_at = iso(now)
+            if sent:
+                contact.last_outbound_at = iso(now)
+
+        voice = records.update_contact(call.user_id, after) or voice
+        records.add_message(
+            voice, self._message(voice, "in", "end_user", heard, now, None, True)
+        )
+        records.add_message(
+            voice, self._message(voice, "out", "system", line, now, None, sent)
+        )
+        log_event(log, "call_escalated", tenant=rt.slug, user=call.user_id,
+                  kind=detection.kind, ending=None)  # fmt: skip
+        self._alert_escalation(rt, voice, record, line, now)
+        return TurnReport("turn", "handover", line, voice.stage or "",
+                          escalation=detection.kind)  # fmt: skip
+
+    def _record_escalation(
+        self,
+        rt: TenantRuntime,
+        voice: Contact,
+        detection: escalation.Detection | None,
+        turn_id: str | None,
+        now: datetime.datetime,
+    ) -> EscalationRecord | None:
+        """The WhatsApp edge's record (S3 conversations/{usr_…}/escalations/ and
+        runtime_escalations, through the tenant's dual write), naming the call's conversation.
+        Always written, whatever the e-mail does: ids, kind and time only."""
+        if detection is None:
+            return None
+        record = EscalationRecord(
+            id=new_id(Cat.ESCALATION),
+            conversation_id=voice.conversation_id,
+            kind=detection.kind,
+            created_at=iso(now),
+            turn_id=turn_id,
+            detected_by=detection.detected_by,
+        )
+        rt.records.add_escalation(voice, record)
+        log_event(log, "escalation", level=logging.WARNING, tenant=rt.slug,
+                  user=voice.user_id, kind=record.kind, escalation=record.id,
+                  channel=CHANNEL_VOICE)  # fmt: skip
+        return record
+
+    def _alert_escalation(
+        self,
+        rt: TenantRuntime,
+        voice: Contact,
+        record: EscalationRecord | None,
+        told: str,
+        now: datetime.datetime,
+    ) -> str:
+        """E-mail the tenant's team about one escalation (Rudi support in copy on safety), with
+        escalation.py's rules and text: the kind on, alert hours (not for safety), one e-mail
+        per person and kind per 12 hours, none for a synthetic contact. Never raises."""
+        if record is None:
+            return ""
+        settings = rt.settings
+        try:
+            if not settings.escalation.is_on(record.kind):
+                outcome = "off"
+            elif voice.extra.get("synthetic") is True:
+                outcome = "suppressed"
+            elif record.kind != escalation.SAFETY and not escalation.in_alert_hours(
+                settings, now
+            ):
+                outcome = "outside_hours"
+            else:
+                outcome = self._mail_escalation(rt, voice, record, told, now)
+        except Exception as e:  # noqa: BLE001 - the record stands regardless
+            log_event(log, "alert_error", level=logging.ERROR, error=type(e).__name__)
+            outcome = "failed"
+        log_event(log, f"alert_{outcome}",
+                  level=logging.ERROR if outcome == "failed" else logging.INFO,
+                  tenant=rt.slug, user=voice.user_id, kind=record.kind,
+                  escalation=record.id, channel=CHANNEL_VOICE)  # fmt: skip
+        return outcome
+
+    def _mail_escalation(
+        self,
+        rt: TenantRuntime,
+        voice: Contact,
+        record: EscalationRecord,
+        told: str,
+        now: datetime.datetime,
+    ) -> str:
+        user = voice.user_id
+        try:
+            last = rt.records.last_alerts(user)
+        except Exception as e:  # noqa: BLE001 - unknown: rather one e-mail too many
+            log_event(log, "alert_marker_unreadable", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+            last = {}
+        if not escalation.mail_due(last, record.kind, now):
+            return "limited"
+        to, cc = escalation.recipients(rt.settings, record.kind, self.config.alert_to)
+        if not (self.ses and self.config.alert_from and to):
+            return "mail_off"
+        subject, body = escalation.alert_message(
+            tenant_slug=rt.slug,
+            kind=record.kind,
+            user_id=user,
+            escalation_id=record.id,
+            at=now,
+            timezone=voice.timezone or rt.settings.timezone,
+            told=f"(on a phone call) {told}",
+            cockpit_url=self.config.cockpit_url,
+        )
+        destination: dict[str, list[str]] = {"ToAddresses": to}
+        if cc:
+            destination["CcAddresses"] = cc
+        try:
+            self.ses.send_email(
+                Source=self.config.alert_from,
+                Destination=destination,
+                Message={
+                    "Subject": {"Data": subject, "Charset": "UTF-8"},
+                    "Body": {"Text": {"Data": body, "Charset": "UTF-8"}},
+                },
+            )
+        except Exception as e:  # noqa: BLE001 - a bounce must not undo the record
+            log_event(log, "alert_mail_failed", level=logging.ERROR,
+                      error=type(e).__name__)  # fmt: skip
+            return "failed"
+        try:
+            rt.records.set_alert_sent(user, record.kind, iso(now))
+        except Exception as e:  # noqa: BLE001 - the e-mail went; at worst one more later
+            log_event(log, "alert_marker_failed", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
+        return "sent"
+
+    # --------------------------------------------------------------------------- the end
+    def _finish(
+        self, call: _Call, reason: str, *, outcome: str = ""
+    ) -> CallAttempt | None:
+        """The call is over: the attempt's outcome, the vault and brief dropped, and a
+        connected call marked on the WhatsApp contact."""
+        return self.finish(
+            call.records, call.user_id, call.name, reason, outcome=outcome
+        )
+
+    def finish(
+        self,
+        records: VoiceRecords,
+        user_id: str,
+        name: str,
+        reason: str,
+        *,
+        outcome: str = "",
+    ) -> CallAttempt | None:
+        now = iso(self.clock())
+
+        def close(data: dict[str, Any]) -> bool | None:
+            changed = False
+            if not data.get("end_reason"):
+                data["end_reason"] = reason
+                changed = True
+            if not data.get("outcome"):
+                data["outcome"] = outcome or (
+                    "connected" if data.get("answered_at") else ""
+                )
+                changed = changed or bool(data["outcome"])
+            if not data.get("ended_at"):
+                data["ended_at"] = now
+                changed = True
+            return None if changed else False
+
+        attempt = records.update_attempt(user_id, name, close) or records.get_attempt(
+            user_id, name
+        )
+
+        def drop(contact: Contact) -> bool | None:
+            progress = contact.extra.get("call")
+            if not isinstance(progress, Mapping) or progress.get("attempt") != name:
+                return False
+            contact.extra.pop("call", None)
+            contact.vault = {}  # nothing that maps an alias to a name outlives the call
+            return None
+
+        records.update_contact(user_id, drop)
+        if attempt is not None and attempt.counts and attempt.answered_at:
+            records.mark_call(user_id, attempt.answered_at)
+        if attempt is not None:
+            log_event(log, "call_finished", user=user_id, attempt=attempt.id,
+                      outcome=attempt.outcome or None, reason=_label(reason))  # fmt: skip
+        return attempt
+
+    # ------------------------------------------------------------------------- the socket
+    def relay(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        ctx = event.get("requestContext") or {}
+        route = str(ctx.get("routeKey") or "")
+        connection_id = str(ctx.get("connectionId") or "")
+        if route == "$connect" or not connection_id:
+            return _ok()
+        if route == "$disconnect":
+            try:
+                self._disconnected(connection_id)
+            except Exception as e:  # noqa: BLE001
+                log_event(log, "relay_disconnect_failed", level=logging.ERROR,
+                          error=type(e).__name__)  # fmt: skip
+            return _ok()
+        message = parse(event.get("body") or "{}")
+        kind = _label(message.get("type"), "unknown")
+        call: _Call | None = None
+        try:
+            if kind == "setup":
+                params = message.get("customParameters") or {}
+                call = self._call_from_params(params, connection_id)
+                if call is None:
+                    self.relay_out.send(connection_id, hang_up("unknown-call"))
+                    log_event(log, "relay_setup_unknown", level=logging.WARNING)
+                    return _ok()
+                self._open(call, str(message.get("callSid") or ""))
+                return _ok()
+            call = self._call_from_link(connection_id)
+            if call is None:
+                log_event(log, "relay_unlinked", kind=kind)
+                return _ok()
+            if kind == "prompt":
+                self._prompt(call, str(message.get("voicePrompt") or ""))
+            elif kind == "error":
+                log_event(log, "relay_twilio_error", level=logging.WARNING,
+                          tenant=call.rt.slug, user=call.user_id)  # fmt: skip
+            elif kind == "interrupt":
+                log_event(log, "relay_interrupt", tenant=call.rt.slug, user=call.user_id,
+                          after_ms=message.get("durationUntilInterruptMs"))  # fmt: skip
+            return _ok()
+        except Exception as e:  # noqa: BLE001 - never drop a live call silently
+            log_event(log, "relay_failed", level=logging.ERROR, kind=kind,
+                      error=type(e).__name__)  # fmt: skip
+            try:
+                if kind == "setup":
+                    # Nothing was said yet: end rather than leave silence.
+                    self.relay_out.send(connection_id, hang_up("error"))
+                elif call is not None:
+                    line = call.rt.text("call_lost_thread", "", "")
+                    self.relay_out.send(connection_id, say(line))
+            except Exception:  # noqa: BLE001 - the log line above says what failed
+                log_event(log, "relay_fallback_failed", level=logging.ERROR)
+            return _ok()
+
+    def _call_from_params(
+        self, params: Mapping[str, Any], connection_id: str
+    ) -> _Call | None:
+        slug = str(params.get("tenant") or "")
+        user_id = str(params.get("user") or "")
+        name = str(params.get("call") or "")
+        if not is_id(user_id, Cat.USER) or parse_attempt_name(name) is None:
+            return None
+        if slug not in self.routes.tenants():
+            return None
+        rt = self.runtimes.get(slug)
+        return _Call(rt, self.voice_settings(slug), self.records(rt), user_id, name,
+                     connection_id, self.relay_out)  # fmt: skip
+
+    def _call_from_link(self, connection_id: str) -> _Call | None:
+        route = read_json(
+            self.s3, self.config.bucket, connection_route_key(connection_id)
+        )
+        slug = str((route or {}).get("tenant") or "")
+        if not slug or slug not in self.routes.tenants():
+            return None
+        rt = self.runtimes.get(slug)
+        records = self.records(rt)
+        linked = records.linked(connection_id)
+        if linked is None:
+            return None
+        user_id, name = linked
+        return _Call(rt, self.voice_settings(slug), records, user_id, name, connection_id,
+                     self.relay_out)  # fmt: skip
+
+    def _disconnected(self, connection_id: str) -> None:
+        call = self._call_from_link(connection_id)
+        if call is not None:
+            self._finish(call, "hang-up")
+            # The socket is gone: its link no longer names the person (the role has no
+            # s3:DeleteObject, so it is overwritten rather than deleted).
+            call.records.unlink(connection_id, iso(self.clock()))
+
+    # ------------------------------------------------------------------------ status callback
+    def status(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Twilio's status callback: the attempt's status, and its outcome once it is over."""
+        form = parse_form(event)
+        query = {
+            k: v[0]
+            for k, v in urllib.parse.parse_qs(
+                str(event.get("rawQueryString") or "")
+            ).items()
+        }
+        signature = header(event, "x-twilio-signature")
+        if not self.twilio.verify(request_url(event), form, signature):
+            log_event(log, "status_bad_signature", level=logging.WARNING)
+            return {"statusCode": 403, "body": ""}
+        slug, user_id, name = (
+            query.get("tenant", ""),
+            query.get("user", ""),
+            query.get("call", ""),
+        )
+        if (
+            slug not in self.routes.tenants()
+            or not is_id(user_id, Cat.USER)
+            or parse_attempt_name(name) is None
+        ):
+            return _ok()
+        rt = self.runtimes.get(slug)
+        records = self.records(rt)
+        status = _label(form.get("CallStatus"), "")
+        now = iso(self.clock())
+        try:
+            duration = int(form.get("CallDuration") or 0)
+        except ValueError:
+            duration = 0
+
+        def update(data: dict[str, Any]) -> None:
+            if status:
+                data["status"] = status
+            if form.get("CallSid") and not data.get("call_sid"):
+                data["call_sid"] = str(form["CallSid"])[:64]
+            if duration:
+                data["duration_s"] = duration
+            if status in TERMINAL:
+                data["ended_at"] = data.get("ended_at") or now
+                if not data.get("outcome"):
+                    if status == "completed":
+                        data["outcome"] = (
+                            "connected" if data.get("answered_at") else "not-connected"
+                        )
+                    else:
+                        data["outcome"] = status
+
+        attempt = records.update_attempt(user_id, name, update)
+        if attempt is None:
+            return _ok()
+        if status in TERMINAL:
+            self.finish(records, user_id, name, attempt.end_reason or status)
+        log_event(log, "call_status", tenant=slug, user=user_id, attempt=attempt.id,
+                  status=status or None, outcome=attempt.outcome or None)  # fmt: skip
+        return _ok()
+
+    # ---------------------------------------------------------------------------------- admin
+    ACTIONS = (
+        "enable_calls",
+        "disable_calls",
+        "flag_codes",
+        "call_now",
+        "simulate_call",
+        "forget",
+        "check_voice",
+        "plan",
+    )
+
+    def admin(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        action = str(event.get("action") or "")
+        if action not in self.ACTIONS:
+            return {
+                "ok": False,
+                "error": "unknown_action",
+                "actions": list(self.ACTIONS),
+            }
+        try:
+            out = getattr(self, "_admin_" + action)(event)
+        except AdminError as e:
+            return {"ok": False, "action": action, "error": e.kind, "detail": str(e)}
+        except SettingsError as e:
+            return {
+                "ok": False,
+                "action": action,
+                "error": "settings",
+                "detail": e.problems,
+            }
+        except Exception as e:  # noqa: BLE001 - the invoker reads the reason
+            log_event(log, "voice_admin_failed", level=logging.ERROR, action=action,
+                      error=type(e).__name__)  # fmt: skip
+            return {"ok": False, "action": action, "error": type(e).__name__}
+        log_event(log, "voice_admin", action=action, ok=out.get("ok", True))
+        return {"ok": True, "action": action, **out}
+
+    def _person(
+        self, event: Mapping[str, Any], *, synthetic_ok: bool = False
+    ) -> tuple[TenantRuntime, VoiceSettings, VoiceRecords, str, str]:
+        """(runtime, voice settings, records, usr_, handle) from {tenant, handle}. The handle
+        is never logged or returned."""
+        slug = _arg(event, "tenant")
+        handle = str(event.get("handle") or "").strip()
+        if not E164_RE.match(handle):
+            raise AdminError("bad_handle", "handle must be an E.164 number")
+        if handle.startswith(SIMULATED_PREFIXES) and not synthetic_ok:
+            raise AdminError(
+                "synthetic_handle", "use simulate_call for +1000/+999 numbers"
+            )
+        rt, vs, records = self._tenant(slug)
+        user_id = pseudonym_id(
+            rt.salt, CHANNEL_WHATSAPP, handle, scope=rt.identity.clone_id
+        )
+        return rt, vs, records, user_id, handle
+
+    def _admin_enable_calls(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        rt, vs, records, user_id, _ = self._person(event)
+        slot = self._slot(event, vs)
+        whatsapp = records.get_whatsapp(user_id)
+        if whatsapp is None:
+            raise AdminError(
+                "no_contact", "no WhatsApp conversation for that number yet"
+            )
+        if whatsapp.status != "active":
+            raise AdminError(
+                "not_active", f"their WhatsApp conversation is {whatsapp.status}"
+            )
+        voice = self._enable(rt, records, whatsapp, slot, self.clock())
+        return {
+            "tenant": rt.slug,
+            "user_id": user_id,
+            "slot": slot,
+            "status": voice.status,
+        }
+
+    def _admin_disable_calls(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        rt, _vs, records, user_id, _ = self._person(event)
+        now = self.clock()
+
+        def withdraw(contact: Contact) -> None:
+            contact.extra["calls"] = {
+                **calls_of(contact),
+                "consent": WITHDRAWN,
+                "updated_at": iso(now),
+            }
+
+        voice = records.update_contact(user_id, withdraw)
+        if voice is None:
+            raise AdminError("no_consent", "that person never agreed to calls")
+        records.add_consent(voice, self._consent(rt, voice, False, now))
+        return {"tenant": rt.slug, "user_id": user_id, "consent": WITHDRAWN}
+
+    @staticmethod
+    def _slot(event: Mapping[str, Any], vs: VoiceSettings) -> str:
+        try:
+            slot = parse_slot(str(event.get("slot") or ""))
+        except ValueError as e:
+            raise AdminError("bad_slot", str(e)) from None
+        problem = slot_problem(slot, vs)
+        if problem:
+            raise AdminError("bad_slot", problem)
+        return format_slot(slot)
+
+    def _admin_flag_codes(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Invitation codes whose holders agreed to calls on the tenant's form."""
+        slug = _arg(event, "tenant")
+        rt, vs, records = self._tenant(slug)
+        codes = event.get("codes")
+        if not isinstance(codes, list) or not codes or len(codes) > 500:
+            raise AdminError(
+                "bad_codes", "codes must be a list of 1 to 500 invitation codes"
+            )
+        slot = self._slot(event, vs)
+        from ..memory.tenant_s3 import normalize_code
+
+        now = iso(self.clock())
+        flagged, unknown, applied = [], 0, 0
+        for raw in codes:
+            code = normalize_code(str(raw))
+            found = rt.records.get_code(code)
+            if found is None:
+                unknown += 1
+                continue
+            existing = records.get_flag(code)
+            if existing is not None and existing.status == "applied":
+                applied += 1
+                continue
+            records.put_flag(CallFlag(code=code, created_at=now, slot=slot))
+            flagged.append(code)
+        return {"tenant": slug, "flagged": len(flagged), "unknown": unknown,
+                "already_applied": applied}  # fmt: skip
+
+    def _admin_call_now(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """A team test call to someone who agreed to calls: not counted, never at night."""
+        rt, vs, records, user_id, _ = self._person(event)
+        now = self.clock()
+        whatsapp = records.get_whatsapp(user_id)
+        voice = records.get_contact(user_id)
+        tz = (whatsapp.timezone if whatsapp else "") or rt.settings.timezone
+        attempts = records.attempts(user_id, since=now - STALE)
+        decision = test_call(
+            now,
+            voice_settings=vs,
+            settings=rt.settings,
+            whatsapp=whatsapp,
+            voice=voice,
+            attempts=attempts,
+        )
+        if not decision.call or whatsapp is None or voice is None:
+            raise AdminError("not_callable", decision.reason)
+        attempt = self._place(rt, vs, records, whatsapp, voice, decision, now)
+        placed = records.get_attempt(user_id, attempt.name)
+        return {
+            "tenant": rt.slug,
+            "user_id": user_id,
+            "attempt": attempt.id,
+            "status": placed.status if placed else "",
+            "error": placed.error if placed else "",
+            "local_time": local_time(now, tz).strftime("%a %H:%M"),
+        }
+
+    def _admin_simulate_call(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """A call, text only, for a made-up number: the real opening and turns and records,
+        nothing dialled or spoken. Returns what Rudi would have said, with each turn's time."""
+        slug = _arg(event, "tenant")
+        handle = str(event.get("handle") or SIMULATED_HANDLE).strip()
+        if not handle.startswith(SIMULATED_PREFIXES) or not E164_RE.match(handle):
+            raise AdminError(
+                "handle_refused", "simulate_call only uses +1000 or +999 numbers"
+            )
+        texts = event.get("texts") or []
+        if not isinstance(texts, list) or len(texts) > 20:
+            raise AdminError(
+                "bad_texts", "texts must be a list of at most 20 utterances"
+            )
+        rt, vs, records = self._tenant(slug)
+        locale = str(event.get("locale") or rt.settings.default_locale)
+        if locale not in rt.settings.locales:
+            raise AdminError("bad_locale", "locale must be one of the tenant's")
+        stage = str(event.get("start") or "goal")
+        if stage not in CALL_STAGES:
+            raise AdminError(
+                "bad_start", f"start must be one of {', '.join(CALL_STAGES)}"
+            )
+        now = self.clock()
+        user_id = pseudonym_id(
+            rt.salt, CHANNEL_WHATSAPP, handle, scope=rt.identity.clone_id
+        )
+        existing = records.get_contact(user_id)
+        if existing is not None and existing.extra.get("synthetic") is not True:
+            raise AdminError("refused", "not a synthetic conversation")
+        stand_in = Contact(
+            user_id=user_id,
+            conversation_id=new_id(Cat.CONVERSATION),
+            tenant_id=rt.identity.tenant_id,
+            clone_id=rt.identity.clone_id,
+            channel=CHANNEL_WHATSAPP,
+            handle=handle,
+            locale=locale,
+            timezone=rt.settings.timezone,
+            created_at=iso(now),
+            admitted_via="operator",
+        )
+        self._enable(rt, records, stand_in, "", now, synthetic=True)
+        brief = {
+            "topic": str(event.get("goal") or "")[:200],
+            "start_phase": stage if event.get("goal") else "goal",
+        }
+
+        def prepare(contact: Contact) -> None:
+            contact.status = "active"
+            contact.extra["synthetic"] = True
+            contact.extra["simulated_brief"] = brief
+
+        records.update_contact(user_id, prepare)
+        attempt = dataclasses.replace(
+            attempt_for(
+                user_id, new_id(Cat.SCHEDULE), now, kind="test", synthetic=True
+            ),
+            locale=locale,
+            status="in-progress",
+        )
+        records.create_attempt(attempt)
+        sink = CapturingRelay()
+        call = _Call(
+            rt,
+            vs,
+            records,
+            user_id,
+            attempt.name,
+            "sim-" + secrets.token_hex(8),
+            sink,
+            simulated=True,
+        )
+        reports = [self._open(call, "")]
+        for text in texts:
+            if reports[-1].ended:
+                break
+            reports.append(self._prompt(call, str(text)))
+        if not reports[-1].ended:
+            self._finish(call, "simulation-end")
+        hung_up = [f for _, f in sink.frames if f.get("type") == "end"]
+        return {
+            "tenant": slug,
+            "user_id": user_id,
+            "voice": dataclasses.asdict(vs.voices.get(locale, VoiceChoice(""))),
+            "turns": [dataclasses.asdict(r) for r in reports],
+            "hung_up": bool(hung_up),
+            "synthetic": True,
+        }
+
+    def _admin_forget(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Remove a synthetic call conversation (and the synthetic person) from both stores,
+        as the WhatsApp edge's forget (edge/forget.py): PlanetScale DELETEs through TenantBound
+        (no SELECT: the edge's credential is writer-only); every S3 delete attempted and only
+        what S3 lists as deleted counted. The runner role has no s3:DeleteObject (decided
+        2026-12-10: deletion is a future data-janitor role's), so today the objects stay and the
+        answer says so (ok false, objects_failed, object_errors) rather than claim them gone."""
+        rt, _vs, records, user_id, handle = self._person(event, synthetic_ok=True)
+        if not handle.startswith(SIMULATED_PREFIXES):
+            raise AdminError(
+                "not_synthetic", "only synthetic conversations can be forgotten"
+            )
+        voice = records.get_contact(user_id)
+        if voice is None or voice.extra.get("synthetic") is not True:
+            raise AdminError(
+                "not_synthetic", "only synthetic conversations can be forgotten"
+            )
+        whatsapp = records.get_whatsapp(user_id)
+        rows: dict[str, int] | None = None
+        if self.database is not None:
+            db = self.database()
+            rows = forget.delete_rows(
+                db, rt.identity.tenant_id, user_id, voice.conversation_id
+            )
+            if whatsapp is not None:
+                more = forget.delete_rows(
+                    db, rt.identity.tenant_id, user_id, whatsapp.conversation_id
+                )
+                rows = {k: rows.get(k, 0) + more.get(k, 0) for k in {*rows, *more}}
+        s3_result = forget.delete_s3(self.s3, self.config.bucket, rt.slug, user_id)
+        # The calls' own pending-mirror marker sits outside the conversation folder.
+        extra = delete_keys(
+            self.s3,
+            self.config.bucket,
+            records.existing([records.pending_key(user_id)]),
+        )
+        errors = dict(s3_result["errors"])
+        for code, n in extra["errors"].items():
+            errors[code] = errors.get(code, 0) + n
+        out: dict[str, Any] = {
+            "tenant": rt.slug,
+            "user_id": user_id,
+            "objects": s3_result["deleted"] + extra["deleted"],
+            "objects_failed": s3_result["failed"] + extra["failed"],
+            "object_errors": dict(sorted(errors.items())),
+            "rows": rows,
+        }
+        if out["objects_failed"]:
+            log_event(log, "voice_forget_incomplete", level=logging.ERROR, tenant=rt.slug,
+                      user=user_id, deleted=out["objects"], failed=out["objects_failed"],
+                      errors=out["object_errors"])  # fmt: skip
+            out.update(ok=False, error="s3_delete_failed")
+            return out
+        log_event(log, "voice_forgotten", tenant=rt.slug, user=user_id,
+                  objects=out["objects"])  # fmt: skip
+        return out
+
+    def _admin_check_voice(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """Is calling ready for a tenant? Read-only, including what calling our number back does
+        today (the caller id's Twilio number record)."""
+        slug = _arg(event, "tenant")
+        rt, vs, records = self._tenant(slug)
+        caller = self.twilio.caller_id()
+        consented = frozen = 0
+        for user_id in records.voice_user_ids():
+            voice = records.get_contact(user_id)
+            if voice is None or voice.extra.get("synthetic") is True:
+                continue
+            consented += int(calls_of(voice).get("consent") == GRANTED)
+            frozen += int(voice.status != "active")
+        engine = self.engine(rt, vs)
+        return {
+            "tenant": slug,
+            "enabled": vs.enabled,
+            "problems": voice_problems(vs, rt.settings.locales),
+            "window": list(vs.window),
+            "caller_id": mask_number(caller) if caller else "",
+            "call_back": self.twilio.number_settings() if caller else {"ok": False},
+            "cascade": [e.name for e in getattr(engine, "cascade", [])],
+            "ws_url_set": bool(self.voice.ws_url),
+            "status_url_set": bool(self.voice.status_url),
+            "consented": consented,
+            "frozen": frozen,
+        }
+
+    def _admin_plan(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """What the placer would do now, without placing or writing anything."""
+        return self.place_due(dry_run=True)
+
+
+def _arg(event: Mapping[str, Any], name: str) -> str:
+    value = str(event.get(name) or "").strip()
+    if not value:
+        raise AdminError("missing_argument", f"{name} is required")
+    return value
+
+
+__all__ = [
+    "ApiGatewayRelay",
+    "CapturingRelay",
+    "TurnReport",
+    "VoiceConfig",
+    "VoiceService",
+    "mentions_ai",
+]

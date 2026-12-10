@@ -41,6 +41,7 @@ from rudi_platform.skills.packs import (
     BASELINE_SKILLS,
     COACHING_SKILLS,
     CONVERSATION_SKILLS,
+    VOICE_CALL_SKILLS,
 )
 from rudi_skills.objection_gate import skill as p_objection
 from rudi_tenants import cm, healthiest
@@ -106,10 +107,16 @@ class Seeding(unittest.TestCase):
         self.assertEqual((clone.composed.errors, clone.composed.warnings), ((), ()))
         slugs = {s.slug for s in clone.skills}
         self.assertEqual(
-            slugs, {*BASELINE_SKILLS, *CONVERSATION_SKILLS, *COACHING_SKILLS}
+            slugs,
+            {
+                *BASELINE_SKILLS,
+                *CONVERSATION_SKILLS,
+                *COACHING_SKILLS,
+                *VOICE_CALL_SKILLS,  # checkpoint 2 (test_edge_voice.py)
+            },
         )
         self.assertIn("acceptable-use", slugs)
-        self.assertEqual(set(clone.composed.per_channel), {"whatsapp"})
+        self.assertEqual(set(clone.composed.per_channel), {"whatsapp", "voice"})
         self.assertEqual(clone.default_locale, "nl")
         self.assertEqual(clone.locales, ("nl", "en"))
         self.assertEqual(clone.default_persona, "rudi")
