@@ -7,9 +7,11 @@ repeat changes no row (an escalation the cockpit moved on keeps its status); mar
 overwritten, never deleted: replayed, gone (no record left, nothing written) or still pending
 with their attempts counted; a failure written during a replay is not lost; a later failure
 starts a closed marker over; the scheduler's pass is bounded (people, budget, breaker); the admin
-action returns ids and counts only. Logs hold ids, counts and error classes, never a value.
+action returns ids and counts only. A forget marks the person's markers forgotten, no replay
+writes their deleted rows back, and a later failure restarts a forgotten marker only when the
+person has a contact in S3 again. Logs hold ids, counts and error classes, never a value.
 
-Fakes only, synthetic data only (+3247000…: made-up numbers).
+Fakes only, synthetic data only (+3247000… and +1000…: made-up numbers).
 
 Run:  python -m unittest discover -s packages/rudi_platform/tests -v
 """
@@ -32,6 +34,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 
 from rudi_platform import naming
 from rudi_platform.db.tenant_guard import UnscopedStatement, check_statement
+from rudi_platform.edge import forget
 from rudi_platform.edge.contracts import Contact, TenantIdentity, iso
 from rudi_platform.edge.mirror_replay import Replayer, TenantReplay, lambda_budget
 from rudi_platform.edge.runtime import AwsClients, EdgeConfig
@@ -40,7 +43,12 @@ from rudi_platform.edge.settings import SettingsError
 from rudi_platform.edge.voice_store import VoiceRecords
 from rudi_platform.ids import Cat, new_id
 from rudi_platform.memory import dualwrite
-from rudi_platform.memory.dualwrite import DualWrite, pending_marker
+from rudi_platform.memory.dualwrite import (
+    DualWrite,
+    failure_marker,
+    pending_marker,
+    person_exists,
+)
 from rudi_platform.memory.mirror import PlanetScaleMirror
 from rudi_platform.memory.tenant_s3 import TenantS3Records
 from rudi_platform.runtime.budget import RunBudget
@@ -74,6 +82,8 @@ FAILED_AT = "2026-12-09T10:15:00+00:00"
 LOGGER = "rudi_platform.edge.mirror_replay"
 SECRETS = (HANDLE, HANDLE.lstrip("+"), TEXT, STATE_MARKER, VAULT_NAME)
 OTHER_SLUG = "other-clinic"
+VOICE_MARKERS = "mirror/pending-voice"
+SYNTHETIC = "+10000000042"  # a simulated number (+1000…): what forget accepts
 
 
 def handle(n: int) -> str:
@@ -91,8 +101,8 @@ class OperationalError(Exception):
 # ------------------------------------------------------------------------------------- fakes
 class TableDb:
     """A Database that keeps rows as MySQL would for the mirror's statements: INSERT … ON
-    DUPLICATE KEY UPDATE on the primary key (id) and the tables' unique keys. It never answers
-    a query: the edge's credential refuses SELECT."""
+    DUPLICATE KEY UPDATE on the primary key (id) and the tables' unique keys, and forget's
+    DELETEs. It never answers a query: the edge's credential refuses SELECT."""
 
     UNIQUE: ClassVar[dict[str, tuple[str, ...]]] = {
         "runtime_handles": ("tenant_id", "end_user_id", "channel", "lookup_hash"),
@@ -101,6 +111,7 @@ class TableDb:
     STATEMENT = re.compile(
         r"INSERT INTO (\w+) \(([^)]*)\) VALUES \([^)]*\) ON DUPLICATE KEY UPDATE (.*)$"
     )
+    DELETE = re.compile(r"DELETE FROM (\w+) WHERE tenant_id = %s AND (\w+) = %s$")
 
     def __init__(self) -> None:
         self.tables: dict[str, dict[str, dict[str, Any]]] = {}
@@ -119,6 +130,18 @@ class TableDb:
         if self.fail is not None:
             raise self.fail
         self.calls.append((sql, tuple(params)))
+        removal = self.DELETE.match(sql)
+        if removal is not None:
+            table, column = removal.groups()
+            rows = self.tables.get(table, {})
+            doomed = [
+                key
+                for key, row in rows.items()
+                if (row["tenant_id"], row.get(column)) == tuple(params)
+            ]
+            for key in doomed:
+                del rows[key]
+            return len(doomed)
         found = self.STATEMENT.match(sql)
         assert found, sql
         table, names, update = found.groups()
@@ -167,11 +190,25 @@ class TableDb:
         }
 
 
+class RefusingS3(FakeS3):
+    """S3 as the runner role sees it (decision #52, no s3:DeleteObject): DeleteObjects answers
+    200 with an AccessDenied per key, and nothing goes."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.delete_calls = 0
+
+    def delete_objects(self, **kw: Any) -> dict[str, Any]:
+        self.delete_calls += 1
+        keys = [item["Key"] for item in kw["Delete"]["Objects"]]
+        return {"Errors": [{"Key": k, "Code": "AccessDenied"} for k in keys]}
+
+
 class World:
     """One tenant's S3 folder and PlanetScale tables (fakes), and its replay."""
 
-    def __init__(self) -> None:
-        self.s3 = FakeS3()
+    def __init__(self, s3: FakeS3 | None = None) -> None:
+        self.s3 = s3 or FakeS3()
         self.db = TableDb()
         self.envelope = ReversingEnvelope()
         self.now = NOW
@@ -189,11 +226,11 @@ class World:
     def whatsapp(self) -> TenantS3Records:
         return TenantS3Records(self.s3, BUCKET, SLUG, kms_key_id=KMS_KEY)
 
-    def seed(self, number: str = HANDLE, *, voice: bool = True) -> Contact:
+    def seed(self, number: str = HANDLE, *, voice: bool = True, **kw: Any) -> Contact:
         """A person with everything the mirror writes: on WhatsApp two messages, a turn, a
         consent and an escalation; on a call a message, a turn, a consent and an escalation."""
         records = self.whatsapp()
-        contact = make_contact(number, status="stopped")
+        contact = make_contact(number, status="stopped", **kw)
         records.create_contact(contact)
         records.add_message(contact, make_message(contact))
         reply = make_message(
@@ -396,7 +433,9 @@ class TenantReplayTest(unittest.TestCase):
         marker = self.world.marker(user)
         self.assertEqual((marker["replays"], marker["replayed_at"]), (2, iso(LATER)))
 
-    def test_a_forgotten_person_is_marked_gone_and_nothing_is_written(self) -> None:
+    def test_a_person_without_records_is_marked_gone_and_nothing_is_written(
+        self,
+    ) -> None:
         user = user_of(handle(1))
         key = self.world.mark(user, "message")
         report = self.world.replay().run()
@@ -732,6 +771,207 @@ class AdminActionTest(unittest.TestCase):
         self.assertEqual((out["ok"], out["error"]), (False, "mirror_off"))
         self.assertEqual(self.world.db.calls, [])
         self.assertNotIn("status", self.world.marker(self.contact.user_id))
+
+
+# ------------------------------------------------------------------------------- forget
+class ForgetTest(unittest.TestCase):
+    """forget deletes a synthetic person's rows; no replay may write them back."""
+
+    def setUp(self) -> None:
+        self.world = World(RefusingS3())
+        self.contact = self.world.seed(
+            SYNTHETIC, voice=False, extra={"synthetic": True}
+        )
+        self.user = self.contact.user_id
+
+    def admin(self) -> AdminService:
+        return AdminService(
+            config=EdgeConfig("prod", "pool", BUCKET, mirror=True),
+            routes=None,  # type: ignore[arg-type]
+            tenant_config=StubIdentities(),  # type: ignore[arg-type]
+            runtimes=StubKeys(key=None),  # type: ignore[arg-type]
+            records_for=lambda slug: self.world.whatsapp(),
+            twilio_admin=lambda: None,
+            s3=self.world.s3,
+            database=lambda: self.world.db,
+            clock=lambda: self.world.now,
+        )
+
+    def handle(self, **event: Any) -> dict[str, Any]:
+        with self.assertLogs(level="INFO"):
+            return self.admin().handle({"tenant": SLUG, "user_id": self.user, **event})
+
+    def forget(self) -> dict[str, Any]:
+        return self.handle(action="forget")
+
+    def failing(self) -> tuple[DualWrite, VoiceRecords]:
+        """The live writes of a turn whose PlanetScale copy fails."""
+        live = DualWrite(self.world.whatsapp(), RecordingMirror(fail=True),
+                         s3=self.world.s3, bucket=BUCKET, tenant_slug=SLUG)  # fmt: skip
+        calls = VoiceRecords(self.world.s3, BUCKET, SLUG, mirror=RecordingMirror(fail=True),
+                             clock=lambda: self.world.now)  # fmt: skip
+        return live, calls
+
+    def test_forget_marks_the_markers_and_no_replay_writes_the_rows_back(self) -> None:
+        world, user = self.world, self.user
+        world.mark(user, "message")
+        world.mark(user, "turn", folder=VOICE_MARKERS)
+        with self.assertLogs(LOGGER, level="INFO"):
+            world.replay().run()  # the rows are there
+        self.assertEqual(world.db.count("runtime_messages"), 2)
+        world.mark(user, "turn")  # failed again since: pending
+        world.mark(user, "message", folder=VOICE_MARKERS)
+        before = set(world.s3.objects)
+
+        world.now = LATER
+        out = self.forget()
+        # The runner cannot delete (decision #52): the S3 records stay, and the answer says so.
+        self.assertEqual((out["ok"], out["error"]), (False, "s3_delete_failed"))
+        self.assertEqual((out["objects"], out["markers_forgotten"]), (0, 2))
+        self.assertEqual(out["rows"]["runtime_messages"], 2)
+        for table, _ in forget.ROW_DELETES:
+            self.assertEqual(world.db.count(table), 0, table)
+        # Nothing deleted, nothing created: the markers are overwritten.
+        self.assertEqual(set(world.s3.objects), before)
+        expected = {dualwrite.PENDING: ["turn"], VOICE_MARKERS: ["message"]}
+        for folder, ops in expected.items():
+            marker = world.marker(user, folder)
+            self.assertEqual(marker["status"], "forgotten")
+            self.assertEqual((marker["forgotten_at"], marker["ops"]), (iso(LATER), ops))
+
+        # The scheduler's pass skips them; so does an operator naming the person.
+        statements = len(world.db.calls)
+        totals = replayer(world).scheduled([SLUG])
+        self.assertEqual((totals["mirror_pending"], totals["mirror_replayed"]), (0, 0))
+        out = self.handle(action="replay_mirror")
+        self.assertEqual((out["ok"], out["forgotten"]), (True, [user]))
+        self.assertEqual((out["pending"], out["replayed"], out["written"]), (0, [], 0))
+        self.assertEqual(len(world.db.calls), statements)
+        for table, _ in forget.ROW_DELETES:
+            self.assertEqual(world.db.count(table), 0, table)
+        self.assertEqual(world.marker(user)["status"], "forgotten")
+        for secret in SECRETS:
+            self.assertNotIn(secret, json.dumps(out))
+
+    def test_forget_creates_no_marker_where_there_was_none(self) -> None:
+        out = self.forget()
+        self.assertEqual(out["markers_forgotten"], 0)
+        self.assertFalse(any("/mirror/" in k for k in self.world.s3.objects))
+
+    def test_a_marker_that_cannot_be_overwritten_fails_the_forget(self) -> None:
+        self.world.mark(self.user, "message")
+        self.world.mark(self.user, "turn", folder=VOICE_MARKERS)
+        self.world.s3.fail_puts_under = f"/{VOICE_MARKERS}/"
+        with self.assertLogs(level="INFO") as logs:
+            out = self.admin().handle(
+                {"action": "forget", "tenant": SLUG, "user_id": self.user}
+            )
+        self.assertEqual((out["ok"], out["error"]), (False, "marker_failed"))
+        self.assertEqual((out["markers_forgotten"], out["markers_failed"]), (1, 1))
+        line = next(o for o in logs.output if "mirror_forget_marker_failed" in o)
+        self.assertIn('"error": "FakeS3Error"', line)
+        self.assertEqual(self.world.marker(self.user)["status"], "forgotten")
+        self.assertNotIn("status", self.world.marker(self.user, VOICE_MARKERS))
+
+        self.world.s3.fail_puts_under = None  # forget again: both forgotten
+        out = self.forget()
+        self.assertEqual(out["error"], "s3_delete_failed")
+        self.assertEqual(out["markers_forgotten"], 2)
+        voice = self.world.marker(self.user, VOICE_MARKERS)
+        self.assertEqual(voice["status"], "forgotten")
+
+    def test_a_new_failure_after_forget_restarts_only_with_a_contact(self) -> None:
+        world, user, contact = self.world, self.user, self.contact
+        world.mark(user, "message")
+        world.mark(user, "turn", folder=VOICE_MARKERS)
+        self.forget()
+        live, calls = self.failing()
+
+        # The S3 records stayed (no delete right yet), contact included: a failure restarts the
+        # marker, and the replay would write the person back (edge.md §4: the janitor's gap).
+        world.now = LATER
+        with self.assertLogs(level="WARNING"):
+            live.put_contact(contact)
+        marker = world.marker(user)
+        self.assertEqual((marker["status"], marker["ops"]), ("pending", ["contact"]))
+        self.assertEqual((marker["count"], marker["last_forgotten_at"]), (1, iso(NOW)))
+        self.assertNotIn("forgotten_at", marker)
+        self.assertEqual(world.marker(user, VOICE_MARKERS)["status"], "forgotten")
+        self.assertEqual([p.user_id for p in world.replay().pending()], [user])
+
+        # The janitor removes the records (decision #52). A failure from a turn still in flight
+        # then leaves both markers forgotten, and nothing is replayed.
+        self.forget()
+        for key in [k for k in world.s3.objects if f"/conversations/{user}/" in k]:
+            del world.s3.objects[key]
+        kept = {
+            folder: world.s3.objects[marker_key(user, folder)]["body"]
+            for folder in (dualwrite.PENDING, VOICE_MARKERS)
+        }
+        with self.assertLogs(level="WARNING") as logs:
+            live.add_message(contact, make_message(contact))
+            calls.add_turn(contact, make_turn(contact))
+        for folder, body in kept.items():
+            self.assertEqual(world.s3.objects[marker_key(user, folder)]["body"], body)
+        text = "\n".join(logs.output)
+        self.assertEqual(text.count("mirror_pending_kept_forgotten"), 2)
+        for secret in (*SECRETS, SYNTHETIC):
+            self.assertNotIn(secret, text)
+        statements = len(world.db.calls)
+        self.assertEqual(world.replay().run().pending, 0)
+        self.assertEqual(len(world.db.calls), statements)
+
+        # The person writes again: a contact in S3, so a failure restarts the marker and the
+        # replay mirrors what S3 holds now.
+        with self.assertLogs(level="WARNING"):
+            live.create_contact(contact)
+        self.assertEqual(world.marker(user)["status"], "pending")
+        with self.assertLogs(LOGGER, level="INFO"):
+            report = world.replay().run()
+        self.assertEqual(report.replayed, [user])
+        self.assertEqual(world.db.count("runtime_end_users"), 1)
+
+    def test_failure_marker_and_person_exists(self) -> None:
+        user, at = self.user, "2026-12-10T10:00:00+00:00"
+        later, replayed_at = "2026-12-11T09:00:00+00:00", "2026-12-01T10:00:00+00:00"
+        forgotten = {"user_id": user, "status": "forgotten", "forgotten_at": at,
+                     "ops": ["turn"], "count": 3, "replays": 2,
+                     "replayed_at": replayed_at}  # fmt: skip
+        gone = failure_marker(forgotten, user, "message", later, lambda: False)
+        self.assertIsNone(gone)  # no contact in S3: the marker stays forgotten
+        restarted = failure_marker(forgotten, user, "message", later, lambda: True)
+        self.assertEqual(
+            restarted,
+            {"user_id": user, "status": "pending", "ops": ["message"],
+             "first_failed_at": later, "last_failed_at": later, "count": 1,
+             "replays": 2, "last_replayed_at": replayed_at, "last_forgotten_at": at},
+        )  # fmt: skip
+        assert restarted is not None
+        again = pending_marker(restarted, user, "turn", later)  # kept on later failures
+        self.assertEqual((again["count"], again["last_forgotten_at"]), (2, at))
+
+        def unasked() -> bool:
+            raise AssertionError("only a forgotten marker asks for a contact")
+
+        for previous in (None, {"ops": ["turn"]}, {"status": "gone"}, again):
+            found = failure_marker(previous, user, "turn", later, unasked)
+            self.assertEqual((found or {}).get("status"), "pending")
+
+        def no_reads(**kw: Any) -> Any:
+            raise AssertionError("person_exists reads no object")
+
+        # person_exists finds either store's own contact key, by listing only.
+        for channel in ("whatsapp", "voice"):
+            world = World()
+            world.s3.get_object = no_reads  # type: ignore[method-assign]
+            self.assertFalse(person_exists(world.s3, BUCKET, SLUG, user))
+            if channel == "whatsapp":
+                key = world.whatsapp().contact_key(user)
+            else:
+                key = VoiceRecords(world.s3, BUCKET, SLUG).contact_key(user)
+            world.s3.put_object(Bucket=BUCKET, Key=key, Body=b"{}")
+            self.assertTrue(person_exists(world.s3, BUCKET, SLUG, user), channel)
+            self.assertFalse(person_exists(world.s3, BUCKET, SLUG, user_of(handle(9))))
 
 
 if __name__ == "__main__":

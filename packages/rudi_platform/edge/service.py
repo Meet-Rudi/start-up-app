@@ -2070,6 +2070,10 @@ class AdminService:
             rows = forget.delete_rows(
                 self.database(), identity.tenant_id, user_id, contact.conversation_id
             )
+        # No replay may write the rows back: the person's mirror markers say "forgotten".
+        markers = mirror_replay.mark_forgotten(
+            self.s3, self.config.bucket, slug, user_id, iso(self.clock())
+        )
         s3_result = forget.delete_s3(self.s3, self.config.bucket, slug, user_id)
         out: dict[str, Any] = {
             "tenant": slug,
@@ -2078,7 +2082,13 @@ class AdminService:
             "objects_failed": s3_result["failed"],
             "object_errors": s3_result["errors"],
             "rows": rows,
+            "markers_forgotten": markers["forgotten"],
         }
+        if markers["failed"]:  # a replay could write the rows back: forget again
+            out.update(
+                ok=False, error="marker_failed", markers_failed=markers["failed"]
+            )
+            return out
         if s3_result["failed"]:
             log_event(log, "forget_incomplete", level=logging.ERROR, tenant=slug,
                       user=user_id, deleted=s3_result["deleted"],

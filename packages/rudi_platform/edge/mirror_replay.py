@@ -9,8 +9,8 @@ copies every write to PlanetScale. A copy that failed leaves a pending marker (i
 
 This module catches PlanetScale up from S3, one tenant at a time (TenantReplay.run):
 
-1. Both marker folders are listed and every marker read. A marker the replay closed
-   ("replayed", "gone") is skipped; one without a status is pending.
+1. Both marker folders are listed and every marker read. A closed marker ("replayed", "gone",
+   or "forgotten" by a forget) is skipped; one without a status is pending.
 2. Pending people go in order: fewest replay attempts first, then the oldest attempt, then the
    oldest failure. At most `max_people` are started per pass, none once the RunBudget says to
    hand over (runtime/budget.py, the 13-minute rule), and three failures in a row end the
@@ -35,17 +35,26 @@ This module catches PlanetScale up from S3, one tenant at a time (TenantReplay.r
    then stays pending and the next pass replays the person again.
 
        replayed   {…history, "status": "replayed", "replayed_at", "replays", "written", "skipped"}
-       gone       {…history, "status": "gone", "gone_at"}: no contact on either channel (the
-                  person was forgotten); nothing is written to PlanetScale
+       gone       {…history, "status": "gone", "gone_at"}: no contact on either channel (their
+                  records were removed); nothing is written to PlanetScale
        failed     {…, "status": "pending", "attempts", "last_attempt_at", "last_error": class}
        out of time   untouched, no attempt counted
 
-   A later failure starts a closed marker over (dualwrite.pending_marker).
+   A later failure starts a closed marker over (dualwrite.failure_marker).
+
+A forget (AdminService._forget) deletes the person's rows, then mark_forgotten overwrites their
+markers that exist, in both folders, with {…, "status": "forgotten", "forgotten_at"}. The replay
+never writes a forgotten person: not in a pass, not when an operator names them (reported under
+"forgotten"). A later failure starts the marker over only if the person has a contact in S3
+again (they wrote after the forget). Until the data janitor removes the forgotten person's S3
+records (decision #52), those records stay, so a replay after such a restart writes them back
+too; the janitor closes that gap.
 
 Entry points: Replayer.scheduled, the scheduler's pass every 30 minutes after the check-ins (at
 most MAX_PEOPLE people per run, inside the scheduler function's timeout), and
 Replayer.on_demand, the admin action replay_mirror (the tenant's pending people, or one person
-whatever their marker says). Logs are JSON lines with ids, counts and error classes only.
+whatever their marker says, unless it says forgotten). Logs are JSON lines with ids, counts and
+error classes only.
 
 Every row goes through PlanetScaleMirror, so every statement passes TenantBound (CLAUDE.md §0e)
 and none reads (the writer credential refuses SELECT). A live write racing a replay can leave a
@@ -68,11 +77,13 @@ from .. import naming
 from ..db.migrate import Database
 from ..ids import Cat, is_id
 from ..memory.dualwrite import (
+    MARKER_FORGOTTEN,
     MARKER_GONE,
     MARKER_PENDING,
     MARKER_REPLAYED,
     error_fields,
     marker_closed,
+    marker_forgotten,
 )
 from ..memory.dualwrite import PENDING as WHATSAPP_PENDING
 from ..memory.mirror import PlanetScaleMirror
@@ -102,6 +113,7 @@ SCHEDULER_TIMEOUT_S = 300.0
 ADMIN_TIMEOUT_S = 60.0
 SCHEDULED_SHARE_S = 120.0  # the most of a scheduler run the replay may use
 MIN_RUN_S = 10.0  # less time left than this: no replay in this run
+MARKER_FOLDERS = (WHATSAPP_PENDING, VOICE_PENDING)
 SCHEDULED_KEYS = (
     "mirror_pending",
     "mirror_replayed",
@@ -170,6 +182,12 @@ class Pending:
     def is_pending(self) -> bool:
         return any(not marker_closed(m.data) for m in self.markers)
 
+    @property
+    def is_forgotten(self) -> bool:
+        """Forgotten, and no failure since (a pending marker means they wrote again)."""
+        found = any(marker_forgotten(m.data) for m in self.markers)
+        return found and not self.is_pending
+
     def order(self) -> tuple[int, str, str, str]:
         """Fewest attempts, then the oldest attempt, then the oldest failure."""
         data = [m.data for m in self.markers]
@@ -201,6 +219,8 @@ class ReplayReport:
     gone: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     errors: dict[str, int] = field(default_factory=dict)  # error class -> people
+    # The person an operator named, when a forget closed their markers: nothing written.
+    forgotten: list[str] = field(default_factory=list)
     left: int = 0  # queued people not finished (the bound, the budget, the breaker)
     written: int = 0  # records written
     skipped: int = 0  # records the mirror refused as they are
@@ -229,6 +249,7 @@ class ReplayReport:
             "gone": list(self.gone),
             "failed": list(self.failed),
             "errors": dict(sorted(self.errors.items())),
+            "forgotten": list(self.forgotten),
             "left": self.left,
             "written": self.written,
             "skipped": self.skipped,
@@ -331,10 +352,7 @@ class TenantReplay:
     def markers(self, user_id: str | None = None) -> dict[str, Pending]:
         """Every marker of the tenant by person (or of one person), with its ETag."""
         out: dict[str, Pending] = {}
-        for folder in (
-            self._folder(WHATSAPP_PENDING),
-            self._folder(VOICE_PENDING),
-        ):
+        for folder in (self._folder(f) for f in MARKER_FOLDERS):
             one = [f"{folder}{user_id}.json"] if user_id is not None else None
             for key in one or self._keys(folder):
                 name = key[len(folder) :]
@@ -395,12 +413,18 @@ class TenantReplay:
         budget: RunBudget | None = None,
     ) -> ReplayReport:
         """Replay the tenant's pending people, or the one named by `user_id` whatever their
-        marker says. Errors building the tenant's mirror propagate (nothing is marked)."""
+        marker says, unless it says forgotten (then nothing is written: report.forgotten).
+        Errors building the tenant's mirror propagate (nothing is marked)."""
         report = ReplayReport(self._slug)
         if user_id is not None:
             if not is_id(user_id, Cat.USER):
                 raise ValueError("expected an end-user id (usr_…)")
             person = self.markers(user_id).get(user_id) or Pending(user_id)
+            if person.is_forgotten:
+                report.forgotten.append(user_id)
+                log_event(log, "mirror_replay_forgotten", tenant=self._slug,
+                          user=user_id)  # fmt: skip
+                return report
             queue = [person]
             report.pending = int(person.is_pending)
         else:
@@ -503,6 +527,56 @@ class TenantReplay:
             for turn in self._records(user_id, turn_from_dict, VOICE, "turns"):
                 write("voice_turn", calls.turn, voice, turn)
         return PersonResult(user_id, MARKER_REPLAYED, write.written, write.skipped)
+
+
+# -------------------------------------------------------------------------------------- forget
+def mark_forgotten(
+    s3: Any, bucket: str, tenant_slug: str, user_id: str, at: str
+) -> dict[str, int]:
+    """After a forget deleted the person's rows: overwrite their markers that exist, in both
+    folders, with status "forgotten" and forgotten_at (the rest kept), so no replay writes the
+    rows back. Never deletes a marker (decision #52) and never creates one.
+
+    Returns {"forgotten": markers overwritten, "failed": markers that could not be}; a failure
+    is logged (its error class), not raised, so the forget can report it and still go on."""
+    if not is_id(user_id, Cat.USER):
+        raise ValueError("expected an end-user id (usr_…)")
+    out = {"forgotten": 0, "failed": 0}
+    for folder in MARKER_FOLDERS:
+        key = naming.tenant_s3_key(tenant_slug, folder, f"{user_id}.json")
+        try:
+            try:
+                found = s3.get_object(Bucket=bucket, Key=key)
+            except Exception as e:
+                if is_missing(e):
+                    continue
+                raise
+            try:
+                data = json.loads(found["Body"].read())
+            except ValueError:  # not JSON: rewritten whole
+                data = {}
+            body = {
+                **(data if isinstance(data, dict) else {}),
+                "user_id": user_id,
+                "status": MARKER_FORGOTTEN,
+                "forgotten_at": at,
+            }
+            s3.put_object(
+                Bucket=bucket,
+                Key=key,
+                Body=json.dumps(body, separators=(",", ":")).encode("utf-8"),
+                ContentType="application/json",
+            )
+        except Exception as e:  # noqa: BLE001 - counted; the forget reports it
+            out["failed"] += 1
+            log_event(log, "mirror_forget_marker_failed", level=logging.ERROR,
+                      tenant=tenant_slug, user=user_id, error=type(e).__name__)  # fmt: skip
+            continue
+        out["forgotten"] += 1
+    if out["forgotten"]:
+        log_event(log, "mirror_markers_forgotten", tenant=tenant_slug, user=user_id,
+                  markers=out["forgotten"])  # fmt: skip
+    return out
 
 
 # ---------------------------------------------------------------------------------- deployment

@@ -17,10 +17,12 @@ Implements edge.contracts.RecordStore around a primary store (TenantS3Records) a
   ids and operation names only, so the replay (edge/mirror_replay.py) can resync that user from
   S3. A failure writing the marker is logged and swallowed too. The replay never deletes a
   marker (decision #52: only the data janitor deletes); it overwrites it with status "replayed"
-  or "gone", or counts its failed attempts (attempts, last_attempt_at, last_error). A marker
-  without a status is pending (markers written before the replay existed). A new failure after
-  a replayed or gone marker starts a new pending one (pending_marker), keeping how often the
-  person was replayed before (replays, last_replayed_at).
+  or "gone", or counts its failed attempts (attempts, last_attempt_at, last_error); a forget
+  overwrites it with "forgotten" (mirror_replay.mark_forgotten). A marker without a status is
+  pending (markers written before the replay existed). A new failure after a replayed or gone
+  marker starts a new pending one (pending_marker), keeping how often the person was replayed
+  before (replays, last_replayed_at); after a forgotten one only if the person has a contact in
+  S3 again (failure_marker), else the marker stays forgotten and nothing is written.
 - Codes, unadmitted notices and the alert marker (when each kind was last e-mailed) have no
   mirror counterpart and go to the primary only.
 
@@ -49,20 +51,25 @@ from ..edge.contracts import (
     iso,
 )
 from ..ids import Cat, is_id
-from .tenant_s3 import is_missing
+from .tenant_s3 import CONTACT_FILE, CONVERSATIONS, is_missing
 
 PENDING = "mirror/pending"
 LOG_TAG = "EDGE_MIRROR"
 DETAIL_MAX = 200
-# A marker's status: pending until the replay closed it (replayed, or gone: no record left).
+# A marker's status: pending until the replay closed it (replayed, or gone: no record left) or
+# a forget did (forgotten: its rows were deleted; the replay must not write them back).
 MARKER_PENDING = "pending"
 MARKER_REPLAYED = "replayed"
 MARKER_GONE = "gone"
-MARKER_CLOSED = (MARKER_REPLAYED, MARKER_GONE)
+MARKER_FORGOTTEN = "forgotten"
+MARKER_CLOSED = (MARKER_REPLAYED, MARKER_GONE, MARKER_FORGOTTEN)
 # Kept across failures: the replay's attempts on a pending marker, and the history of earlier
-# replays (also across a restart).
+# replays and forgets (also across a restart).
 _ATTEMPT_FIELDS = ("attempts", "last_attempt_at", "last_error")
-_HISTORY_FIELDS = ("replays", "last_replayed_at")
+_HISTORY_FIELDS = ("replays", "last_replayed_at", "last_forgotten_at")
+# A person's contacts, under conversations/{usr_…}/: WhatsApp's (memory/tenant_s3.py) and the
+# calls' (edge/voice_store.py). The replay anchors on them: no contact, nothing is mirrored.
+CONTACT_PATHS = ((CONTACT_FILE,), ("voice", CONTACT_FILE))
 # A driver message can quote the row ("Duplicate entry 'usr_…' for key …", Vitess's BindVars):
 # every quoted literal goes, an unclosed one to the end, and any long digit run.
 # A quoted literal may hold escaped quotes (Vitess: value:\"usr_…\" inside "…").
@@ -98,8 +105,24 @@ def error_fields(error: BaseException) -> dict[str, Any]:
 
 
 def marker_closed(marker: Mapping[str, Any] | None) -> bool:
-    """Has the replay closed this marker (replayed, or gone)?"""
+    """Is this marker closed (replayed, gone or forgotten)? The replay skips it."""
     return marker is not None and marker.get("status") in MARKER_CLOSED
+
+
+def marker_forgotten(marker: Mapping[str, Any] | None) -> bool:
+    """Did a forget close this marker (its person's rows were deleted)?"""
+    return marker is not None and marker.get("status") == MARKER_FORGOTTEN
+
+
+def person_exists(s3: Any, bucket: str, tenant_slug: str, user_id: str) -> bool:
+    """Has the person a contact in S3, on WhatsApp or on calls? Listings only: no personal
+    object is read."""
+    for parts in CONTACT_PATHS:
+        key = naming.tenant_s3_key(tenant_slug, CONVERSATIONS, user_id, *parts)
+        page = s3.list_objects_v2(Bucket=bucket, Prefix=key)
+        if any(item.get("Key") == key for item in page.get("Contents") or []):
+            return True
+    return False
 
 
 def pending_marker(
@@ -107,9 +130,11 @@ def pending_marker(
 ) -> dict[str, Any]:
     """The marker after `op` failed for `user_id` at `now`, from the one stored (or None).
 
-    A pending marker counts on (ops, count, the replay's attempts kept). A marker the replay
-    closed starts over as a new pending one: ops [op], count 1, first_failed_at now; only how
-    often the person was replayed before is kept (replays, last_replayed_at)."""
+    A pending marker counts on (ops, count, the replay's attempts kept). A closed marker starts
+    over as a new pending one: ops [op], count 1, first_failed_at now; only how often the
+    person was replayed before (replays, last_replayed_at) and when they were last forgotten
+    (last_forgotten_at) are kept. Whether a forgotten marker may start over is failure_marker's
+    question, not this one's."""
     old: Mapping[str, Any] = previous or {}
     if marker_closed(old):
         replays = old.get("replays")
@@ -119,6 +144,9 @@ def pending_marker(
                 old.get("replayed_at") or old.get("last_replayed_at") or ""
             ),
         }
+        forgotten = old.get("forgotten_at") or old.get("last_forgotten_at")
+        if forgotten:
+            history["last_forgotten_at"] = str(forgotten)
         old = {}
     else:
         history = {k: old[k] for k in (*_ATTEMPT_FIELDS, *_HISTORY_FIELDS) if k in old}
@@ -135,6 +163,24 @@ def pending_marker(
         "count": (count if type(count) is int else 0) + 1,
         **history,
     }
+
+
+def failure_marker(
+    previous: Mapping[str, Any] | None,
+    user_id: str,
+    op: str,
+    now: str,
+    exists: Callable[[], bool],
+) -> dict[str, Any] | None:
+    """The marker to write after `op` failed, or None to leave the stored one as it is.
+
+    A forgotten marker starts over only if the person has a contact in S3 again (`exists`, asked
+    only then): they wrote again after the forget, and their records are to be mirrored again.
+    Without one the failure is a straggler from before the forget (a turn still in flight): the
+    marker stays forgotten, so the replay never writes the person's rows back."""
+    if marker_forgotten(previous) and not exists():
+        return None
+    return pending_marker(previous, user_id, op, now)
 
 
 class DualWrite:
@@ -245,7 +291,14 @@ class DualWrite:
         try:
             key = self.pending_key(user_id)
             now = iso(datetime.datetime.now(datetime.UTC))
-            body = pending_marker(self._read_marker(key), user_id, op, now)
+            body = failure_marker(
+                self._read_marker(key), user_id, op, now,
+                lambda: person_exists(self._s3, self._bucket, self._slug, user_id),
+            )  # fmt: skip
+            if body is None:
+                fields = {"event": "mirror_pending_kept_forgotten", "op": op}
+                self._log.warning("%s %s", LOG_TAG, json.dumps(fields))
+                return
             self._s3.put_object(
                 Bucket=self._bucket,
                 Key=key,

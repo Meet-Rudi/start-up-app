@@ -88,12 +88,13 @@ record the mirror refuses as it is (a malformed id or time, refused by the live 
 skipped and counted, never retried for ever. On demand, the admin action
 `{"action": "replay_mirror", "tenant": "<slug>"}` runs the same bounded pass inside the admin
 function's 60 s; with `"user_id": "usr_…"` it replays that one person whatever their marker
-says. It answers with ids and counts only.
+says, unless it says `forgotten` (below: then nothing is written and the answer lists the id
+under `forgotten`). It answers with ids and counts only.
 
 **Markers are overwritten, never deleted** (decision #52: only the data janitor deletes, and
 the runner role has no delete right). A replayed person's marker gets `"status": "replayed"`
 with `replayed_at`, `replays`, `written` and `skipped`. A person with no contact left on either
-channel (forgotten meanwhile) gets `"status": "gone"`, and nothing is written. A failed replay
+channel (their records were removed meanwhile) gets `"status": "gone"`, and nothing is written. A failed replay
 leaves the marker pending, with `attempts`, `last_attempt_at` and `last_error` (the error
 class). The overwrite is conditional (If-Match on the ETag read), so a failure written during a
 replay keeps its marker pending. A new failure after `replayed` or `gone` starts a fresh
@@ -102,6 +103,32 @@ pending marker, keeping `replays` and `last_replayed_at`. A marker without a sta
 counts and error classes. The scheduler's `scheduler_run` line adds `mirror_pending`,
 `mirror_replayed`, `mirror_gone`, `mirror_failed`, `mirror_left` and `mirror_errors` (tenants
 whose identity, salt or key could not be read).
+
+**Forgotten people stay forgotten.** The admin action `forget` (this edge's; the call admin's
+`forget`, edge-voice.md, does not mark yet) deletes the person's PlanetScale rows, then
+overwrites their markers that exist, in `mirror/pending/` and
+`mirror/pending-voice/`, with `"status": "forgotten"` and `forgotten_at` (overwritten, never
+deleted, and none created where there was none; the answer counts them in `markers_forgotten`).
+The replay skips a forgotten marker like a `gone` one, in its pass and when an operator names the
+person. A marker that cannot be overwritten makes the answer `"ok": false, "error":
+"marker_failed"`: run `forget` again, or a replay could write the deleted rows back.
+
+After a forget, a new failed mirror write for that person (`_mark_pending` in the dual write
+and in `voice_store.py`, one rule, `dualwrite.failure_marker`) starts the marker over **only if
+the person has a contact in S3 again**, WhatsApp's `contact.json` or the calls'
+`voice/contact.json` (a listing, no read): they wrote again after the forget, so their records
+are to be mirrored again, and the new pending marker keeps `last_forgotten_at`. Without a
+contact the failure is a straggler from before the forget (a turn still in flight): the marker
+stays `forgotten`, nothing is written, and the dual write logs `mirror_pending_kept_forgotten`
+(the operation only).
+
+Until the data janitor removes the forgotten person's S3 records (decision #52: the runner role
+cannot delete, so `forget` reports `s3_delete_failed` today), those records stay in S3, contact
+included. So today any later failed write for that person restarts the marker, and the replay
+then resyncs the person whole, old records with the new, back into PlanetScale; the same goes
+for an operator's `replay_mirror` naming the person once the marker is pending again. The
+janitor closes that gap: with the records gone, only a person who wrote again has a contact, and
+only what they wrote since is mirrored.
 
 ## 5. Flows
 

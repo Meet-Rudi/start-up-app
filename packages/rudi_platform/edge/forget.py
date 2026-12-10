@@ -17,6 +17,10 @@ removes such a conversation again, from both stores of the dual write:
                  edge's writer-only credential allows no SELECT), through TenantBound, every
                  statement with `tenant_id = %s` (CLAUDE.md §0e)
 
+Between the two, AdminService.forget overwrites the person's mirror markers (mirror/pending/ and
+mirror/pending-voice/) with status "forgotten" (edge/mirror_replay.mark_forgotten), so the
+replay of failed mirror writes never writes the deleted rows back from the S3 records that stay.
+
 It is not the erasure of a real person (CLAUDE.md §5, a separate job with its receipt): the
 caller (AdminService.forget) refuses any contact that is not synthetic.
 
