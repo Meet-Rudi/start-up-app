@@ -68,26 +68,6 @@
 - Tell Claude when done: Claude checks the dispatcher's logs for `arena.triggers` and that both
   arena triggers show `Disabled` while the arena is idle.
 
-### 7. Let the platform cockpit read AWS figures (one policy to create and attach)
-
-- **What it is for:** the cockpit runs as the role `meetrudi-lambda-runner`, and that role may
-  not yet read AWS's own figures. Until it can, these show "USER-TODO #7" instead of numbers:
-  Lambda runs, errors and speed, the concurrency limit, the stacks, AWS spend, the arena strip,
-  and in the AI services panel the Lambda peak and the e-mails sent against SES's daily quota.
-  Everything else works. The policy only reads; it changes nothing.
-- **How** (the same steps as the `meetrudi-deployer-tenant-keys` policy on 2026-12-09):
-  1. AWS console → IAM → **Policies** → **Create policy** → tab **JSON** → select everything in
-     the editor and replace it with the whole content of
-     [`infra/iam/meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
-     → **Next** → Policy name **`meetrudi-cockpit-reads`** → **Create policy**.
-  2. IAM → **Roles** → `meetrudi-lambda-runner` → **Add permissions** → **Attach policies** →
-     tick `meetrudi-cockpit-reads` → **Add permissions**.
-- **Why a new policy:** on 2026-12-09 the statements were to be pasted into the role's existing
-  inline policy, and they never landed there. A separate policy, pasted whole, avoids that. It
-  now also holds SES's quota (was #11).
-- Tell Claude when done: Claude runs the cockpit's self-check (infra/iam/README.md §10) and
-  reports each read.
-
 ### 8. Give the platform cockpit its name: admin.meetrudi.eu
 
 - **Blocks:** only the nicer address. The cockpit works at its Function URL and, once pushed to
@@ -153,12 +133,18 @@
 
 ## Done
 
+- **The cockpit reads AWS figures (was #7, with #11), 2026-12-10.** The user created the managed
+  policy `meetrudi-cockpit-reads` from
+  [`infra/iam/meetrudi-lambda-runner.cockpit-add.json`](infra/iam/meetrudi-lambda-runner.cockpit-add.json)
+  and attached it to `meetrudi-lambda-runner`. The cockpit's self-check: data bucket,
+  CloudWatch, Lambda settings, stacks, AWS costs, arena and SES quota all "ok". The hourly
+  limits check then had 19 rows ok and 2 unknown (Mistral is off; OVH spend waits on #10).
 - **Deployer may create tenant keys and salts (was #3), 2026-12-09.** The user created and
   attached `meetrudi-deployer-tenant-keys`
   ([`infra/iam/rudi-deployer.tenant-keys-add.json`](infra/iam/rudi-deployer.tenant-keys-add.json));
   `python deploy.py tenant-keys-healthiest` then made Healthiest's KMS key and pseudonym salt.
-  The numbers 3, 9 and 11 stay free, so that the cockpit's references to #7 and #10 keep
-  pointing at the right items.
+  The numbers 3, 7, 9 and 11 stay free, so that the cockpit's reference to #10 keeps
+  pointing at the right item.
 - **Withdrawn (was #9), 2026-12-10: delete rights for the edge's role.** The user decided that
   `meetrudi-lambda-runner` never gets delete rights; a dedicated data janitor role will do
   erasure and cleanup (decision #52, blueprint §7.3). Its IAM file was removed.
