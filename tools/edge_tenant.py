@@ -102,6 +102,7 @@ from rudi_platform.edge.contracts import (
     TenantIdentity,
     TenantSettings,
 )
+from rudi_platform.edge.enabling import outreach_purposes
 from rudi_platform.edge.routing import ROUTES_KEY, normalize_address, parse_routes
 from rudi_platform.edge.settings import (
     CHECK_IN,
@@ -500,15 +501,11 @@ def outreach_lines(s: TenantSettings) -> list[str]:
 
 
 def missing_outreach(s: TenantSettings) -> list[str]:
-    """The outreach templates the settings need and do not have (nothing is sent there)."""
-    r = s.re_engagement
+    """The outreach templates the settings need and do not have (nothing is sent there). The
+    same rule as the cockpit's Enable step (rudi_platform.edge.enabling.outreach_purposes)."""
     missing = [
         f"{p}@{loc}"
-        for p, needed in (
-            (FIRST_TOUCH, s.first_contact == RUDI_FIRST),
-            (RE_ENGAGEMENT, bool(r and r.max_nudges)),
-        )
-        if needed
+        for p in outreach_purposes(s)
         for loc in s.locales
         if loc not in s.templates.get(p, {})
     ]
