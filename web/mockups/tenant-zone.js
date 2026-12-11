@@ -378,9 +378,9 @@
       onb: { first_contact: "rudi_first", get_to_know: "call", spending: { amount: 150, alert: 80, atLimit: "hold" } },
       rudi: { enrolment: "on" }, hidden: { "ai-spend": ["clone-designer"], billing: ["clone-designer"] },
       people: {
-        "tenant-admin": { name: "Sofie M.", initials: "SM", title: "Programme lead", email: "sofie.m@healthiest.example", wa: "+32 470 00 00 01", channel: "whatsapp" },
+        "tenant-admin": { name: "Sofie M.", initials: "SM", title: "Programme lead", email: "sofie.m@healthiest.example", wa: "+32 470 00 00 01", channel: "whatsapp", lang: "nl" },
         "clone-designer": { name: "Jeroen D.", initials: "JD", title: "Lifestyle coach", email: "jeroen.d@healthiest.example", wa: null, channel: "email" },
-        "tenant-operator": { name: "Nora K.", initials: "NK", title: "Nurse", email: "nora.k@healthiest.example", wa: "+32 470 00 00 02", channel: "whatsapp" },
+        "tenant-operator": { name: "Nora K.", initials: "NK", title: "Nurse", email: "nora.k@healthiest.example", wa: "+32 470 00 00 02", channel: "whatsapp", lang: "en" },
       },
       env: "Staging · version 2", nudge: "Version 2 is on staging. Your testers have been chatting with it.",
     },
@@ -612,6 +612,12 @@
   const D = () => data(T());
   const me = () => T().people[S.role];
   const can = (perm) => !perm || ROLES[S.role].perms.includes(perm);
+  // The login-code template follows the account's language: rudi_login_code_nl or _en (one per language).
+  const codeLang = () => ((me().lang || T().primary) === "nl" ? "nl" : "en");
+  const CODE_TEXT = {
+    en: "<b>482 107</b> is your verification code. For your security, do not share this code. This code expires in 10 minutes.",
+    nl: "<b>482 107</b> is je verificatiecode. Deel deze code niet, voor je eigen veiligheid. Deze code verloopt over 10 minuten.",
+  };
 
   // What the tenant has: the Rudi team's toggle wins, else the module's own rule; a module whose
   // required module is not on is at most "on request".
@@ -701,7 +707,7 @@
       const k = el.dataset.k;
       const v = { org: t.name, "zone-url": `app.meetrudi.eu/${t.slug}`, "plan-line": `${t.plan.name} plan · ${t.country}`, env: d.paused ? "Paused" : t.env,
         initials: p.initials, me: p.name, role: ROLES[S.role].name, nudge: t.nudge, "mail-masked": maskMail(p.email), "wa-masked": p.wa ? maskNum(p.wa) : "",
-        "wa-template": `rudi_login_code_${t.primary === "nl" ? "nl" : "en"}` }[k];
+        "wa-template": `rudi_login_code_${codeLang()}`, "wa-btn": codeLang() === "nl" ? "Kopieer code" : "Copy code" }[k];
       if (k === "stage-chip") el.innerHTML = stageChip(t.stage);
       else if (v !== undefined) el.textContent = v;
     });
@@ -1274,7 +1280,7 @@
     const admin = S.role === "tenant-admin";
     return `<section class="page">${head("Security", `Your sign-in. <span class="r-under">Your sessions.</span>`, "A password and a one-time code, every time. Sessions end after 30 minutes of inactivity, 12 hours at most.")}
       <div class="grid g-2">
-        ${panel("Where your codes go", p.channel === "whatsapp" && p.wa ? "WhatsApp." : "E-mail.", `<dl class="dl"><dt>E-mail</dt><dd>${esc(maskMail(p.email))}</dd><dt>WhatsApp</dt><dd>${p.wa ? `<span class="mask">${maskNum(p.wa)}</span> · verified` : "not set"}</dd><dt>Codes by</dt><dd>${p.channel === "whatsapp" ? "WhatsApp, from Rudi's number (template rudi_login_code_" + (t.primary === "nl" ? "nl" : "en") + ")" : "E-mail"}</dd></dl>
+        ${panel("Where your codes go", p.channel === "whatsapp" && p.wa ? "WhatsApp." : "E-mail.", `<dl class="dl"><dt>E-mail</dt><dd>${esc(maskMail(p.email))}</dd><dt>WhatsApp</dt><dd>${p.wa ? `<span class="mask">${maskNum(p.wa)}</span> · verified` : "not set"}</dd><dt>Codes by</dt><dd>${p.channel === "whatsapp" ? "WhatsApp, from Rudi's number (template rudi_login_code_" + codeLang() + ")" : "E-mail"}</dd></dl>
           <div class="panel__foot"><button class="btn-quiet btn-quiet--small" type="button" data-sec="channel"${t.codePolicy === "email" ? " disabled" : ""}>Change where codes go</button><button class="link-btn" type="button" data-sec="password">Change password</button></div>
           ${t.codePolicy === "email" ? `<p class="panel__note">Your team's admin set codes to come by e-mail only.</p>` : ""}`)}
         ${panel("Your sessions", "1 signed in.", `<ul class="rows"><li><span class="r-icon-badge" aria-hidden="true">${icon("monitor")}</span><div class="row__body"><p class="row__title">This browser</p><p class="row__meta">Signed in today 09:12 · ends 21:12 at the latest</p></div></li></ul>
@@ -1397,6 +1403,7 @@
       const wa = S.channel === "whatsapp";
       $("#code-lead").textContent = wa ? `We sent a 6-digit code by WhatsApp to ${maskNum(S.firstTime ? $("#su-num").value : p.wa)}. It works once, for 10 minutes.` : `We sent a 6-digit code to ${maskMail(p.email)}. It works once, for 10 minutes.`;
       $("#wa-preview").hidden = !wa;
+      $("#wa-text").innerHTML = CODE_TEXT[codeLang()];
       $("#code-switch").hidden = !waOk || S.firstTime;
       $("#code-switch").textContent = wa ? "Send it by e-mail instead" : "Send it by WhatsApp instead";
       $$("#code-boxes input").forEach((i) => (i.value = ""));
