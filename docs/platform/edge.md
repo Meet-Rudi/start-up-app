@@ -310,11 +310,11 @@ A one-time-code template (`"kind": "authentication"`, Twilio's `whatsapp/authent
 body of ours: WhatsApp presets "… is your verification code", the security line and the expiry
 footer, in the template's language. We give the copy button's text (at most 25 characters) and
 the expiry (1–90 minutes, default 10); the category is always `AUTHENTICATION`. At send time the
-code is variable 1. The tenant zone's sign-in uses `rudi_login_code` (en and nl, submitted
+code is variable 1. The tenant zone's sign-in uses `rudi_login_code_en` and `rudi_login_code_nl` (submitted
 2026-12-11; docs/platform/tenant-zone.md):
 
 ```json
-{"action": "create_template", "kind": "authentication", "friendly_name": "rudi_login_code",
+{"action": "create_template", "kind": "authentication", "friendly_name": "rudi_login_code_nl",
  "language": "nl", "copy_code_text": "Kopieer code", "expiry_minutes": 10, "submit": true}
 ```
 
