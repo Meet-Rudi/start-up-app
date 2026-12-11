@@ -68,6 +68,10 @@ PERMISSIONS: dict[str, str] = {
     "accounts.manage": "Invite, lock and remove platform accounts",
     "audit.read": "Read and export the audit trail",
     "platform.read": "See the platform page",
+    "enable.read": "See a tenant's Enable checklist",
+    "enable.manage": "Apply a tenant's choices, submit its templates, issue test codes, run "
+    "the smoke test",
+    "enable.automate": "Switch automatic enabling on or off (platform-wide)",
 }
 
 ROLES: dict[str, dict[str, Any]] = {
@@ -93,6 +97,7 @@ ROLES: dict[str, dict[str, Any]] = {
             "ops.manage",
             "compliance.read",
             "audit.read",
+            "enable.read",
         ],
     },
     "skill-tester": {

@@ -93,6 +93,10 @@ CRITERIA: dict[int, list[tuple[str, str]]] = {
     ],
 }
 
+# Onboarded → Training also needs the Enable checklist green (enable.py). Computed, never ticked
+# by hand: the checklist writes it (set_enabled) each time it is read.
+ENABLED = ("enabled", "The clone is enabled (every required Enable item green)")
+
 EFFECTS = {
     "fwd8": "The tenant's choices from the welcome zone are in. The team sets up and enables "
     "its clone, then moves it on to Training.",
@@ -307,6 +311,11 @@ class Registry:
         self, tenant_id: str, key: str, met: bool, actor_id: str, note: str = ""
     ) -> dict:
         known = {k for crit in CRITERIA.values() for k, _ in crit} - {"dpa", "budget"}
+        if key == ENABLED[0]:
+            raise RegistryError(
+                400,
+                "The Enable checklist sets this criterion; it is not ticked by hand.",
+            )
         if key not in known:
             raise RegistryError(400, "Unknown criterion.")
 
@@ -320,6 +329,23 @@ class Registry:
 
         return self._change_tenant(tenant_id, fn)
 
+    def set_enabled(self, tenant_id: str, met: bool, note: str = "") -> None:
+        """The Enable checklist's verdict (criterion "enabled"); written only when it changes."""
+        t = self.tenant(tenant_id)
+        c = (t.get("checks") or {}).get(ENABLED[0]) or {}
+        if bool(c.get("met")) == bool(met) and c.get("note", "") == note[:200]:
+            return
+
+        def fn(x: dict[str, Any]) -> None:
+            x.setdefault("checks", {})[ENABLED[0]] = {
+                "met": bool(met),
+                "by": "",
+                "at": _iso(self.clock()),
+                "note": note[:200],
+            }
+
+        self._change_tenant(tenant_id, fn)
+
     def set_dpa(self, tenant_id: str, status: str) -> dict[str, Any]:
         if status not in ("unknown", "not_sent", "sent", "signed"):
             raise RegistryError(400, "Unknown DPA state.")
@@ -331,11 +357,14 @@ class Registry:
     # ------------------------------------------------------------------ criteria and rules
     def criteria(self, t: dict[str, Any], dst: int) -> list[dict[str, Any]]:
         out = []
-        for key, label in (
+        listed = (
             CRITERIA.get(dst, [])
             if move_kind(t["stage"], dst) == "fwd" or dst == 7
             else []
-        ):
+        )
+        if t["stage"] == 8 and dst == 3:
+            listed = [*listed, ENABLED]
+        for key, label in listed:
             if key == "dpa":
                 met = (t.get("dpa") or {}).get("status") == "signed"
                 note = "DPA state: {}".format(

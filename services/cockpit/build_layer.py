@@ -53,6 +53,8 @@ skills = catalogue.manifests()
 clone = catalogue.cm_clone()
 assert skills and clone["skills"], "catalogue is empty"
 assert os.path.isfile(os.path.join({static!r}, "index.html"))
+from rudi_platform.edge.library import load_library
+assert load_library().templates, "the phrase library (edge/library.json) is missing"
 print(len(skills), "skills,", len(clone["skills"]), "in CM's clone")
 """
 
