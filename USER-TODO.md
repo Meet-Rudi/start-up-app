@@ -92,6 +92,27 @@
      read it (`meetrudi*`).
 - Tell Claude when done: Claude reads the cockpit's next hourly check and reports the OVH rows.
 
+### 12. Let Rudi's WhatsApp account send sign-in codes (Meta authentication templates)
+
+- **Blocks:** only the "code by WhatsApp" choice of the tenant zone's sign-in. Codes by e-mail
+  are not affected, and nothing that runs today uses it.
+- **What happened (2026-12-11):** `rudi_login_code_en` and `rudi_login_code_nl` (WhatsApp's
+  one-time-code templates, docs/platform/edge.md §5) came back from Meta *rejected*: "This
+  WhatsApp business account does not have permission to create message template" (code 10,
+  sub-code 2388185). It is about the account, not the text, which WhatsApp fixes itself. Meta
+  lets only accounts of a **verified business** create authentication templates; several
+  providers also name a messaging-volume threshold (their figures differ: 1,000 or 2,000).
+- **How:**
+  1. Meta Business Suite (business.facebook.com) → the portfolio that owns Rudi's WhatsApp
+     number (Meet Rudi BV) → Settings → *Business info* / *Security Centre*: is **Business
+     verification** "Verified"? If not, start it (company documents of Meet Rudi BV; Meta
+     takes about 1–2 weeks).
+  2. If it is verified already: Meta Business Support → WhatsApp → a ticket quoting error code
+     10, sub-code 2388185, for authentication templates on that account, and ask which
+     eligibility requirement is not met.
+- Tell Claude when done: Claude submits both templates again (`submit_template`) and reports
+  Meta's answer.
+
 ## Later (not needed before Phase 2)
 
 - **Meta Tech Provider enrolment** (via Twilio's ISV programme) — blocks onboarding a tenant's

@@ -237,7 +237,7 @@ first touch goes; imported people are admitted and simply write in. A later swit
 
 **Templates (approved by the user and submitted to Meta on 2026-12-11).** Created in Twilio
 and sent for WhatsApp approval; the first-touch pair as `UTILITY`, the nudges as `MARKETING`
-(Meta may change a category; `allow_category_change` is on). `{{1}}` is the organisation's
+(Meta moved the first-touch pair to `MARKETING`; all four pending on 2026-12-11). `{{1}}` is the organisation's
 display name (`{org}`); the first-touch text is the welcome zone's "explains the programme"
 greeting, the nudge its "gentle check". Check with `template_status`.
 
@@ -312,7 +312,9 @@ footer, in the template's language. We give the copy button's text (at most 25 c
 the expiry (1–90 minutes, default 10); the category is always `AUTHENTICATION`. At send time the
 code is variable 1. The tenant zone's sign-in uses `rudi_login_code_en` (`HXb4fa2fd7019872eb5b99895891870b81`,
 button "Copy code") and `rudi_login_code_nl` (`HXef3ae191c0b653be96fad5f8fc7b73bb`, "Kopieer
-code"), 10 minutes, submitted 2026-12-11 (docs/platform/tenant-zone.md):
+code"), 10 minutes, submitted 2026-12-11 (docs/platform/tenant-zone.md). Meta **rejected**
+both: the account may not create authentication templates yet (code 10, sub-code 2388185;
+business verification, USER-TODO #12). Sign-in codes go by e-mail until then:
 
 ```json
 {"action": "create_template", "kind": "authentication", "friendly_name": "rudi_login_code_nl",
