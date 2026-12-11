@@ -286,6 +286,35 @@
   </form>
 </dialog>
 
+<!-- Enable: the diff a person confirms before Apply writes the tenant's edge configuration. -->
+<dialog class="r-dialog r-dialog--wide" id="dlg-apply" aria-labelledby="ap-h">
+  <form method="dialog" id="ap-form" novalidate>
+    <p class="r-eyebrow" id="ap-eyebrow">Enable</p>
+    <h2 id="ap-h">Apply the tenant's choices</h2>
+    <p class="r-lead" id="ap-lead"></p>
+    <div id="ap-body"></div>
+    <p class="r-error" id="ap-err" hidden></p>
+    <div class="dialog__actions">
+      <button class="r-btn" type="submit" id="ap-ok" value="go">Apply</button>
+      <button class="link-btn" type="submit" value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Enable: test codes, shown once to the person who asked; emptied when it closes. -->
+<dialog class="r-dialog" id="dlg-codes" aria-labelledby="cd-h">
+  <form method="dialog">
+    <p class="r-eyebrow r-eyebrow--dot" id="cd-eyebrow">Test access</p>
+    <h2 id="cd-h">Test codes</h2>
+    <p class="r-lead">Shown once, to you: they are stored nowhere. Give each tester one code to send to the number.</p>
+    <ol class="codes" id="cd-list"></ol>
+    <div class="dialog__actions">
+      <button class="r-btn" type="submit" value="ok">Done</button>
+      <button class="link-btn" type="button" id="cd-copy">Copy all</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 <script src="static/cockpit.js?v=__RELEASE__"></script>
 </body>

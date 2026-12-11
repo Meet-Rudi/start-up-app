@@ -577,3 +577,19 @@ body { background: var(--ivory); }
 .tl .who-person { color: var(--petrol); }
 .tl .bar { display: inline-block; height: 8px; margin-left: 8px; border-radius: 999px; background: var(--stone); vertical-align: middle; }
 @media (max-width: 720px) { .prio { grid-template-columns: minmax(0, 1fr); } }
+
+/* Enable: the checklist after the welcome zone (docs/platform/cockpit.md "Enabling a tenant"). */
+.r-dialog--wide { width: min(100% - 32px, 920px); }
+.en-state { flex: none; width: 128px; padding-top: 1px; }
+.en-optional { font-weight: 400; font-size: 13px; color: var(--ink-muted); }
+.en-note { display: block; margin-top: 2px; font-size: 12px; color: var(--ink-muted); }
+.en-problems { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
+.en-problems li + li { margin-top: 4px; }
+.cmd { display: grid; gap: 4px; margin-top: 10px; padding: 10px 14px; border-radius: var(--radius); background: var(--ivory); }
+.cmd code { font-size: 13px; user-select: all; }
+.cmd small { font-size: 12px; color: var(--ink-muted); }
+.codes { margin: 0; padding-left: 24px; }
+.codes li { padding: 6px 0; border-top: 1px solid var(--hairline); }
+.codes li:first-child { border-top: 0; }
+.codes li.mono { font-size: 18px; letter-spacing: 0.06em; }
+@media (max-width: 640px) { .en-state { width: 100%; } .en-items .row__act { padding-left: 0; } }
