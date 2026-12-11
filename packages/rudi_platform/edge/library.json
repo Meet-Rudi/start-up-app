@@ -1,0 +1,262 @@
+{
+  "format": "rudi-edge-library@1",
+  "version": "2026-12-11",
+  "about": [
+    "The phrase library the welcome zone offers (web/onboarding/onboarding.js GREETINGS and NUDGES), the WhatsApp templates that carry a phrase, and the call voices (services/welcome-zone/src/voices.json). Read by the cockpit's Enable step and by the edge (rudi_platform.edge.library). A phrase's text holds {org} where the organisation's name goes.",
+    "templates: what exists in Twilio. Their approval is read live (the edge admin's template_status), never assumed from here.",
+    "uses: purpose -> phrase key ('*': any phrase) -> locale -> the template and its variables. A phrase with no use for a locale is sent to Meta as the tenant's own text.",
+    "Change a phrase here and in onboarding.js together (packages/rudi_platform/tests/test_edge_library.py checks they agree)."
+  ],
+  "phrases": {
+    "first_message": {
+      "explains-programme": {
+        "en": {
+          "label": "Explains the programme",
+          "text": "👋 Hi, I’m Rudi, an AI coach (not a person) in {org}’s healthy-lifestyle programme. Between your appointments I help you follow through on the plan you made with your care team. What would you like to work on first?"
+        },
+        "nl": {
+          "label": "Legt het programma uit",
+          "text": "👋 Hoi, ik ben Rudi, een AI-coach (geen mens) in het programma voor een gezonde levensstijl van {org}. Tussen je afspraken door help ik je om vol te houden wat je met je zorgteam hebt afgesproken. Waar wil je eerst aan werken?"
+        },
+        "fr": {
+          "label": "Présente le programme",
+          "text": "👋 Bonjour, je suis Rudi, un coach IA (pas une personne) du programme de vie saine de {org}. Entre vos rendez-vous, je vous aide à suivre le plan établi avec votre équipe de soins. Par quoi voulez-vous commencer ?"
+        },
+        "de": {
+          "label": "Erklärt das Programm",
+          "text": "👋 Hallo, ich bin Rudi, ein KI-Coach (kein Mensch) im Programm für einen gesunden Lebensstil von {org}. Zwischen Ihren Terminen helfe ich Ihnen, an dem Plan dranzubleiben, den Sie mit Ihrem Behandlungsteam gemacht haben. Womit möchten Sie anfangen?"
+        }
+      },
+      "warm-light": {
+        "en": {
+          "label": "Warm and light",
+          "text": "Hello! I’m Rudi, the AI coach {org} offers you. I’m here for the small steps between appointments: a goal, a check-in, a nudge when you want one. Shall we start with what matters most to you this week?"
+        },
+        "nl": {
+          "label": "Warm en luchtig",
+          "text": "Hallo! Ik ben Rudi, de AI-coach die {org} je aanbiedt. Ik ben er voor de kleine stappen tussen je afspraken: een doel, een check-in, een duwtje als je dat wilt. Zullen we beginnen met wat deze week voor jou het belangrijkst is?"
+        },
+        "fr": {
+          "label": "Chaleureux et léger",
+          "text": "Bonjour ! Je suis Rudi, le coach IA que {org} vous propose. Je suis là pour les petits pas entre les rendez-vous : un objectif, un suivi, un petit rappel si vous le souhaitez. On commence par ce qui compte le plus pour vous cette semaine ?"
+        },
+        "de": {
+          "label": "Warm und leicht",
+          "text": "Hallo! Ich bin Rudi, der KI-Coach, den {org} Ihnen anbietet. Ich bin für die kleinen Schritte zwischen den Terminen da: ein Ziel, ein kurzes Nachfragen, ein Anstoß, wenn Sie möchten. Sollen wir mit dem beginnen, was Ihnen diese Woche am wichtigsten ist?"
+        }
+      },
+      "short-direct": {
+        "en": {
+          "label": "Short and direct",
+          "text": "Hi, Rudi here 🙂 I’m an AI coach in your programme at {org}. What’s one small thing you’d like to do more often?"
+        },
+        "nl": {
+          "label": "Kort en direct",
+          "text": "Hoi, hier Rudi 🙂 Ik ben een AI-coach in je programma bij {org}. Wat is één klein ding dat je vaker zou willen doen?"
+        },
+        "fr": {
+          "label": "Court et direct",
+          "text": "Bonjour, ici Rudi 🙂 Je suis un coach IA de votre programme chez {org}. Quelle petite chose aimeriez-vous faire plus souvent ?"
+        },
+        "de": {
+          "label": "Kurz und direkt",
+          "text": "Hallo, hier ist Rudi 🙂 Ich bin ein KI-Coach in Ihrem Programm bei {org}. Was ist eine kleine Sache, die Sie gern öfter tun würden?"
+        }
+      }
+    },
+    "nudge": {
+      "gentle-check": {
+        "en": {
+          "label": "Gentle check",
+          "text": "Hi, it’s Rudi 👋 Just checking in: how’s your plan going this week? One word is enough."
+        },
+        "nl": {
+          "label": "Even checken",
+          "text": "Hoi, met Rudi 👋 Even checken: hoe gaat het deze week met je plan? Eén woord is genoeg."
+        },
+        "fr": {
+          "label": "Petit signe",
+          "text": "Bonjour, c’est Rudi 👋 Juste un petit signe : comment se passe votre plan cette semaine ? Un mot suffit."
+        },
+        "de": {
+          "label": "Kurz nachgefragt",
+          "text": "Hallo, hier ist Rudi 👋 Kurz nachgefragt: Wie läuft es diese Woche mit Ihrem Plan? Ein Wort genügt."
+        }
+      },
+      "no-pressure": {
+        "en": {
+          "label": "No pressure",
+          "text": "Hello again! No pressure at all. Whenever you like, tell me one small thing that went well lately."
+        },
+        "nl": {
+          "label": "Geen druk",
+          "text": "Hallo! Geen druk hoor. Vertel me wanneer je wilt één klein ding dat de laatste tijd goed ging."
+        },
+        "fr": {
+          "label": "Sans pression",
+          "text": "Rebonjour ! Aucune pression. Quand vous voulez, dites-moi une petite chose qui s’est bien passée récemment."
+        },
+        "de": {
+          "label": "Ohne Druck",
+          "text": "Hallo noch einmal! Ganz ohne Druck: Erzählen Sie mir, wann Sie möchten, eine kleine Sache, die zuletzt gut lief."
+        }
+      },
+      "fresh-start": {
+        "en": {
+          "label": "Fresh start",
+          "text": "Hi, Rudi here. Missed days happen to everyone. Shall we pick up again with something small?"
+        },
+        "nl": {
+          "label": "Opnieuw beginnen",
+          "text": "Hoi, hier Rudi. Een paar dagen overslaan gebeurt iedereen. Zullen we weer beginnen met iets kleins?"
+        },
+        "fr": {
+          "label": "On reprend",
+          "text": "Bonjour, ici Rudi. Sauter quelques jours, ça arrive à tout le monde. On reprend avec quelque chose de petit ?"
+        },
+        "de": {
+          "label": "Neu anfangen",
+          "text": "Hallo, hier ist Rudi. Ein paar Tage auslassen passiert jedem. Wollen wir mit etwas Kleinem wieder anfangen?"
+        }
+      }
+    }
+  },
+  "templates": {
+    "rudi_first_touch_en": {
+      "content_sid": "HX6cf41d6d80843b6922ee22a248979963",
+      "language": "en",
+      "category": "UTILITY",
+      "purpose": "first_touch"
+    },
+    "rudi_first_touch_nl": {
+      "content_sid": "HX779ff8d517acbda3a2ee0201590291f1",
+      "language": "nl",
+      "category": "UTILITY",
+      "purpose": "first_touch"
+    },
+    "rudi_nudge_check_en": {
+      "content_sid": "HXbf30ce1cfd7cdcc087af9abc96f2528c",
+      "language": "en",
+      "category": "MARKETING",
+      "purpose": "re_engagement"
+    },
+    "rudi_nudge_check_nl": {
+      "content_sid": "HX887484377687a024bf9d2ad3b0b55788",
+      "language": "nl",
+      "category": "MARKETING",
+      "purpose": "re_engagement"
+    },
+    "rudi_reengage_goal_nl": {
+      "content_sid": "HX6c03bdfc8c83911bf883698e89f9e14a",
+      "language": "nl",
+      "category": "",
+      "purpose": "check_in"
+    },
+    "rudi_reengage_goal_en": {
+      "content_sid": "HXa730e64c391f5dbf4eea828b11c22f96",
+      "language": "en",
+      "category": "",
+      "purpose": "check_in"
+    },
+    "rudi_intro_invite_nl": {
+      "content_sid": "HX295ef610c939ab39a459456ed62d2791",
+      "language": "nl",
+      "category": "",
+      "purpose": ""
+    }
+  },
+  "uses": {
+    "first_touch": {
+      "explains-programme": {
+        "en": {
+          "template": "rudi_first_touch_en",
+          "variables": {
+            "1": "{org}"
+          }
+        },
+        "nl": {
+          "template": "rudi_first_touch_nl",
+          "variables": {
+            "1": "{org}"
+          }
+        }
+      }
+    },
+    "re_engagement": {
+      "gentle-check": {
+        "en": {
+          "template": "rudi_nudge_check_en",
+          "variables": {}
+        },
+        "nl": {
+          "template": "rudi_nudge_check_nl",
+          "variables": {}
+        }
+      }
+    },
+    "check_in": {
+      "*": {
+        "en": {
+          "template": "rudi_reengage_goal_en",
+          "variables": {
+            "1": "{goal}"
+          }
+        },
+        "nl": {
+          "template": "rudi_reengage_goal_nl",
+          "variables": {
+            "1": "{goal}"
+          }
+        }
+      }
+    },
+    "check_in_no_goal": {
+      "*": {
+        "en": {
+          "template": "rudi_reengage_goal_en",
+          "variables": {
+            "1": "our agreed goal"
+          }
+        },
+        "nl": {
+          "template": "rudi_reengage_goal_nl",
+          "variables": {
+            "1": "ons afgesproken doel"
+          }
+        }
+      }
+    }
+  },
+  "voices": {
+    "nl-luk": {
+      "locale": "nl",
+      "language": "nl-BE",
+      "tts_provider": "ElevenLabs",
+      "voice": "ppGIZI01uUlIWI734dUU"
+    },
+    "nl-lisa": {
+      "locale": "nl",
+      "language": "nl-BE",
+      "tts_provider": "Amazon",
+      "voice": "Lisa-Neural"
+    },
+    "en-journey": {
+      "locale": "en",
+      "language": "en-US",
+      "tts_provider": "Google",
+      "voice": "en-US-Journey-D"
+    },
+    "en-amy": {
+      "locale": "en",
+      "language": "en-GB",
+      "tts_provider": "Amazon",
+      "voice": "Amy-Neural"
+    },
+    "en-luk": {
+      "locale": "en",
+      "language": "en-GB",
+      "tts_provider": "ElevenLabs",
+      "voice": "ppGIZI01uUlIWI734dUU"
+    }
+  }
+}
