@@ -1959,9 +1959,9 @@ class Cockpit:
         if not isinstance(base, dict):
             raise BadRequest("Look at the diff first; Apply confirms what it showed.")
         t = self._tenant(str(b.get("tenant_id", "")))
-        if base.get("budget") != float(t.get("budget_eur") or 0):
-            self._need(me, "money.manage")
-        out = self.enabling.apply(me, t, base=base)
+        out = self.enabling.apply(
+            me, t, base=base, may_set_budget=self._can(me, "money.manage")
+        )
         return {**out, "toast": f"Applied: {out['changed']} setting(s) changed"}
 
     def a_enable_submit(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:

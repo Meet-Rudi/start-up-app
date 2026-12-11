@@ -501,15 +501,22 @@ class Enabling:
         base: Mapping[str, Any] | None = None,
         trigger: str = "person",
         submission_key: str | None = None,
+        may_set_budget: bool = True,
     ) -> dict[str, Any]:
         """Write what the diff showed. A person's apply carries the base they saw: anything
-        changed since (a file, the submission, the budget, the templates to set) refuses it."""
+        changed since (a file, the submission, the budget, the templates to set) refuses it.
+        `may_set_budget` False refuses an apply that would change the budget."""
         self.writable(t)
         st = self.state(t, submission_key)
         c = self.compose(t, st)
         if base is not None and dict(base) != c["base"]:
             raise EnableError(
                 "Something changed since the diff was shown. Look at it again.", 409
+            )
+        if c["budget"] is not None and not may_set_budget:
+            raise EnableError(
+                "This Apply sets the monthly budget, which your role does not change.",
+                403,
             )
         return self._write_applied(actor, t, st, c, trigger)
 
@@ -1454,10 +1461,8 @@ class Enabling:
             detail = "Some call choices cannot be written: " + ", ".join(refused) + "."
         elif v is None or pending:
             state = "todo"
-            detail = (
-                "The chosen voices, days and hours are not in voice.json yet; Apply "
-            )
-            detail += "writes them."
+            detail = "The chosen voices, days and hours are not in voice.json yet; "
+            detail += "Apply writes them."
         else:
             state, detail = "ok", "Voices, days and hours as chosen."
         detail += " Calls are {}.".format("on" if v and v.enabled else "off")

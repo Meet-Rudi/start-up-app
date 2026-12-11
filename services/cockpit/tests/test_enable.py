@@ -29,7 +29,7 @@ sys.path[:0] = [
 
 import handler
 from app import BadRequest, Forbidden
-from enable import AUTOMATE_KEY, SMOKE_HANDLE, config_key
+from enable import AUTOMATE_KEY, SMOKE_HANDLE, EnableError, config_key
 from fakes import BUCKET, PROSPECT_EMAIL, FakeS3
 from rudi_platform.edge.contracts import Cadence, TenantSettings
 from rudi_platform.edge.library import FIRST_MESSAGE, NUDGE, load_library
@@ -401,6 +401,14 @@ class ChecklistTests(EnableBase):
 
 
 class ApplyTests(EnableBase):
+    def test_an_apply_that_sets_the_budget_needs_the_money_permission(self):
+        with self.assertRaises(EnableError) as e:
+            self.app.enabling.apply(self.boss, self.t, may_set_budget=False)
+        self.assertEqual(e.exception.status, 403)
+        self.assertIsNone(
+            self.w.s3.objects[BUCKET].get(config_key(SLUG, "applied.json"))
+        )
+
     def test_the_diff_then_the_write_with_history_and_record(self):
         before = self.w.s3.objects[BUCKET][SETTINGS_KEY]
         self.edge.statuses = {GOAL_NL: "approved", TOUCH_NL: "pending"}
