@@ -1,26 +1,36 @@
 AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
-  MEET_RUDI tenant welcome zone backend (docs/onboarding/welcome-zone.md §8), first part: the
-  public Function URL the welcome zone page calls to list the call voices and play each one's
-  recorded sample, read from the EU data bucket under platform/voices/samples/. GET only, no
-  sign-in. Uses the console-made meetrudi-lambda-runner role; no IAM resources here
-  (the platform boundary does not exist yet, infra/iam/README.md §0).
+  MEET_RUDI tenant welcome zone backend (docs/onboarding/welcome-zone.md §3, §7): the public
+  Function URL the welcome zone page calls to list the call voices and play each one's recorded
+  sample (EU data bucket, platform/voices/samples/), to let the tenant's representative in by
+  the e-mail address of the request, and to take the zone's answers (stored under
+  tenants/{slug}/onboarding/submissions/), after which the cockpit moves the tenant to
+  Onboarded. Access and completion are asked of the cockpit by direct invoke. Uses the
+  console-made meetrudi-lambda-runner role; no IAM resources here (the platform boundary does
+  not exist yet, infra/iam/README.md §0). The cockpit's own Lambda permission lets that role
+  invoke it.
 
 Parameters:
   Release:
     Type: String
     Default: ""
     Description: Git commit of this deploy, logged with every event.
+  CockpitFunction:
+    Type: String
+    Default: meetrudi-internal-prod-cockpit
+    Description: >
+      The cockpit Lambda asked whether an address opens a tenant's zone (onboarding_access)
+      and told when the zone is sent (onboarding_complete).
 
 Resources:
 
-  # packages/rudi_platform (S3 key builders), assembled by build_layer.py.
+  # packages/rudi_platform (S3 key builders, ids), assembled by build_layer.py.
   DepsLayer:
     Type: AWS::Serverless::LayerVersion
     Properties:
       LayerName: meetrudi-internal-prod-welcome-zone-deps
-      Description: The platform core (naming) for the welcome zone backend.
+      Description: The platform core (naming, ids) for the welcome zone backend.
       ContentUri: layer/
       CompatibleRuntimes:
         - python3.12
@@ -37,12 +47,12 @@ Resources:
     DependsOn: WelcomeZoneLogGroup
     Properties:
       FunctionName: meetrudi-internal-prod-welcome-zone
-      Description: Welcome zone backend (voice line-up and voice samples).
+      Description: Welcome zone backend (voice samples, access by the request's address, sending).
       Runtime: python3.12
       Handler: app.handler
       CodeUri: src/
-      # One S3 read of a sample of a few hundred kB.
-      Timeout: 10
+      # A sample read, or two cockpit invokes (each at most 20 s) and one S3 write.
+      Timeout: 30
       MemorySize: 256
       Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
       Layers:
@@ -50,9 +60,11 @@ Resources:
       Environment:
         Variables:
           DATA_BUCKET: !ImportValue meetrudi-DataBucketName
+          COCKPIT_FUNCTION: !Ref CockpitFunction
           RELEASE: !Ref Release
-      # Public: the samples are the same for everyone. The Function URL answers the preflight
-      # and sets Allow-Origin for these pages only (GitHub Pages, meetrudi.eu, the local mock-up).
+      # Public: the samples are the same for everyone, and access is the request's address. The
+      # Function URL answers the preflight and sets Allow-Origin for these pages only (GitHub
+      # Pages, meetrudi.eu, the local mock-up); the page posts JSON, hence content-type.
       FunctionUrlConfig:
         AuthType: NONE
         Cors:
@@ -62,7 +74,8 @@ Resources:
             - https://www.meetrudi.eu
             - http://127.0.0.1:8771
             - http://localhost:8771
-          AllowMethods: ["GET"]
+          AllowMethods: ["GET", "POST"]
+          AllowHeaders: ["content-type"]
           MaxAge: 86400
       Tags:
         env: prod
@@ -71,5 +84,7 @@ Resources:
 
 Outputs:
   FunctionUrl:
-    Description: The welcome zone page's API base (/voices, /voice-sample?voice=<voice_key>).
+    Description: >
+      The welcome zone page's API base (/voices, /voice-sample?voice=<voice_key>, POST /access,
+      POST /submit).
     Value: !GetAtt WelcomeZoneFunctionUrl.FunctionUrl

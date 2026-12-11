@@ -147,6 +147,50 @@ button.ob-progress__seg:focus-visible {
   color: var(--ink-muted);
 }
 
+/* --------------------------------------------------------- the way in (a tenant's copy) */
+/* A tenant's copy (rudi-slug set) shows nothing of the walk until onboarding.js has let the
+   person in (html.is-open), so the way in never follows a flash of step 1. */
+:root:has(meta[name="rudi-slug"]:not([content=""])):not(.is-open) :is(.ob-progress, .ob-step) {
+  display: none !important;
+}
+.ob-gate {
+  max-width: 440px;
+  padding: 48px 0 56px;
+}
+.ob-gate .r-field {
+  margin-bottom: 20px;
+}
+.ob-gate .r-btn {
+  width: 100%;
+}
+.r-input[aria-invalid="true"] {
+  border-color: var(--danger);
+  box-shadow: 0 0 0 1px var(--danger);
+}
+/* A status line below the button that sends: it pushes nothing above it when it appears. */
+.ob-msg {
+  margin: 14px 0 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+.ob-msg.is-error {
+  color: var(--danger);
+}
+.r-btn:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+.ob-sent {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 0;
+  font-size: 15px;
+  color: var(--ink-muted);
+}
+
 /* ---------------------------------------------------------------------------- a step */
 .ob-step {
   padding: 36px 0 56px;
@@ -368,10 +412,28 @@ button.ob-progress__seg:focus-visible {
   background: var(--petrol);
   color: var(--ivory);
 }
+/* Days are a multi-select: a chosen day is filled petrol with a check before its name, a day
+   left out is an outline with no check. The width fits the check either way, so choosing a
+   day moves nothing around it. */
 .ob-day {
   justify-content: center;
-  min-width: 56px;
-  padding-inline: 12px;
+  gap: 6px;
+  min-width: 80px;
+  padding-inline: 10px;
+  border-color: var(--petrol);
+}
+.ob-day:hover {
+  background: var(--wash);
+}
+.ob-day:has(input:checked):hover {
+  background: var(--petrol-hover);
+}
+.ob-day__check {
+  display: none;
+  stroke-width: 2.5;
+}
+.ob-day:has(input:checked) .ob-day__check {
+  display: block;
 }
 .ob-tabs {
   margin-bottom: 14px;

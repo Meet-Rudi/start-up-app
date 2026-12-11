@@ -145,7 +145,9 @@ COMPONENTS = {
         },
     },
     # The tenant welcome zone's backend (services/welcome-zone, docs/onboarding/welcome-zone.md):
-    # the voice line-up and each voice's recorded sample, for the page's play buttons.
+    # the voice line-up and each voice's recorded sample, for the page's play buttons; access by
+    # the request's e-mail address and sending the zone, both asked of the cockpit by invoke
+    # (template parameter CockpitFunction, default meetrudi-internal-prod-cockpit).
     "welcome-zone": {
         "stack": "meetrudi-internal-prod-welcome-zone",
         "template": "services/welcome-zone/template.yaml",

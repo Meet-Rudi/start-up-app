@@ -2,7 +2,7 @@
 """
 Build the meetrudi-internal-prod-welcome-zone-deps Lambda layer:
 
-    python/rudi_platform    the platform core (S3 key builders); standard library only
+    python/rudi_platform    the platform core (S3 key builders, ids); standard library only
 
 Run by deploy.py before `sam build`; safe to run by hand:
 

@@ -1,17 +1,49 @@
 /*
- * The welcome zone (tenant onboarding), MOCK-UP. One step at a time, each "saved" in this tab only;
- * the one request the page makes is a voice sample, from the welcome-zone service
- * (services/welcome-zone) when someone presses play. The live page saves each step to the
- * onboarding case (db/migrations/0005_tenant_onboarding.sql) and takes its strings from the i18n
- * catalogue. Design: docs/onboarding/welcome-zone.md.
+ * The welcome zone (tenant onboarding). One step at a time, each kept in this tab until the last
+ * step sends them all. Its requests go to the welcome-zone service (services/welcome-zone, the
+ * rudi-samples meta tag): a voice sample when someone presses play and, in a tenant's copy
+ * (build_pages.py sets rudi-slug), the access check and the sending.
+ *
+ * - A tenant's copy opens on "the way in": the e-mail address the clone was requested with
+ *   (POST /access; the cockpit decides). It is kept for this tab only (sessionStorage).
+ * - "Confirm and send" posts every choice as one JSON summary (answers(), POST /submit); the
+ *   service stores it with the tenant and the cockpit moves the tenant to Onboarded.
+ * - Without a slug (web/onboarding/index.html as it is) this is the MOCK-UP: no way in, nothing
+ *   sent. Later: each step saved to the onboarding case (db/migrations/0005), strings from the
+ *   i18n catalogue. Design: docs/onboarding/welcome-zone.md.
  */
 (() => {
   "use strict";
 
   const meta = (n) => (document.querySelector(`meta[name="${n}"]`) || {}).content || "";
   const ORG = meta("rudi-org") || "Example Clinic";
-  const SAMPLES = meta("rudi-samples").replace(/\/+$/, "");
-  const ACCOUNT = "you@example.org";
+  const SLUG = meta("rudi-slug");
+  const API = meta("rudi-samples").replace(/\/+$/, "");
+  const LIVE = Boolean(SLUG && API);
+  const ACCOUNT_EXAMPLE = "you@example.org";
+  const ACCESS_KEY = `rudi-welcome-zone:${SLUG}`;
+  const TEXT = {
+    checking: "Checking…",
+    refused:
+      "That address doesn’t match the request. Use the address the request was sent from, or reply to your invitation e-mail.",
+    unavailable: "We couldn’t check that just now. Try again in a moment.",
+    sending: "Sending…",
+    sendRefused: "That address no longer matches the request. Reply to your invitation e-mail and we’ll help.",
+    sendStored: "Your answers reached us, but the last part didn’t finish. Press “Confirm and send” again in a moment.",
+    sendFailed: "That didn’t go through. Everything you entered is still here: try again in a moment.",
+  };
+
+  // The offer shown in step 6 (index.html, .ob-plan): keep the two alike.
+  const PLAN = {
+    key: "starter",
+    name: "Starter",
+    monthly_eur: 390,
+    included_participants: 50,
+    extra_participant_eur: 4.9,
+    usage_markup_pct: 10,
+  };
+  // The read-only test card of step 6: what the payment provider would hand back. Never a number.
+  const TEST_CARD = { provider: "test", brand: "visa", last4: "4242", expiry: "12/29", test_mode: true };
 
   const STEPS = [
     { key: "welcome", label: "Welcome" },
@@ -104,9 +136,13 @@
   const QUIET_LABEL = { 24: "a day", 48: "2 days", 72: "3 days", 120: "5 days", 168: "a week" };
   const NUDGE_COUNT_LABEL = { 1: "once", 2: "at most twice", 3: "at most 3 times" };
 
+  // The agreements: version as shown; the SHA-256 of each text once the final texts exist
+  // (welcome-zone.md §8), null until then.
   const DOCS = {
     terms: {
       title: "Terms of service",
+      version: "2026-12",
+      sha256: null,
       meta: `Version 2026-12 · Meet Rudi and ${ORG}`,
       points: [
         "What we deliver: Rudi, his channels, and support from our team.",
@@ -117,6 +153,8 @@
     },
     dpa: {
       title: "Data processing agreement",
+      version: "2026-12",
+      sha256: null,
       meta: "Version 2026-12 · GDPR article 28",
       points: [
         `${ORG} is the controller; Meet Rudi is the processor.`,
@@ -127,6 +165,8 @@
     },
     "acceptable-use": {
       title: "Acceptable use policy",
+      version: "2026-12",
+      sha256: null,
       meta: "Version 2026-12",
       points: [
         "Rudi supports follow-through between appointments; he does not diagnose or treat.",
@@ -136,6 +176,8 @@
     },
     "sub-processors": {
       title: "Sub-processors",
+      version: "2026-12",
+      sha256: null,
       meta: "Version 2026-12 · we tell you before we add one",
       points: [
         "The services that host Rudi and carry his messages and calls.",
@@ -170,6 +212,10 @@
     voices: {}, // locale -> voice key
     playing: null,
     dpaSigner: "",
+    changeRequest: "", // what should be different about the character, in their words
+    invites: [], // colleagues to invite, e-mail addresses
+    account: "", // the address that opened this copy (a tenant's copy only)
+    sentAt: "", // when the answers last reached the service
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -282,7 +328,10 @@
     const button = $("#ob-confirm-character");
     const asked = state.persona === "change_asked";
     note.hidden = !asked;
-    if (asked) note.textContent = `Change asked at ${state.changeAskedAt}. We reply within two working days; carry on meanwhile.`;
+    if (asked)
+      note.textContent = LIVE
+        ? `Change noted at ${state.changeAskedAt}. It reaches us with your answers at the last step; carry on meanwhile.`
+        : `Change asked at ${state.changeAskedAt}. We reply within two working days; carry on meanwhile.`;
     button.firstChild.textContent = asked ? "Continue " : "Looks right ";
   }
 
@@ -385,7 +434,8 @@
     const days = $("#ob-days");
     for (const [key, label] of DAYS) {
       const input = el("input", { type: "checkbox", name: "days", value: key });
-      days.append(el("label", { class: "ob-day" }, input, el("span", { text: label })));
+      // The check shows only on a chosen day (CSS, :checked); the checkbox says it to readers.
+      days.append(el("label", { class: "ob-day" }, input, icon("i-check", "ob-i ob-i--sm ob-day__check"), el("span", { text: label })));
     }
     const start = $("#ob-start");
     const end = $("#ob-end");
@@ -528,7 +578,7 @@
     const again = state.playing === key;
     stopSample();
     if (again) return;
-    if (!SAMPLES) {
+    if (!API) {
       say("Voice samples are not connected in this copy.");
       return;
     }
@@ -538,7 +588,7 @@
       let url = fetched.get(key);
       if (!url) {
         btn.classList.add("is-loading");
-        const res = await fetch(`${SAMPLES}/voice-sample?voice=${encodeURIComponent(key)}`);
+        const res = await fetch(`${API}/voice-sample?voice=${encodeURIComponent(key)}`);
         if (!res.ok) throw new Error(String(res.status));
         url = URL.createObjectURL(await res.blob());
         fetched.set(key, url);
@@ -620,7 +670,7 @@
       [
         "Agreements",
         (state.dpaSigner ? `Accepted; DPA to sign by ${state.dpaSigner}` : "Accepted") +
-          `\n${ACCOUNT}, ${$("#ob-role").value}, ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`,
+          `\n${state.account || ACCOUNT_EXAMPLE}, ${$("#ob-role").value}, ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`,
         5,
       ],
     ];
@@ -631,6 +681,187 @@
       change.setAttribute("aria-label", `Change: ${label}`);
       dl.append(el("div", {}, el("dt", { text: label }), el("dd", { text: value }), change));
     }
+    $("#ob-sent-tag").hidden = !LIVE;
+    $("#ob-sent-text").textContent = LIVE
+      ? `at ${state.sentAt}. The Rudi team has your answers.`
+      : "Mock-up: nothing was sent.";
+  }
+
+  // --------------------------------------------------------------- what "send" sends
+  // Every choice, as one JSON object (POST /submit, stored as the submission's "answers").
+  // Texts are included as shown, so the Rudi team reads them without the phrase library.
+  // Never a card number (TEST_CARD) and never the address that opened the zone.
+  function answers() {
+    const langs = ordered(state.locales);
+    const perLocale = (fn) => Object.fromEntries(langs.map((loc) => [loc, fn(loc)]));
+    const span = nudgeSpan();
+    const perPerson = $("#ob-per-person").value;
+    const signedCopy = Boolean(state.dpaSigner);
+    return {
+      version: 1,
+      character: {
+        review: state.persona,
+        change_request: state.persona === "change_asked" ? state.changeRequest || null : null,
+      },
+      languages: { locales: langs, primary: state.primary },
+      first_contact: state.firstContact,
+      first_messages: perLocale((loc) => ({ choice: state.greeting[loc], text: greetingText(loc).trim() })),
+      rhythm: {
+        days: DAYS.map(([d]) => d).filter((d) => state.days.includes(d)),
+        hours: { start: state.start, end: state.end },
+        check_ins_per_week: { min: state.weekMin, max: state.weekMax },
+        when_quiet: {
+          after_hours: state.quietAfter,
+          window: state.nudgeWindow,
+          from: span ? hhmm(span[0]) : null,
+          to: span ? hhmm(span[1]) : null,
+          max_nudges: state.nudgeMax,
+        },
+        nudges: perLocale((loc) =>
+          state.nudges[loc].slice(0, state.nudgeMax).map((k) => {
+            const n = nudgeOptions(loc).find((o) => o.key === k);
+            return { choice: n.own ? "own" : n.key, text: n.text };
+          }),
+        ),
+      },
+      get_to_know: state.getToKnow,
+      voices: Object.fromEntries(langs.filter((loc) => state.voices[loc]).map((loc) => [loc, state.voices[loc]])),
+      plan: { ...PLAN },
+      billing: {
+        organisation: $("#ob-legal-name").value.trim(),
+        vat: $("#ob-vat").value.trim() || null,
+        invoice_email: $("#ob-billing-email").value.trim(),
+        country: $("#ob-country").value,
+      },
+      card: { ...TEST_CARD },
+      spending_limit: {
+        monthly_eur: Number($("#ob-limit").value),
+        alert_pct: Number($("#ob-alert").value),
+        at_limit: $('input[name="at_limit"]:checked').value,
+        per_participant_eur: perPerson ? Number(perPerson) : null,
+      },
+      agreements: {
+        documents: Object.entries(DOCS).map(([key, d]) => ({
+          key,
+          version: d.version,
+          sha256: d.sha256,
+          accepted: $(`[data-doc-accept="${key}"]`).checked,
+          method: key === "dpa" && signedCopy ? "signed_copy" : "ticked",
+        })),
+        dpa_signer_email: state.dpaSigner || null,
+        role: $("#ob-role").value.trim(),
+        authority_confirmed: $("#ob-authority").checked,
+      },
+      colleague_invites: [...state.invites],
+    };
+  }
+
+  // ------------------------------------------------- the service: way in and sending
+  function post(path, body) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 45000);
+    return fetch(API + path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+      credentials: "omit",
+      cache: "no-store",
+      signal: stop.signal,
+    }).finally(() => clearTimeout(timer));
+  }
+
+  const remembered = () => {
+    try {
+      return sessionStorage.getItem(ACCESS_KEY) || "";
+    } catch {
+      return "";
+    }
+  };
+  const remember = (address) => {
+    try {
+      sessionStorage.setItem(ACCESS_KEY, address);
+    } catch {
+      /* storage off: the way in asks again after a reload */
+    }
+  };
+
+  function message(box, text, isError = false) {
+    box.textContent = text;
+    box.classList.toggle("is-error", isError);
+  }
+
+  function startIndex() {
+    const key = location.hash.slice(1);
+    if (key === "done") return LIVE && furthest() !== DONE ? 0 : DONE;
+    return Math.max(STEPS.findIndex((s) => s.key === key), 0);
+  }
+
+  function openZone(focus) {
+    $("#ob-gate").hidden = true;
+    document.documentElement.classList.add("is-open");
+    show(startIndex(), focus);
+  }
+
+  async function checkAccess(form) {
+    const input = $("#ob-gate-email");
+    const box = $("#ob-gate-msg");
+    const button = form.querySelector('button[type="submit"]');
+    input.value = input.value.trim();
+    input.removeAttribute("aria-invalid");
+    if (!form.reportValidity() || button.disabled) return;
+    button.disabled = true;
+    message(box, TEXT.checking);
+    let outcome = "unavailable";
+    try {
+      const res = await post("/access", { slug: SLUG, email: input.value });
+      if (res.status === 200) outcome = "ok";
+      else if (res.status === 400 || res.status === 403) outcome = "refused";
+    } catch {
+      outcome = "unavailable";
+    }
+    button.disabled = false;
+    if (outcome === "ok") {
+      state.account = input.value;
+      remember(state.account);
+      message(box, "");
+      openZone(true);
+      return;
+    }
+    if (outcome === "refused") input.setAttribute("aria-invalid", "true");
+    message(box, outcome === "refused" ? TEXT.refused : TEXT.unavailable, true);
+    input.focus();
+  }
+
+  async function send(form) {
+    if (!LIVE) {
+      state.saved.add("agreements");
+      say(`Sent at ${now()}. Mock-up: nothing left this page.`);
+      show(DONE);
+      return;
+    }
+    const button = form.querySelector('button[type="submit"]');
+    const box = $("#ob-send-msg");
+    if (button.disabled) return;
+    button.disabled = true;
+    message(box, TEXT.sending);
+    let res = null;
+    let body = {};
+    try {
+      res = await post("/submit", { slug: SLUG, email: state.account, answers: answers() });
+      body = await res.json().catch(() => ({}));
+    } catch {
+      res = null;
+    }
+    button.disabled = false;
+    if (res && res.ok && body.ok) {
+      message(box, "");
+      state.saved.add("agreements");
+      state.sentAt = now();
+      show(DONE);
+      return;
+    }
+    const refused = res && (res.status === 400 || res.status === 403);
+    message(box, refused ? TEXT.sendRefused : body.stored ? TEXT.sendStored : TEXT.sendFailed, true);
   }
 
   // ---------------------------------------------------------------------- validation
@@ -663,14 +894,22 @@
 
   // ------------------------------------------------------------------------- events
   document.addEventListener("submit", (e) => {
+    if (e.target.id === "ob-gate") {
+      e.preventDefault();
+      checkAccess(e.target);
+      return;
+    }
     const form = e.target.closest(".ob-step");
     if (!form) return;
     e.preventDefault();
     const key = form.dataset.step;
     if (!validate(key, form)) return;
     if (key === "character" && state.persona === "pending") state.persona = "confirmed";
+    if (key === "agreements") {
+      send(form);
+      return;
+    }
     state.saved.add(key);
-    if (key === "agreements") say(`Sent at ${now()}. Mock-up: nothing left this page.`);
     show(Math.min(STEPS.findIndex((s) => s.key === key) + 1, DONE));
   });
 
@@ -792,9 +1031,10 @@
     if (e.target.returnValue !== "send") return;
     state.persona = "change_asked";
     state.changeAskedAt = now();
+    state.changeRequest = $("#ob-change-text").value.trim();
     $("#ob-change-text").value = "";
     renderCharacter();
-    say("Sent to the Rudi team. Mock-up: nothing left this page.");
+    say(LIVE ? "Noted. It goes to the Rudi team with your answers." : "Sent to the Rudi team. Mock-up: nothing left this page.");
   });
   $("#dlg-nudge").addEventListener("close", (e) => {
     const area = $("#ob-own-nudge-text");
@@ -818,19 +1058,29 @@
       box.disabled = true;
       box.closest("label").querySelector("small").textContent = `A copy to sign goes to ${state.dpaSigner}`;
       $("#ob-dpa-copy").hidden = true;
-      say(`A DPA to sign goes to ${state.dpaSigner}. Mock-up: no e-mail goes out.`);
+      say(
+        LIVE
+          ? `Noted: the DPA goes to ${state.dpaSigner} to sign once you send this.`
+          : `A DPA to sign goes to ${state.dpaSigner}. Mock-up: no e-mail goes out.`,
+      );
     }
     input.value = "";
   });
   $("#dlg-invite").addEventListener("close", (e) => {
     const input = $("#ob-invite-email");
-    if (e.target.returnValue === "send") say(`Invitation ready for ${input.value}. Mock-up: no e-mail goes out.`);
+    const address = input.value.trim().toLowerCase();
+    if (e.target.returnValue === "send" && address) {
+      if (!state.invites.includes(address)) state.invites.push(address);
+      say(LIVE ? `Noted: we invite ${address} once you send this.` : `Invitation ready for ${address}. Mock-up: no e-mail goes out.`);
+    }
     input.value = "";
   });
 
   window.addEventListener("hashchange", () => {
+    if (LIVE && !document.documentElement.classList.contains("is-open")) return;
     const key = location.hash.slice(1);
     const i = key === "done" ? DONE : STEPS.findIndex((s) => s.key === key);
+    if (i === DONE && LIVE && furthest() !== DONE) return;
     if (i >= 0 && i !== state.current) show(i);
   });
 
@@ -847,7 +1097,17 @@
   renderLanguages();
   renderRhythm();
   renderVoices();
-  const startKey = location.hash.slice(1);
-  const startAt = startKey === "done" ? DONE : Math.max(STEPS.findIndex((s) => s.key === startKey), 0);
-  show(startAt, false);
+  if (!LIVE) {
+    show(startIndex(), false);
+  } else {
+    // A tenant's copy: the address of the request opens it, once per tab.
+    $(".ob-mock").textContent = "Test copy · nothing is charged";
+    state.account = remembered();
+    if (state.account) {
+      openZone(false);
+    } else {
+      $("#ob-gate").hidden = false;
+      $("#ob-gate-email").focus({ preventScroll: true });
+    }
+  }
 })();

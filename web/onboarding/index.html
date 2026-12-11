@@ -4,9 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
-<!-- The tenant this copy is for (build_pages.py sets it) and the welcome-zone service that plays
-     the voice samples (services/welcome-zone; empty = no samples). -->
+<!-- The tenant this copy is for, its name and slug (build_pages.py sets both), and the
+     welcome-zone service (services/welcome-zone: voice samples, access, sending; empty = none).
+     No slug = the mock-up: no access check, nothing sent. -->
 <meta name="rudi-org" content="Example Clinic">
+<meta name="rudi-slug" content="">
 <meta name="rudi-samples" content="https://sw4zdicudutyd2euxdj474r4ka0sgnem.lambda-url.eu-central-1.on.aws">
 <title>Welcome zone · Rudi</title>
 <link rel="icon" href="../brand/assets/favicon.png">
@@ -15,8 +17,10 @@
 <script src="onboarding.js" defer></script>
 <!--
   The welcome zone: a tenant's onboarding, six short steps (docs/onboarding/welcome-zone.md).
-  MOCK-UP: every value is filled in already, nothing is saved or sent; only the voice samples are
-  fetched, from our EU service. The live zone is at www.meetrudi.eu/onboarding/{tenant-slug}/.
+  Every value is filled in already. This file, unbuilt, is the MOCK-UP: nothing is saved or sent;
+  only the voice samples are fetched, from our EU service. A tenant's copy (build_pages.py, with
+  rudi-slug) first asks for the e-mail address the clone was requested with, and the last step
+  sends the answers to that service, which stores them with the tenant and tells the cockpit.
 -->
 </head>
 <body>
@@ -110,6 +114,19 @@
 </header>
 
 <main class="ob-wrap" id="main">
+
+  <!-- 0 The way in (a tenant's copy only): the address the clone was requested with -->
+  <form class="ob-gate" id="ob-gate" hidden>
+    <h1 class="ob-h1" id="h-gate" tabindex="-1">Hello, <span class="r-under" data-org>Example Clinic</span>.</h1>
+    <p class="ob-lead">Enter the e-mail address you requested Rudi with.</p>
+    <div class="r-field">
+      <label class="r-label" for="ob-gate-email">E-mail address</label>
+      <input class="r-input" id="ob-gate-email" type="email" required maxlength="254" autocomplete="email" autocapitalize="off" spellcheck="false" aria-describedby="ob-gate-msg">
+      <p class="r-error">Fill in an e-mail address.</p>
+    </div>
+    <button class="r-btn" type="submit">Open the welcome zone <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+    <p class="ob-msg" id="ob-gate-msg" role="status"></p>
+  </form>
 
   <!-- 1 Welcome -->
   <form class="ob-step" id="step-welcome" data-step="welcome" novalidate>
@@ -373,11 +390,13 @@
       <button class="ob-link" type="button" data-back><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
       <button class="r-btn" type="submit">Confirm and send <svg class="ob-i"><use href="#i-check"/></svg></button>
     </div>
+    <p class="ob-msg" id="ob-send-msg" role="status"></p>
   </form>
 
   <!-- Done -->
   <section class="ob-step" id="step-done" hidden>
     <h1 class="ob-h1" id="h-done" tabindex="-1">All set. <span class="r-under">Over to us.</span></h1>
+    <p class="ob-sent"><span class="ob-tag ob-tag--ok" id="ob-sent-tag"><svg class="ob-i ob-i--sm"><use href="#i-check"/></svg>Sent</span><span id="ob-sent-text"></span></p>
     <ol class="ob-next">
       <li><svg class="ob-i ob-i--lg"><use href="#i-shield"/></svg><strong>We check</strong><small>2 working days</small></li>
       <li><svg class="ob-i ob-i--lg"><use href="#i-spark"/></svg><strong>Rudi trains</strong><small>1–2 weeks</small></li>

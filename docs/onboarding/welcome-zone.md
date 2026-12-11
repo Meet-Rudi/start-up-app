@@ -1,10 +1,13 @@
 # Welcome zone: a tenant's onboarding
 
-> Status: design (2026-12-09), with the user's decisions of 2026-12-10 (§9). The design has five
-> parts: a mock-up in HTML (`web/onboarding/`), the data model
-> (`db/migrations/0005_tenant_onboarding.sql`), the voice-sample service
-> (`services/welcome-zone`), the cockpit's invitation (`services/cockpit/src/onboarding.py`), and
-> this note. Nothing saves a case yet, and the cockpit doesn't know the Onboarding stage yet (§8).
+> Status: design (2026-12-09), with the user's decisions of 2026-12-10 (§9), and its first
+> working part (2026-12-10). The parts: the page (`web/onboarding/`), the data model
+> (`db/migrations/0005_tenant_onboarding.sql`), the zone's service (`services/welcome-zone`:
+> voice samples, the way in, sending), the cockpit's invitation and its Onboarded move
+> (`services/cockpit`), and this note. A tenant's copy now opens for the e-mail address of the
+> request (§3) and sends its answers, which are stored with the tenant; the cockpit then moves
+> the tenant to Onboarded and tells the team (§7). Steps are not saved one by one yet, and
+> nothing writes the onboarding case of 0005 yet (§8).
 
 ## 1. Why
 
@@ -56,7 +59,17 @@ would break stored records.
   the representative, as an `access_control_invitations` row with the `tenant-admin` role, is a
   later switch (§8). The code is `services/cockpit/src/onboarding.py`, deployed; it sits on
   branch `feat/onboarding-invite` until the cockpit's branch reaches main.
-- From step 6 they can invite a colleague, for example the person who may sign.
+- **The way in** (decision of 2026-12-10): a tenant's copy opens on one short screen that asks
+  for the e-mail address the clone was requested with. Only that address opens the zone, and
+  only that address may send it: the page asks the zone's service (`POST /access`), which asks
+  the cockpit, which compares it with the request. Every other address gets the same answer
+  ("That address doesn't match the request…"). The page keeps the address for the browser tab
+  only (`sessionStorage`), and the service checks it again when the zone is sent. Later a
+  verified secret or a one-time code by WhatsApp takes its place; the check is one function
+  (`has_access` in `services/welcome-zone/src/app.py`), so the routes and the page stay (§8).
+- From step 6 they can invite a colleague, for example the person who may sign. For now the
+  colleague's address is sent with the answers (`colleague_invites`) for the Rudi team to act
+  on; the colleague can't open the zone with their own address until the way in changes (§8).
 - The zone is per tenant and per clone: one case per clone (`UNIQUE (tenant_id, clone_id)`).
 - Progress is saved per step, so they can stop and come back ("Finish later").
 
@@ -149,12 +162,38 @@ record last.
 
 Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, target: the case).
 
-## 7. The mock-up
+## 7. The page, sending, and the mock-up
 
 - `web/onboarding/index.html`, `onboarding.css`, `onboarding.js`: plain HTML and CSS on
-  `web/brand/rudi-brand.css`, with JavaScript only for the step flow, previews, samples and
-  summary. The icons and flags are an inline SVG sprite in the page. The tenant's name comes from
-  the page's `rudi-org` meta tag; nothing is saved or sent; the card is a read-only test card.
+  `web/brand/rudi-brand.css`, with JavaScript only for the step flow, previews, samples, the way
+  in, sending and the summary. The icons and flags are an inline SVG sprite in the page. The
+  tenant's name comes from the page's `rudi-org` meta tag, its slug from `rudi-slug`, and the
+  zone's service from `rudi-samples`. The card is a read-only test card.
+- **Two modes.** With a slug (a tenant's copy, built by `build_pages.py`) the page opens on the
+  way in (§3) and its last step sends. Without one (`web/onboarding/index.html` as it is) it is
+  the mock-up: no way in, and nothing is saved or sent.
+- **Sending** (decision of 2026-12-10). "Confirm and send" in step 6 posts every choice as one
+  JSON object (`answers()` in onboarding.js) to the zone's service (`POST /submit`), with the
+  slug and the address that opened the zone. The service checks the address again, then stores
+  the answers with the tenant, in the EU data bucket at
+  `tenants/{slug}/onboarding/submissions/{YYYYMMDDTHHMMSSZ}_{onb_…}.json` as
+  `{"id", "slug", "submitted_at", "answers"}`: without the address, and without anything that
+  looks like a card number (only the provider's token, brand, last four and expiry may ever be
+  kept). Then it tells the cockpit (`onboarding_complete`, naming the stored object), which
+  moves the tenant to the stage **Onboarded** and mails the team a short notice. The page shows
+  Done with "Sent"; if the sending fails it stays on step 6 with a message and keeps everything
+  entered, and the button is off while it sends. Sending again stores a new object.
+- **The answers:** `version`; `character` (`review`: confirmed or change_asked, and the change
+  request in their words); `languages` (`locales`, `primary`); `first_contact`;
+  `first_messages` (per language: the phrase key or `own`, and the text as shown); `rhythm`
+  (`days`, `hours`, `check_ins_per_week`, `when_quiet` with the hours, window, effective times
+  and the number of nudges, and `nudges` per language with their texts); `get_to_know`;
+  `voices` (per language with calls); `plan` (as offered); `billing`; `card` (test: provider,
+  brand, last four, expiry); `spending_limit`; `agreements` (each document's key, version,
+  SHA-256 (null until the final texts, §8), accepted, ticked or signed copy; the DPA signer;
+  the role; the authority confirmed); `colleague_invites`.
+- **Days** are chips you can tick: a chosen day is filled with a check before its name, a day
+  left out is an outline (product owner's feedback of 2026-12-10).
 - **Video:** a short placeholder (`web/onboarding/media/`), rendered from the storyboard in
   `web/onboarding/media-src/` until the real launch video is recorded (§8).
 - **Voice samples:** each voice says the same sentence, recorded on a real call from Rudi's
@@ -164,19 +203,22 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
   `meetrudi-internal-prod-welcome-zone`, its Function URL in the page's `rudi-samples` meta tag)
   for a sample when someone presses play, and plays it from memory; the bucket stays private.
   The line-up is `services/welcome-zone/src/voices.json`, the seed for `registry_voices`.
-- View locally: `python -m http.server 8771 --bind 127.0.0.1 --directory web`, then open
-  `http://127.0.0.1:8771/onboarding/index.html`.
+- View the mock-up locally: `python -m http.server 8771 --bind 127.0.0.1 --directory web`, then
+  open `http://127.0.0.1:8771/onboarding/index.html`.
 - Pages copy: `python web/onboarding/build_pages.py --slug healthiest --name "Healthiest"` builds
-  `site/onboarding/healthiest/` (the default). Its CSP allows the page's own files, the sample
-  service's origin and `blob:` audio, nothing else; it goes live when `site/` reaches main. A
-  tenant's invitation links to its own copy, so build one per slug until a service serves the zone.
+  `site/onboarding/healthiest/` (the default), with `rudi-org` and `rudi-slug` set. Its CSP
+  allows the page's own files, the zone's service origin (samples, the way in, sending) and
+  `blob:` audio, nothing else; the build fails if the copy lacks its slug or the CSP that
+  origin. It goes live when `site/` reaches main. A tenant's invitation links to its own copy,
+  so build one per slug until a service serves the zone.
 
 ## 8. Follow-ups (not done in this design step)
 
-1. **Cockpit:** add Onboarding (number 8) to `STAGES`, `TARGETS` and `CRITERIA` in
-   `services/cockpit/src/registry.py`, and the moves in §2 to cockpit.md §2.
-   The invitation goes to the team for now (§3); sending it straight to the representative is
-   a switch to make once the zone saves cases.
+1. **Cockpit:** the Onboarded stage and the two operations the zone's service invokes
+   (`onboarding_access`, `onboarding_complete`, with a Lambda permission for
+   `meetrudi-lambda-runner`) are the cockpit's side of the sending (§7). Still to do: the
+   Onboarding stage and moves of §2 in `registry.py` and cockpit.md §2, and the invitation
+   straight to the representative instead of the team's address (§3), now that the zone is sent.
 2. **Edge.** *Done* ([edge.md](../platform/edge.md) §5): `cadence.days`; the re-engagement
    policy `re_engagement` (after 1–14 days, a window inside the contact hours and 08:00–21:00,
    at most 0–5 nudges, then wait; nudges replace check-ins while someone is quiet); at most one
@@ -191,8 +233,8 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
    - The zone's service (item 8) writes these keys when a case is confirmed (§6).
    - Check-in calls keep their own days (`voice.json`, Monday to Friday by default) and do not
      read `cadence.days`. Either the zone sets both, or the call placer intersects the two.
-   - The four templates are created in Twilio, approved by Meta, and set per language
-     (`templates --purpose first_touch|re_engagement`).
+   - The four templates were created in Twilio and submitted to Meta on 2026-12-11 (edge.md §5);
+     once approved, set them per language (`templates --purpose first_touch|re_engagement`).
    - One nudge template per language today. The library's other nudges, and a tenant's own,
      need a rotation rule.
    - A re-import leaves a known person's consent as it is. A change of their calls consent goes
@@ -207,14 +249,22 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
 4. **Payment provider (Prime Directive 3):** a new sub-processor; choose an EU-hosted provider
    under a DPA (cockpit.md §6, question 4) before the card step leaves test mode.
 5. **Legal texts:** the final terms, DPA, acceptable-use policy and sub-processor list, stored
-   under `platform/legal/`, with the PDF evidence per acceptance.
+   under `platform/legal/`, with the PDF evidence per acceptance. Until then the page sends each
+   document's version with `sha256: null` (§7).
 6. **Video:** record the real launch video (with chapters and a text version) in place of the
    placeholder. Voice samples are done (§7); a new voice needs a row in `voices.json` and
    `python services/welcome-zone/record_voice_samples.py --only <voice_key>`.
 7. **The zone's own strings:** move into the i18n catalogue; the zone itself in Dutch, French and
    German.
-8. **The service behind it:** an internal-plane API that reads and writes the case through
-   `TenantBound`, sends the invitations, and publishes the confirmed choices (§6).
+8. **The service behind it:** `services/welcome-zone` now plays the samples, checks the way in
+   and stores the sent answers in S3 (§7). Still to do: save each step as it is done ("Finish
+   later"), read and write the `onboarding_cases` row through `TenantBound` from the stored
+   answers, send the invitations (a colleague's from step 6 included), and publish the confirmed
+   choices (§6).
+9. **The way in:** replace the request's e-mail address by a verified secret or a one-time code
+   by WhatsApp (decision of 2026-12-10), in `has_access` alone; give an invited colleague their
+   own way in; and limit the tries per address and per source before the zone serves more than
+   the test tenant (today the Function URL is public and only the address is asked).
 
 ## 9. Decisions (2026-12-10)
 
