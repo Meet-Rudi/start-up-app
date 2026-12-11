@@ -56,6 +56,11 @@ Parameters:
   OnboardingNotifyCc:
     Type: String
     Default: ""
+  # The tenant edge's admin function, invoked by the Enable step (src/enable.py); the edge
+  # stack's AdminCockpitInvoke lets this function's role in.
+  EdgeAdminFunction:
+    Type: String
+    Default: "meetrudi-tenant-prod-pool-edge-whatsapp-admin"
   # admin.meetrudi.eu (USER-TODO #8). Both empty: no custom domain, only the Function URL.
   CustomDomain:
     Type: String
@@ -122,6 +127,7 @@ Resources:
           ONBOARDING_URL: !Ref OnboardingUrl
           ONBOARDING_NOTIFY_TO: !Ref OnboardingNotifyTo
           ONBOARDING_NOTIFY_CC: !Ref OnboardingNotifyCc
+          EDGE_ADMIN_FUNCTION: !Ref EdgeAdminFunction
           # The address in the hourly check's mails (no request to take it from).
           COCKPIT_LINK: !If [HasDomain, !Sub "https://${CustomDomain}/", !Ref PagesUrl]
       # The AI services' credits and limits, every hour (limits.py). A SAM Schedule event makes
@@ -151,7 +157,9 @@ Resources:
   # allow lambda:InvokeFunction on it; this resource-based permission lets the role in without a
   # console IAM change. A Lambda permission, not an IAM resource (CLAUDE.md §7). The Function URL
   # cannot send these events (they carry no requestContext). Every Lambda on that shared role can
-  # now invoke the cockpit; narrow the principal when the welcome zone gets its own role.
+  # now invoke the cockpit; narrow the principal when the welcome zone gets its own role. The
+  # cockpit also invokes itself through it, asynchronously, for the Enable step's automatic run
+  # ({"enable_auto": ...}, src/enable.py).
   WelcomeZoneInvoke:
     Type: AWS::Lambda::Permission
     Properties:

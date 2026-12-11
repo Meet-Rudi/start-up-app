@@ -20,6 +20,7 @@ from audit import Audit
 from auth import PERMISSIONS, ROLES, Accounts, AuthError
 from awsreads import AwsReads
 from catalogue import CATEGORIES, clone_usage, cm_clone, data_file, manifests
+from enable import READABLE_STAGES, EnableError, Enabling
 from escalations import AUDIT_ACTIONS, Escalations
 from limits import COOLDOWN_SECONDS, Limits, LimitsError
 from live import LIVE_SERVICES, LiveError, LiveService
@@ -187,6 +188,8 @@ class Cockpit:
         onboarding_url: str = "",
         notify_to: str | list[str] = "",
         notify_cc: str | list[str] = "",
+        edge_invoke: Any = None,
+        self_invoke: Any = None,
     ) -> None:
         self.docs = docs
         self.accounts = accounts
@@ -206,6 +209,17 @@ class Cockpit:
         self.prospects = Prospects(docs, clock)
         # Escalations a tenant's Rudi recorded (escalations.py): counted, listed and moved on.
         self.escalations = Escalations(docs, clock)
+        # Enabling a tenant after its welcome zone (enable.py): the checklist, Apply, templates,
+        # test codes, the smoke test and Automate. The edge's admin function is invoked
+        # directly (edge_invoke); self_invoke starts the automatic run asynchronously.
+        self.enabling = Enabling(
+            docs,
+            self.registry,
+            self.audit,
+            clock,
+            edge_invoke=edge_invoke,
+            self_invoke=self_invoke,
+        )
         self.aws = AwsReads(client_factory, docs, clock)
         # AI services' credits and limits (limits.py): read by the hourly check and "Check now",
         # shown on Channels and AI, mailed to the super-admins near their levels.
@@ -453,6 +467,7 @@ class Cockpit:
             "compliance": (self.p_compliance, "compliance.read"),
             "access": (self.p_access, "audit.read"),
             "platform": (self.p_platform, "platform.read"),
+            "enable": (self.p_enable, "enable.read"),
         }.get(name)
         if fn is None:
             raise BadRequest("No such page.", 404)
@@ -861,6 +876,12 @@ class Cockpit:
             "clone": None,
             "live": None,
             "money": None,
+            # The Enable tab (its page, "enable", reads the edge only when it is opened).
+            "enable": {
+                "available": t["stage"] in READABLE_STAGES
+                and self._can(me, "enable.read"),
+                "writable": t["stage"] == 8 and self._can(me, "enable.manage"),
+            },
         }
         if t["slug"] == "cm":
             try:
@@ -1430,7 +1451,14 @@ class Cockpit:
             raise BadRequest("Unknown action.")
         try:
             return handler(me, body)
-        except (RegistryError, MoneyError, LiveError, AuthError, LimitsError) as e:
+        except (
+            RegistryError,
+            MoneyError,
+            LiveError,
+            AuthError,
+            LimitsError,
+            EnableError,
+        ) as e:
             raise BadRequest(e.message, e.status) from e
         except Conflict as e:
             raise BadRequest(
@@ -1874,7 +1902,106 @@ class Cockpit:
                 "not_mailed": mail["why"],
             },
         )
-        return {"ok": True, "moved": moved, "stage": stage, "mailed": mail["mailed"]}
+        out: dict[str, Any] = {
+            "ok": True,
+            "moved": moved,
+            "stage": stage,
+            "mailed": mail["mailed"],
+        }
+        # Automate on: that exact submission is applied by an asynchronous run (enable.py).
+        # Off: nothing more happens and the answer is as it always was.
+        try:
+            auto = self.enabling.on_complete(self.registry.tenant(t["id"]), key)
+        except Exception as e:  # noqa: BLE001 - never fails the send
+            print(f"enable.on_complete failed error={type(e).__name__}")
+            auto = None
+        if auto is not None:
+            out["enabling"] = auto
+        return out
+
+    def run_enable_auto(self, slug: str, submission: str) -> dict[str, Any]:
+        """{"enable_auto": {"slug", "submission"}}: the automatic run this function started for
+        itself (handler.py; never the web)."""
+        slug = str(slug or "").strip().lower()
+        if not SLUG_RE.match(slug) or len(slug) > 40:
+            return {"ok": False, "why": "bad_slug"}
+        try:
+            out = self.enabling.run_auto(slug, str(submission or ""))
+        except RegistryError:
+            return {"ok": False, "why": "no_tenant"}
+        print(
+            "enable.auto slug={} ok={} why={}".format(
+                _log_slug(slug), str(out.get("ok")).lower(), out.get("why", "-")
+            )
+        )
+        return out
+
+    # ---- enabling a tenant (enable.py)
+    def p_enable(self, me: dict[str, Any], q: dict[str, str]) -> dict[str, Any]:
+        t = self._tenant(q.get("slug") or q.get("id") or "")
+        try:
+            return self.enabling.page(
+                t,
+                can_manage=self._can(me, "enable.manage"),
+                can_automate=self._can(me, "enable.automate"),
+                names=self._names(),
+            )
+        except EnableError as e:
+            raise BadRequest(e.message, e.status) from e
+
+    def a_enable_preview(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "enable.manage")
+        return self.enabling.preview(self._tenant(str(b.get("tenant_id", ""))))
+
+    def a_enable_apply(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "enable.manage")
+        base = b.get("base")
+        if not isinstance(base, dict):
+            raise BadRequest("Look at the diff first; Apply confirms what it showed.")
+        t = self._tenant(str(b.get("tenant_id", "")))
+        out = self.enabling.apply(
+            me, t, base=base, may_set_budget=self._can(me, "money.manage")
+        )
+        return {**out, "toast": f"Applied: {out['changed']} setting(s) changed"}
+
+    def a_enable_submit(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "enable.manage")
+        t = self._tenant(str(b.get("tenant_id", "")))
+        out = self.enabling.submit_template(me, t, str(b.get("slot", "")))
+        return {**out, "toast": "Sent to Meta for approval"}
+
+    def a_enable_codes(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "enable.manage")
+        t = self._tenant(str(b.get("tenant_id", "")))
+        try:
+            count = int(b.get("count", 0))
+        except (TypeError, ValueError) as e:
+            raise BadRequest("Give a number of codes.") from e
+        return self.enabling.issue_codes(me, t, count, str(b.get("locale") or ""))
+
+    def a_enable_smoke(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "enable.manage")
+        t = self._tenant(str(b.get("tenant_id", "")))
+        out = self.enabling.smoke(me, t)
+        verdict = "passed" if out["passed"] else "failed"
+        return {**out, "toast": f"Test conversation {verdict} ({out['turns']} turn(s))"}
+
+    def a_enable_alerts(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "enable.manage")
+        t = self._tenant(str(b.get("tenant_id", "")))
+        out = self.enabling.set_alerts(me, t, b)
+        return {**out, "toast": "Alerts saved"}
+
+    def a_enable_automate(
+        self, me: dict[str, Any], b: dict[str, Any]
+    ) -> dict[str, Any]:
+        self._need(me, "enable.automate")
+        on = b.get("on") is True
+        out = self.enabling.set_automate(me, on, _reason(b, required=on))
+        return {
+            **out,
+            "toast": "Automatic enabling is on" if on else "Automatic enabling is off",
+        }
 
     # ---- war room
     def _live_for(self, b: dict[str, Any]) -> tuple[dict[str, Any], LiveService]:

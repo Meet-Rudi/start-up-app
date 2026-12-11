@@ -27,6 +27,10 @@ Lambda (stack meetrudi-internal-prod-welcome-zone, role meetrudi-lambda-runner, 
 template's WelcomeZoneInvoke permission): may an address open a tenant's welcome zone, and the
 tenant sent it (Shaping → Onboarded, a notice to the team).
 
+{"enable_auto": {...}} is this function invoking itself asynchronously after such a send while
+automatic enabling is on (enable.py): the submission applied, the tenant's own texts sent to
+Meta. The cockpit reaches the edge's admin function (EDGE_ADMIN_FUNCTION) by direct invoke.
+
 On its own origin the session token travels only in a `__Host-` cookie (HttpOnly, Secure,
 SameSite=Strict). Every POST must carry `X-Cockpit: 1` and JSON, and a cross-site Origin is
 refused: a page elsewhere cannot act with somebody's session.
@@ -53,6 +57,8 @@ import boto3
 from app import BadRequest, Cockpit, Forbidden
 from auth import ACCOUNTS_KEY, Accounts, AuthError, SesMailer, admins_from_env
 from awsreads import AwsReads
+from enable import lambda_invoker
+from rudi_platform.naming import tenant_name
 from s3docs import Conflict, Docs
 
 REGION = os.environ.get("AWS_REGION", "eu-central-1")
@@ -93,12 +99,55 @@ SECURITY = {
 
 _clients: dict[str, Any] = {}
 
+# The edge's admin function, invoked by the Enable step (enable.py; the edge stack lets this
+# function's role in). The name is built by rudi_platform.naming unless the stack sets it.
+EDGE_ADMIN_FUNCTION = os.environ.get("EDGE_ADMIN_FUNCTION", "") or tenant_name(
+    "prod", "pool", "edge-whatsapp-admin"
+)
+# One answer within the function's 30 seconds, never retried: a retry could submit a template
+# or issue codes twice.
+EDGE_READ_TIMEOUT_S = 25
+
 
 def client(name: str, region: str = "") -> Any:
     key = f"{name}@{region or REGION}"
     if key not in _clients:
         _clients[key] = boto3.client(name, region_name=region or REGION)
     return _clients[key]
+
+
+def _edge_client() -> Any:
+    if "edge-lambda" not in _clients:
+        try:
+            from botocore.config import Config
+
+            config = Config(
+                read_timeout=EDGE_READ_TIMEOUT_S,
+                connect_timeout=5,
+                retries={"max_attempts": 0},
+            )
+            _clients["edge-lambda"] = boto3.client(
+                "lambda", region_name=REGION, config=config
+            )
+        except ImportError:  # tests: the stub boto3
+            _clients["edge-lambda"] = boto3.client("lambda", region_name=REGION)
+    return _clients["edge-lambda"]
+
+
+def edge_invoke(payload: dict[str, Any]) -> Any:
+    return lambda_invoker(_edge_client(), EDGE_ADMIN_FUNCTION)(payload)
+
+
+def self_invoke(event: dict[str, Any]) -> None:
+    """This function, asynchronously, with `event` (the Enable step's automatic run)."""
+    name = os.environ.get("AWS_LAMBDA_FUNCTION_NAME", "")
+    if not name:
+        raise RuntimeError("not running as a Lambda function")
+    client("lambda").invoke(
+        FunctionName=name,
+        InvocationType="Event",
+        Payload=json.dumps(event).encode("utf-8"),
+    )
 
 
 def _resp(
@@ -253,6 +302,8 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
         onboarding_url=os.environ.get("ONBOARDING_URL", "").strip(),
         notify_to=os.environ.get("ONBOARDING_NOTIFY_TO", ""),
         notify_cc=os.environ.get("ONBOARDING_NOTIFY_CC", ""),
+        edge_invoke=edge_invoke,
+        self_invoke=self_invoke,
     )
 
 
@@ -306,6 +357,20 @@ def onboarding_complete(params: dict[str, Any]) -> dict[str, Any]:
         )
     except Exception as e:  # noqa: BLE001 - the caller reads the outcome and may send again
         print(f"onboarding.complete_invoke failed error={type(e).__name__}")
+        return {"ok": False, "error": type(e).__name__}
+
+
+def enable_auto(params: dict[str, Any]) -> dict[str, Any]:
+    """{"enable_auto": {"slug", "submission"}}: the Enable step's automatic run, started by this
+    function for itself after a welcome-zone send with Automate on (app.Cockpit.onboarding_
+    complete). Direct invoke only, like the events above. Answers ids and counts only."""
+    try:
+        _accounts, cockpit = build({})
+        return cockpit.run_enable_auto(
+            str(params.get("slug", "")), str(params.get("submission", ""))
+        )
+    except Exception as e:  # noqa: BLE001 - an async run: no retry storm, the page shows it
+        print(f"enable.auto_invoke failed error={type(e).__name__}")
         return {"ok": False, "error": type(e).__name__}
 
 
@@ -385,6 +450,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         event.get("onboarding_complete"), dict
     ):
         return onboarding_complete(event["onboarding_complete"])
+    if "requestContext" not in event and isinstance(event.get("enable_auto"), dict):
+        return enable_auto(event["enable_auto"])
     out = _route(event)
     origin = _pages(event)
     if origin and (event.get("rawPath") or "").startswith("/api/"):

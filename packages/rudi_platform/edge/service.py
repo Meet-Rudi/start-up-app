@@ -2147,6 +2147,7 @@ class AdminService:
             }
         except SettingsError as e:
             report["identity"] = {"present": False, "problems": e.problems}
+        report["clone"] = _clone_facts(slug)
         routes = self.routes.for_tenant(slug)
         report["route"] = {
             "present": bool(routes),
@@ -2344,6 +2345,25 @@ def _arg(event: Mapping[str, Any], name: str) -> str:
     if not value:
         raise AdminError("missing_argument", f"{name} is required")
     return value
+
+
+def _clone_facts(slug: str) -> dict[str, Any]:
+    """What the tenant's module (packages/rudi_tenants/{slug}.py, as deployed with this edge)
+    fixes: its languages and check-in hours (the cockpit's Enable step compares the tenant's
+    choices with them). {"present": False} when the edge has no module for the slug."""
+    try:
+        import rudi_tenants
+
+        mod = rudi_tenants.module(slug)
+    except Exception:  # noqa: BLE001 - absent or unreadable: the same answer
+        return {"present": False}
+    hours = tuple(getattr(mod, "CHECK_IN_HOURS", ()) or ())
+    return {
+        "present": True,
+        "locales": [str(x) for x in getattr(mod, "LOCALES", ()) or ()],
+        "check_in_hours": [str(h) for h in hours] if len(hours) == 2 else None,
+        "timezone": str(getattr(mod, "TIMEZONE", "") or ""),
+    }
 
 
 def _content_current(slug: str, content_hash: str) -> bool | None:

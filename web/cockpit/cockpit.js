@@ -675,6 +675,8 @@
       "tenant.update": "changed a tenant", "tenant.criterion": "ticked a criterion", "tenant.dpa": "set a DPA state",
       "request.review": "reviewed a request", "request.decline": "declined a request", "request.contact_viewed": "viewed a requester's contact details",
       "onboarding.invite": "sent an onboarding invitation", "onboarding.complete": "received a tenant's welcome zone",
+      "enable.apply": "applied a tenant's choices", "enable.template.submit": "sent a tenant's template to Meta", "enable.automate.on": "turned automatic enabling on", "enable.automate.off": "turned automatic enabling off",
+      "enable.codes.issue": "issued test codes", "enable.smoke": "ran a test conversation", "enable.alerts": "set a tenant's alerts",
       "conversation.pause": "paused Rudi for a person", "conversation.resume": "resumed Rudi for a person", "conversation.hand": "handed a conversation to the team", "conversation.hand_back": "handed a conversation back", "conversation.proactive_off": "stopped proactive messages for a person", "conversation.proactive_on": "restarted proactive messages for a person", "conversation.confirm_optout": "confirmed an opt-out", "feature.locked": "tried a function that is not enabled",
       "control.pause": "paused a tenant control", "control.resume": "resumed a tenant control",
       "route.enable": "switched a model on", "route.disable": "switched a model off", "route.up": "moved a model up", "route.down": "moved a model down",
@@ -839,7 +841,10 @@
       ${can("tenants.manage") ? `<button class="btn-quiet btn-quiet--small" type="button" data-act="edit">Edit details</button>` : ""}`;
     const waiting = r.waiting_move ? notice(`<b>Waiting for a second person:</b> move to ${esc(r.waiting_move.to_label)}, asked by ${esc(r.waiting_move.by_name || "someone")}.
       ${(r.waiting_move.mine && can("stage.move")) || (!r.waiting_move.mine && can("stage.approve")) ? ` <button class="r-btn r-btn--small" type="button" data-act="decide">${r.waiting_move.mine ? "Withdraw" : "Decide"}</button>` : ""}`, "live", "i-users") : "";
-    const tablist = [["overview", "Overview"], ["clone", "Clone"]];
+    const enable = d.enable && d.enable.available;
+    const tablist = [["overview", "Overview"]];
+    if (enable) tablist.push(["enable", "Enable"]);
+    tablist.push(["clone", "Clone"]);
     if (live) tablist.push(["use", "Utilisation"]);
     if (d.money) tablist.push(["billing", "Billing"]);
     if (d.escalations) tablist.push(["escalations", "Escalations", d.escalations.unavailable ? null : d.escalations.open + d.escalations.acknowledged]);
@@ -847,6 +852,7 @@
     const escT = { slug: t.slug, name: t.display_name };
     let body = "";
     if (tab === "overview") body = tenantOverview(d);
+    else if (tab === "enable" && enable) body = `<div id="enable"><p class="loading">Reading the edge and the tenant's choices…</p></div>`;
     else if (tab === "clone") body = tenantClone(d);
     else if (tab === "use") body = tenantUse(d);
     else if (tab === "billing") body = tenantBilling(d);
@@ -857,12 +863,14 @@
       ${waiting}${tabs("tenant", tablist, tab)}${body}</section>`;
     const root = $(".page", main);
     if (tab === "escalations" && d.escalations) bindEsc($("#esc", root), d.escalations, escT, q);
+    if (tab === "enable" && enable) loadEnable(root, t);
     root.addEventListener("click", (ev) => {
       const tb = ev.target.closest("[data-tab]");
       if (tb) { tabTo(tb.dataset.tab); return; }
       const a = ev.target.closest("[data-act]");
       if (!a) return;
       const k = a.dataset.act;
+      if (k.startsWith("en-")) { enableAct(k, a, t); return; }
       if (k === "follow") act("tenant.follow", { tenant_id: t.id, on: !followed }, { reload: false }).then(async () => { S.me = await api("/api/me"); refresh(); });
       if (k === "move") openStage({ id: t.id, name: t.display_name, stage: t.stage }, a.dataset.to ? +a.dataset.to : undefined);
       if (k === "decide") decideMove(r.waiting_move, t.display_name);
@@ -888,8 +896,9 @@
     const nc = d.next_criteria;
     const crit = nc ? `<p class="r-small r-muted mt">To move to ${esc(nc.label)}:</p><ul class="checks mt">${nc.criteria.map((c) => `<li><span class="ck ${c.met ? "ck--ok" : "ck--todo"}">${c.met ? icon("i-check") : ""}</span>
         <div><b>${esc(c.label)}</b><small>${c.met ? "Met" : "Not met"}${c.note ? " · " + esc(c.note) : ""}</small>
-        ${can("tenants.manage") && !["dpa", "budget"].includes(c.key) ? `<button class="link-btn" type="button" data-act="check" data-key="${esc(c.key)}" data-met="${c.met ? "0" : "1"}">${c.met ? "Mark not met" : "Mark met"}</button>` : ""}
-        ${c.key === "dpa" ? `<small>Set on the details below.</small>` : ""}${c.key === "budget" ? `<small>Set with Edit details.</small>` : ""}</div></li>`).join("")}</ul>
+        ${can("tenants.manage") && !["dpa", "budget", "enabled"].includes(c.key) ? `<button class="link-btn" type="button" data-act="check" data-key="${esc(c.key)}" data-met="${c.met ? "0" : "1"}">${c.met ? "Mark not met" : "Mark met"}</button>` : ""}
+        ${c.key === "dpa" ? `<small>Set on the details below.</small>` : ""}${c.key === "budget" ? `<small>Set with Edit details.</small>` : ""}
+        ${c.key === "enabled" ? `<small>Set by the Enable checklist${d.enable && d.enable.available ? ` <button class="link-btn" type="button" data-tab="enable">Open it</button>` : ""}.</small>` : ""}</div></li>`).join("")}</ul>
         <div class="panel__foot">${can("stage.move") ? `<button class="r-btn r-btn--small" type="button" data-act="move" data-to="${nc.to}">Move to ${esc(nc.label)}</button>` : ""}
         ${d.targets.filter((x) => x.to !== nc.to).map((x) => `<button class="link-btn" type="button" data-act="move" data-to="${x.to}">${esc(x.kind === "back" ? "Send back to " + x.label : x.kind === "fwd" ? "Move to " + x.label : x.label)}</button>`).join("")}</div>`
       : `<div class="panel__foot">${can("stage.move") ? d.targets.map((x) => `<button class="${x.kind === "resume" ? "r-btn r-btn--small" : "link-btn"}" type="button" data-act="move" data-to="${x.to}">${esc(x.label)} (${esc(KIND_LABEL[x.kind] || x.kind)})</button>`).join("") : ""}</div>`;
@@ -932,6 +941,218 @@
       ${panel("Personas", "OCEAN profiles.", personas)}
     </div></div>`;
   }
+
+  // ===================================================================== Enable (Onboarded)
+  // The checklist after the welcome zone (docs/platform/cockpit.md "Enabling a tenant"). Its page
+  // reads the edge, so it loads only when the tab is open. Commands are text to copy, never a
+  // button: the cockpit's role cannot run them.
+  const EN_STATE = {
+    ok: ["ok", "Done", "i-check"], todo: ["act", "To do", "i-arrow"], problem: ["alert", "Problem", "i-alert"],
+    wait: ["watch", "Waiting", "i-clock"], unknown: ["quiet", "Unknown", "i-lock"], off: ["quiet", "Not asked", ""],
+  };
+  const TPL_STATE = {
+    ok: ["ok", "Approved and set", "i-check"], set_next: ["watch", "Approved, set next", "i-clock"],
+    waiting: ["watch", "Waiting for WhatsApp", "i-clock"], submit: ["act", "Not submitted", "i-send"],
+    refused: ["alert", "Refused", "i-alert"], missing: ["alert", "No template", "i-alert"],
+    problem: ["alert", "Text problem", "i-alert"], unknown: ["quiet", "Unknown", "i-lock"],
+  };
+  const PURPOSE = { check_in: "Check-in", check_in_no_goal: "Check-in, no goal yet", first_touch: "First message", re_engagement: "Nudge when quiet" };
+  const enState = (map, s) => { const x = map[s] || ["quiet", s || "?", ""]; return status(x[0], x[1], x[2]); };
+  const enVal = (v) => {
+    if (v === null || v === undefined || v === "") return `<span class="dash">—</span>`;
+    if (Array.isArray(v)) return v.length ? esc(v.map((x) => (typeof x === "object" ? JSON.stringify(x) : x)).join(", ")) : `<span class="dash">none</span>`;
+    if (typeof v === "object") return `<span class="mono">${esc(JSON.stringify(v))}</span>`;
+    return esc(v);
+  };
+  const enCmds = (list) => (list || []).map((c) => `<div class="cmd"><code class="mono">${esc(c.text)}</code>${c.note ? `<small>${esc(c.note)}</small>` : ""}</div>`).join("");
+  const enProblems = (problems) => {
+    const keys = Object.keys(problems || {}).sort();
+    return keys.length ? `<ul class="en-problems">${keys.map((k) => `<li><b class="mono">${esc(k)}</b> ${esc((problems[k] || []).join(" "))}</li>`).join("")}</ul>` : "";
+  };
+
+  function enTemplates(rows, e) {
+    if (!rows || !rows.length) return "";
+    const body = rows.map((r) => {
+      const what = r.source === "library" ? `<span class="mono">${esc(r.name)}</span>`
+        : r.source === "own" ? `Own text${r.name ? ` <span class="mono">${esc(r.name)}</span>` : ""}` : `<span class="dash">no library template</span>`;
+      const notes = [
+        ...(r.problems || []), r.reason ? `WhatsApp: ${r.reason}` : "", r.submit_error ? `Submission: ${r.submit_error}` : "",
+        r.state === "submit" && r.source === "library" ? "Not submitted to WhatsApp yet." : "",
+      ].filter(Boolean);
+      const btn = r.action && e.can_manage ? `<button class="btn-quiet btn-quiet--small" type="button" data-act="en-submit" data-slot="${esc(r.slot)}">${icon("i-send")}Submit to Meta</button>` : "";
+      return `<tr><td><b>${esc(PURPOSE[r.purpose] || r.purpose)}</b></td><td>${esc(r.locale)}</td><td>${what}${notes.length ? `<small class="en-note">${esc(notes.join(" · "))}</small>` : ""}</td>
+        <td>${r.status ? esc(r.status) : `<span class="dash">—</span>`}</td><td>${enState(TPL_STATE, r.state)}</td><td class="num">${btn}</td></tr>`;
+    }).join("");
+    return `<div class="t-wrap mt"><table class="t"><thead><tr><th>Purpose</th><th>Language</th><th>Template</th><th>WhatsApp</th><th>State</th><th><span class="r-visually-hidden">Action</span></th></tr></thead><tbody>${body}</tbody></table></div>`;
+  }
+  function enCalls(i) {
+    const voices = Object.entries(i.voices || {});
+    if (!voices.length && !(i.days || []).length) return "";
+    return `<div class="kv mt">${voices.map(([loc, v]) => `<span><b>${esc(loc)}</b> ${esc(v.voice)} (${esc(v.provider)}, ${esc(v.language)})</span>`).join("")}
+      <span><b>Days</b> ${esc((i.days || []).join(", ") || "—")}</span><span><b>Hours</b> ${esc((i.window || []).join("–") || "—")}</span>
+      <span><b>Calls</b> ${i.enabled ? "on" : "off"}</span></div>`;
+  }
+  function enAction(i, e) {
+    if (!e.can_manage || !i.action) return "";
+    const k = i.action.kind;
+    if (k === "apply") return `<button class="r-btn r-btn--small" type="button" data-act="en-apply">See the diff and apply</button>`;
+    if (k === "alerts") return `<button class="btn-quiet btn-quiet--small" type="button" data-act="en-alerts">Set alerts</button>`;
+    if (k === "codes") return `<button class="btn-quiet btn-quiet--small" type="button" data-act="en-codes">Issue test codes</button>`;
+    if (k === "smoke") return `<button class="btn-quiet btn-quiet--small" type="button" data-act="en-smoke">Run a test conversation</button>`;
+    return "";
+  }
+  function enableBody(e) {
+    const au = e.automate || {};
+    const autoBody = au.on
+      ? `<p>${status("ok", "Automatic", "i-zap")} since ${esc(dayTime(au.since))}, by ${esc(au.by_name || "someone")}.</p>
+         <p class="panel__note">For every tenant in Onboarded, a welcome-zone send applies that submission's choices and sends the tenant's own texts to Meta. Calls are never switched on.</p>`
+      : `<p>${status("quiet", "Off")} A person applies the choices after seeing the diff, and submits each own text to Meta.</p>
+         ${au.since ? `<p class="panel__note">Off since ${esc(dayTime(au.since))}, by ${esc(au.by_name || "someone")}.</p>` : ""}`;
+    const autoBtn = !e.can_automate ? ""
+      : au.on ? `<button class="btn-quiet btn-quiet--small btn-quiet--danger" type="button" data-act="en-auto-off">Turn off</button>`
+      : `<button class="r-btn r-btn--small" type="button" data-act="en-auto-on">Automate from now on</button>`;
+    const sub = e.submission;
+    const ap = e.applied;
+    const facts = `<div class="kv">${sub ? `<span><b>Welcome zone</b> sent ${esc(dayTime(sub.submitted_at))}, <span class="mono">${esc(sub.id)}</span></span>` : "<span>No welcome-zone submission yet.</span>"}
+      ${ap ? `<span><b>Applied</b> ${esc(dayTime(ap.applied_at))}${ap.by ? `, by ${esc(ap.by)}` : ""}, <span class="mono">${esc(ap.submission_id)}</span></span>` : ""}
+      <span><b>Library</b> ${esc(e.library_version)}</span></div>`;
+    const open = e.items.filter((i) => i.required && i.state !== "ok");
+    const verdict = e.enabled
+      ? notice(`<b>Every required item is green.</b> The criterion “enabled” for Training is met; moving the stage stays a person's click.`, "", "i-check")
+      : notice(`<b>${plural(open.length, "required item")} open:</b> ${esc(open.map((i) => i.title).join(", "))}.`, "", "i-list");
+    const who = !e.writable ? notice("Read-only: the tenant has moved past Onboarded.", "", "i-lock")
+      : !e.can_manage ? notice("Your role reads this checklist; a super-admin acts on it.", "", "i-lock") : "";
+    const edge = e.edge && !e.edge.ok ? notice(`<b>The edge did not answer</b> (${esc(e.edge.error || "no answer")}). What it reports shows Unknown; look again in a moment.`, "act", "i-alert") : "";
+    const items = e.items.map((i) => `<li>
+        <div class="en-state">${enState(EN_STATE, i.state)}</div>
+        <div class="row__body"><p class="row__title">${esc(i.title)}${i.required ? "" : ` <span class="en-optional">(not required)</span>`}</p>
+          <p class="row__meta">${esc(i.detail)}</p>${enCmds(i.commands)}
+          ${i.key === "templates" ? enTemplates(i.rows, e) : ""}${i.key === "calls" ? enCalls(i) : ""}</div>
+        ${enAction(i, e) ? `<div class="row__act">${enAction(i, e)}</div>` : ""}</li>`).join("");
+    return `<div class="stack">
+      ${panel("Every tenant", "Automate from now on", autoBody, autoBtn)}
+      ${panel("Enable", "The checklist.", `${facts}<div class="stack mt">${verdict}${who}${edge}</div>
+        ${Object.keys(e.problems || {}).length ? `<p class="r-small mt"><b>Choices that cannot be written:</b></p>${enProblems(e.problems)}` : ""}
+        <ul class="rows en-items mt">${items}</ul>`)}
+    </div>`;
+  }
+  async function loadEnable(root, t) {
+    const box = $("#enable", root);
+    if (!box) return;
+    try {
+      const e = await api(`/api/page/enable?${new URLSearchParams({ slug: t.slug }).toString()}`);
+      S.enable = e;
+      box.innerHTML = enableBody(e);
+    } catch (err) {
+      box.innerHTML = `<div class="errbox">${esc(err.message)}</div>`;
+    }
+  }
+
+  async function enableApply(t) {
+    let pv;
+    try { pv = await act("enable.preview", { tenant_id: t.id }, { quiet: true, reload: false }); }
+    catch (e) { toast(e.message, true); return; }
+    const dlg = $("#dlg-apply");
+    const rows = pv.rows || [];
+    const sub = pv.submission || {};
+    $("#ap-eyebrow").textContent = `${t.display_name} · Enable`;
+    $("#ap-lead").textContent = `From the welcome zone sent ${dayTime(sub.submitted_at)}. ${rows.length ? "These changes are written to the tenant's edge configuration, after a copy of each file to its history." : "Nothing changes; Apply records the choices as applied."}`;
+    const table = rows.length ? `<div class="t-wrap"><table class="t"><thead><tr><th>File</th><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>${rows.map((r) =>
+      `<tr><td>${esc(r.file)}</td><td class="mono">${esc(r.key)}</td><td>${enVal(r.now)}</td><td>${enVal(r.after)}</td></tr>`).join("")}</tbody></table></div>` : "";
+    const set = (pv.templates_set || []).length ? `<p class="r-small mt">Templates set: ${esc(pv.templates_set.join(", "))}. A template is set only once WhatsApp approved it.</p>` : "";
+    const probs = Object.keys(pv.problems || {}).length ? `<p class="r-small mt"><b>Not written</b> (the edge's checks refused them):</p>${enProblems(pv.problems)}` : "";
+    const notes = (pv.notes || []).length ? `<ul class="en-problems">${pv.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : "";
+    $("#ap-body").innerHTML = `${table}${set}${probs}${notes}`;
+    $("#ap-err").hidden = true;
+    const form = $("#ap-form");
+    form.onsubmit = async (ev) => {
+      if (ev.submitter && ev.submitter.value === "cancel") return;
+      ev.preventDefault();
+      const btn = $("#ap-ok");
+      btn.disabled = true;
+      try {
+        await act("enable.apply", { tenant_id: t.id, base: pv.base });
+        dlg.close();
+      } catch (e) {
+        $("#ap-err").textContent = e.message;
+        $("#ap-err").hidden = false;
+      } finally { btn.disabled = false; }
+    };
+    dlg.showModal();
+  }
+  function enableAlerts(t, i) {
+    const a = i.action;
+    const fields = [
+      { name: "alert_email", label: "Alert e-mail", type: "email", help: "Where escalation alerts go. Empty keeps the address set now." },
+      { name: "alert_hours", label: "Alert hours", value: a.alert_hours, help: "Like 09:00-17:00. Empty for any hour." },
+    ];
+    a.locales.forEach((loc) => {
+      fields.push({ name: `team_name_${loc}`, label: `Team name (${loc})`, value: (a.team_name || {})[loc] || "", required: true, help: "How Rudi names the team when he hands over." });
+      fields.push({ name: `response_text_${loc}`, label: `Response time (${loc})`, value: (a.response_text || {})[loc] || "", required: true, help: "What Rudi says about when the team answers." });
+    });
+    formDialog({
+      eyebrow: `${t.display_name} · Enable`, title: "Alerts", ok: "Save", fields,
+      lead: "The team fills these in: who gets alerts, when, and the line Rudi says when he hands a person to the team.",
+      submit: (v) => {
+        const per = (f) => Object.fromEntries(a.locales.map((loc) => [loc, v[`${f}_${loc}`]]));
+        return act("enable.alerts", { tenant_id: t.id, alert_email: v.alert_email, alert_hours: v.alert_hours, team_name: per("team_name"), response_text: per("response_text") });
+      },
+    });
+  }
+  function enableCodes(t, i) {
+    const a = i.action;
+    formDialog({
+      eyebrow: `${t.display_name} · Enable`, title: "Issue test codes", ok: "Issue codes",
+      lead: "Each code admits one tester's WhatsApp number. The codes are shown once, to you, and stored nowhere.",
+      fields: [
+        { name: "count", label: "How many", type: "number", value: 3, min: 1, required: true, help: `1 to ${a.max}.` },
+        { name: "locale", label: "Language", type: "select", value: a.locales[0], options: a.locales.map((l) => [l, l]) },
+      ],
+      submit: async (v) => {
+        const out = await act("enable.codes", { tenant_id: t.id, count: parseInt(v.count, 10), locale: v.locale }, { quiet: true, reload: false });
+        setTimeout(() => showCodes(out.codes || [], t), 0);
+      },
+    });
+  }
+  function showCodes(codes, t) {
+    const dlg = $("#dlg-codes");
+    $("#cd-eyebrow").textContent = `${t.display_name} · Test access`;
+    $("#cd-list").innerHTML = codes.map((c) => `<li class="mono">${esc(c)}</li>`).join("");
+    $("#cd-copy").onclick = async () => {
+      try { await navigator.clipboard.writeText(codes.join("\n")); toast("Copied"); } catch (e) { toast("Copying is blocked here; select the codes instead.", true); }
+    };
+    dlg.onclose = () => { $("#cd-list").innerHTML = ""; refresh(); };
+    dlg.showModal();
+  }
+  async function enableAct(k, el, t) {
+    const e = S.enable;
+    if (!e) return;
+    const item = (key) => e.items.find((i) => i.key === key);
+    if (k === "en-apply") enableApply(t);
+    else if (k === "en-alerts") enableAlerts(t, item("alerts"));
+    else if (k === "en-codes") enableCodes(t, item("access"));
+    else if (k === "en-submit") {
+      el.disabled = true;
+      try { await act("enable.submit", { tenant_id: t.id, slot: el.dataset.slot }); } catch (err) { toast(err.message, true); el.disabled = false; }
+    } else if (k === "en-smoke") {
+      el.disabled = true;
+      toast("Running a test conversation on a made-up number…");
+      try { await act("enable.smoke", { tenant_id: t.id }); } catch (err) { toast(err.message, true); el.disabled = false; }
+    } else if (k === "en-auto-on") {
+      reasonDialog({
+        eyebrow: "Every tenant", title: "Automate from now on", ok: "Turn on",
+        lead: "From now on, a welcome-zone send applies that tenant's choices and sends its own texts to Meta, with no person looking at the diff first. Calls are never switched on. This holds for every tenant in Onboarded.",
+        submit: (v) => act("enable.automate", { on: true, reason: v.reason }),
+      });
+    } else if (k === "en-auto-off") {
+      reasonDialog({
+        eyebrow: "Every tenant", title: "Turn automatic enabling off", ok: "Turn off", required: false,
+        lead: "A person applies each tenant's choices again, after seeing the diff.",
+        submit: (v) => act("enable.automate", { on: false, reason: v.reason }),
+      });
+    }
+  }
+
   function tenantUse(d) {
     const l = d.live;
     const v = l.volume;

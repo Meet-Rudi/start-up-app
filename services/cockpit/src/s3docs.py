@@ -75,6 +75,36 @@ class Docs:
         data, _ = self.get(key)
         return default if data is None else data
 
+    def raw(self, key: str) -> tuple[bytes | None, str | None]:
+        """(the object's bytes, etag), or (None, None) when it does not exist."""
+        try:
+            obj = self.s3.get_object(Bucket=self.bucket, Key=key)
+        except Exception as e:
+            if _missing(e):
+                return None, None
+            raise
+        return obj["Body"].read(), obj.get("ETag")
+
+    def copy_once(self, key: str, body: bytes) -> None:
+        """Write `body` to `key` only if nothing is there yet (a history copy is never
+        overwritten); Conflict when it is."""
+        kw: dict[str, Any] = {
+            "Bucket": self.bucket,
+            "Key": key,
+            "Body": body,
+            "ContentType": "application/json",
+        }
+        if self.conditional:
+            kw["IfNoneMatch"] = "*"
+        elif self.raw(key)[0] is not None:
+            raise Conflict(key)
+        try:
+            self.s3.put_object(**kw)
+        except Exception as e:
+            if _lost_race(e):
+                raise Conflict(key) from e
+            raise
+
     def put(
         self, key: str, data: Any, etag: str | None = None, create: bool = False
     ) -> None:

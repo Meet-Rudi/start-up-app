@@ -284,7 +284,8 @@ Resources:
               MaximumConcurrency: 3
 
   # Operator actions (list_templates, list_senders, set_sender_webhook, issue_codes,
-  # check_tenant). No URL: only a principal allowed lambda:InvokeFunction can call it.
+  # check_tenant, …). No URL: only a principal allowed lambda:InvokeFunction can call it
+  # (the operator's rudi-deployer, and the cockpit through AdminCockpitInvoke below).
   AdminFunction:
     Type: AWS::Serverless::Function
     DependsOn: AdminLogGroup
@@ -295,6 +296,20 @@ Resources:
       CodeUri: src/
       Timeout: 60
       Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+
+  # The cockpit's Enable step (meetrudi-internal-prod-cockpit, role meetrudi-lambda-runner)
+  # invokes the admin function directly: check_tenant, template_status, create_template with
+  # submit, issue_codes and simulate (docs/platform/cockpit.md "Enabling a tenant"). The
+  # console-made role may not allow lambda:InvokeFunction on it; this resource-based permission
+  # lets the role in without a console IAM change. A Lambda permission, not an IAM resource
+  # (CLAUDE.md §7). Every Lambda on that shared role can now invoke the admin function; narrow
+  # the principal when the cockpit gets its own role.
+  AdminCockpitInvoke:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref AdminFunction
+      Action: lambda:InvokeFunction
+      Principal: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
 
 Outputs:
   WebhookUrl:
