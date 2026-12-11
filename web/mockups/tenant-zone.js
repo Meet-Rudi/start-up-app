@@ -35,6 +35,7 @@
   const chip = (text, ic, cls = "") => `<span class="chip ${cls}">${ic ? icon(ic) : ""}${esc(text)}</span>`;
   const why = (text) => `<span class="why" title="Mock-up: why this is here">${icon("help")}${esc(text)}</span>`;
   const pad2 = (n) => String(n).padStart(2, "0");
+  const ago = (days) => (days === 0 ? "today" : days === 1 ? "yesterday" : `${days} days ago`);
 
   // ------------------------------------------------------------------ seeded random numbers
   function prng(seed) {
@@ -414,7 +415,7 @@
         "clone-designer": { name: "Elise D.", initials: "ED", title: "Digital health designer", email: "elise.d@wellmere.example", wa: null, channel: "email" },
         "tenant-operator": { name: "Karim B.", initials: "KB", title: "Member services", email: "karim.b@wellmere.example", wa: null, channel: "email" },
       },
-      env: "Live · version 4", nudge: "2,946 people talked with me this week. Two safety alerts wait for your team.",
+      env: "Live · version 4", nudge: "", // set from the generated people in data()
     },
   };
 
@@ -547,11 +548,12 @@
       const pickW = (pairs) => { let r = rnd() * pairs.reduce((s, p) => s + p[1], 0); for (const [v, w] of pairs) { r -= w; if (r < 0) return v; } return pairs[0][0]; };
       for (let i = 0; i < 3912; i++) {
         const n = 1000 + i;
-        const lastDays = rnd() < 0.753 ? Math.floor(rnd() * 7) : rnd() < 0.85 ? 7 + Math.floor(rnd() * 24) : 31 + Math.floor(rnd() * 50);
+        const joined = 1 + Math.floor(rnd() * 88); // live since 14 September
+        const lastDays = Math.min(joined, rnd() < 0.753 ? Math.floor(rnd() * 7) : rnd() < 0.85 ? 7 + Math.floor(rnd() * 24) : 31 + Math.floor(rnd() * 50));
         const r = rnd();
         const status = r < 0.012 ? "stopped" : r < 0.017 ? "paused" : lastDays < 7 ? "active" : "quiet";
         parts.push({ id: id("usr"), num: `+32 470 ${pad2(Math.floor(n / 10000))} ${pad2(Math.floor(n / 100) % 100)} ${pad2(n % 100)}`,
-          lang: pickW([["nl", 58], ["fr", 33], ["en", 9]]), joined: 1 + Math.floor(rnd() * 88), last: lastDays, phase: pickW(phases), week: Math.floor(rnd() * 3), status });
+          lang: pickW([["nl", 58], ["fr", 33], ["en", 9]]), joined, last: lastDays, phase: pickW(phases), week: Math.floor(rnd() * 3), status });
       }
       d.participants = parts;
       const kinds = [["safety", 5], ["asks-for-person", 5], ["medical-question", 3], ["unhappy", 1]];
@@ -598,7 +600,11 @@
       d.erasures = [[id("era"), parts[17].id, "Karim B.", "10 Dec", "waiting"], [id("era"), parts[901].id, "Lotte S.", "28 Nov", "done"], [id("era"), parts[2210].id, "Karim B.", "2 Nov", "done"]];
       d.alerts = { to: ["medisch-team@wellmere.example (shared inbox)"], hours: "Any hour for safety; others are recorded only", team: { nl: "het medisch team van Wellmere", fr: "l'équipe médicale de Wellmere", en: "Wellmere's medical team" }, when: { nl: "binnen 2 werkdagen", fr: "dans les 2 jours ouvrables", en: "within 2 working days" }, off: ["asks-for-person", "medical-question", "unhappy"] };
       d.metrics = { weeks: [640, 910, 1180, 1420, 1650, 1880, 2050, 2240, 2390, 2560, 2700, 2830, 2946], weekLabels: ["14 Sep", "21 Sep", "28 Sep", "5 Oct", "12 Oct", "19 Oct", "26 Oct", "2 Nov", "9 Nov", "16 Nov", "23 Nov", "30 Nov", "7 Dec"],
-        langs: [["nl", 2268, 1712, 0.66, 0.6], ["fr", 1291, 966, 0.61, 0.55], ["en", 353, 268, 0.63, 0.57]] };
+        langs: [["nl", 0.66, 0.6], ["fr", 0.61, 0.55], ["en", 0.63, 0.57]].map(([l, r, f]) => [l, parts.filter((x) => x.lang === l).length, parts.filter((x) => x.lang === l && x.status === "active").length, r, f]) };
+      // This week's bar, the overview and Rudi's note all use the generated people's count.
+      d.active = parts.filter((x) => x.status === "active").length;
+      d.metrics.weeks[d.metrics.weeks.length - 1] = d.active;
+      d.nudge = `${num(d.active)} people talked with me this week. Two safety alerts wait for your team.`;
       d.golive = [];
       d.feed = [["11 Dec 10:05", "Escalation recorded: safety (WhatsApp)."], ["11 Dec 09:55", "Karim B. acknowledged an escalation (safety)."], ["11 Dec 08:31", "Pieter V. signed in (e-mail code)."], ["10 Dec 16:20", "Karim B. asked to erase one person (era_…)."], ["10 Dec 11:00", "Version 5 moved to staging."]];
     }
@@ -706,7 +712,7 @@
     $$("[data-k]").forEach((el) => {
       const k = el.dataset.k;
       const v = { org: t.name, "zone-url": `app.meetrudi.eu/${t.slug}`, "plan-line": `${t.plan.name} plan · ${t.country}`, env: d.paused ? "Paused" : t.env,
-        initials: p.initials, me: p.name, role: ROLES[S.role].name, nudge: t.nudge, "mail-masked": maskMail(p.email), "wa-masked": p.wa ? maskNum(p.wa) : "",
+        initials: p.initials, me: p.name, role: ROLES[S.role].name, nudge: d.nudge || t.nudge, "mail-masked": maskMail(p.email), "wa-masked": p.wa ? maskNum(p.wa) : "",
         "wa-template": `rudi_login_code_${codeLang()}`, "wa-btn": codeLang() === "nl" ? "Kopieer code" : "Copy code" }[k];
       if (k === "stage-chip") el.innerHTML = stageChip(t.stage);
       else if (v !== undefined) el.textContent = v;
@@ -794,7 +800,7 @@
       calls: () => "On · Monday to Friday 09:00–20:00 · once a week",
       releases: () => (d.version.staging ? `Version ${d.version.staging} on staging${d.accepted ? " · accepted" : " · waits for you"}` : `Version ${d.version.training} in training`),
       pause: () => (d.paused ? "Paused" : "Rudi is running"),
-      metrics: () => (d.metrics ? "75% active this week" : "Starts at go-live"),
+      metrics: () => (d.metrics ? `${pct(d.active / d.participants.length)} active this week` : "Starts at go-live"),
       "ai-spend": () => `${eur(d.spend.month)} of ${eur(t.onb.spending.amount)} this month (${pct(d.spend.month / t.onb.spending.amount)})`,
       byok: () => `${d.byok ? d.byok.keys.length : 0} keys working · ${eur(d.byok ? d.byok.month : 0)} of ${eur(d.byok ? d.byok.budget : 0)}`,
       billing: () => `${t.plan.name} · ${t.plan.base ? eur(t.plan.base) + " a month" : "free during the pilot"}`,
@@ -858,7 +864,10 @@
       ${head("Testers", `Who tries Rudi <span class="r-under">before anyone else.</span>`,
         `Add the people who test ${esc(t.name)}'s Rudi. They chat with ${target} on WhatsApp; nothing they say counts as a participant's.`, "",
         `${chip(`${active.length} of ${t.plan.testers} testers · ${t.plan.name} plan`, "flask")}${chip(`They talk to ${target}`, "rocket")}${modWhy("testers")}`)}
-      <div class="grid g-12">
+      <section class="panel"><div class="panel__head"><div><p class="r-eyebrow">Your testers</p><h2 class="panel__title">${active.length} testers, ${active.filter((x) => x.status === "chatting").length} chatting.</h2></div></div>
+        <div class="t-wrap"><table class="t"><thead><tr><th>Tester</th><th>Number</th><th>Language</th>${visible("calls") ? "<th>Calls</th>" : ""}<th>Status</th><th><span class="r-visually-hidden">Actions</span></th></tr></thead><tbody>${rows || `<tr class="empty-row"><td colspan="6">No testers yet.</td></tr>`}</tbody></table></div>
+      </section>
+      <div class="grid g-2 mt">
         <section class="panel"><div class="panel__head"><div><p class="r-eyebrow">Add a tester</p><h2 class="panel__title">A label, a number, a language.</h2></div></div>
           ${full ? `<p class="notice notice--act">${icon("alert")}<span>Your plan allows ${t.plan.testers} testers. Remove one, or ask for more.</span></p>` : `
           <form id="f-tester" novalidate>
@@ -873,13 +882,12 @@
             <div class="form-row"><button class="r-btn" type="submit">${icon("user-plus")}Add tester</button></div>
           </form>`}
         </section>
-        <section class="panel"><div class="panel__head"><div><p class="r-eyebrow">Your testers</p><h2 class="panel__title">${active.length} testers, ${active.filter((x) => x.status === "chatting").length} chatting.</h2></div></div>
-          <div class="t-wrap"><table class="t"><thead><tr><th>Tester</th><th>Number</th><th>Language</th>${visible("calls") ? "<th>Calls</th>" : ""}<th>Status</th><th><span class="r-visually-hidden">Actions</span></th></tr></thead><tbody>${rows || `<tr class="empty-row"><td colspan="6">No testers yet.</td></tr>`}</tbody></table></div>
-          <h3 class="r-small-title mt">How testers are kept apart</h3>
+        <section class="panel"><div class="panel__head"><div><p class="r-eyebrow">Kept apart</p><h2 class="panel__title">How testers stay separate.</h2></div></div>
           <ul class="r-leaf-list">
             <li>They reach the ${d.version.staging ? "staging" : "training"} version; participants reach the live one.</li>
             <li>Each tester confirms on WhatsApp before the first conversation: their own consent, as a tester.</li>
-            <li>Never counted in figures, active people or your bill. Their escalations say <span class="chip chip--test">Test</span>; safety still alerts your team.</li>
+            <li>Never counted in figures, active people or your bill. Their escalations are marked <b>Test</b>; safety still alerts your team.</li>
+            <li>A tester who should become a participant joins again as one, with a participant's consent.</li>
             <li>At go-live their access ends; the data janitor deletes their conversations 30 days later and you get a receipt in Data and privacy.</li>
           </ul></section>
       </div></section>`;
@@ -910,7 +918,7 @@
     const manage = can("participants.manage");
     const body = slice.map((x) => `<tr>
       <td><span class="mono">${short(x.id)}</span></td><td><span class="mask">${maskNum(x.num)}</span></td><td>${lang(x.lang)}</td>
-      <td>${x.status === "waiting" ? "Imported 10 Dec" : `${x.joined} days ago`}</td><td>${x.last === null ? "—" : x.last === 0 ? "today" : `${x.last} days ago`}</td>
+      <td>${x.status === "waiting" ? "Imported 10 Dec" : ago(x.joined)}</td><td>${x.last === null ? "—" : ago(x.last)}</td>
       <td>${esc(x.phase)}</td><td>${ST[x.status]}</td>
       <td class="act">${visible("conversations") && x.status !== "waiting" ? `<a class="link-btn" href="#conversations">Open</a>` : ""}<button class="link-btn" type="button" data-pt="reveal" data-id="${x.id}">Show number</button>${manage && x.status !== "stopped" ? `<button class="link-btn" type="button" data-pt="pause" data-id="${x.id}">${x.status === "paused" ? "Resume" : "Pause"}</button><button class="link-btn" type="button" data-pt="optout" data-id="${x.id}">Opt-out</button>` : ""}</td></tr>`).join("");
     const opts = (name, list, cur) => list.map(([v, l]) => `<option value="${v}"${v === cur ? " selected" : ""}>${l}</option>`).join("");
@@ -918,7 +926,7 @@
       .map(([l, n, dis]) => `<button type="button" data-page="${n}"${dis ? " disabled" : ""}${n === cur ? ' aria-current="page"' : ""}>${l}</button>`).join("")}</div>` : "";
     const actions = `${visible("import") ? `<a class="btn-quiet btn-quiet--small" href="#import">${icon("upload")}Import people</a>` : ""}${visible("enrolment") ? `<a class="btn-quiet btn-quiet--small" href="#enrolment">${icon("ticket")}Invitation codes</a>` : ""}`;
     return `<section class="page">
-      ${head("Participants", d.participants ? `${num(all.length)} people. <span class="r-under">Find anyone in a second.</span>` : `25 people, <span class="r-under">ready for go-live.</span>`,
+      ${head("Participants", d.participants ? `${num(all.length)} people. <span class="r-under">Find anyone fast.</span>` : `25 people, <span class="r-under">ready for go-live.</span>`,
         d.participants ? "Search by pseudonym or the last digits of a number. Names are never stored here." : "Imported with their recorded consent. Rudi's first message goes the first allowed day after go-live, once Meta approves the template.", actions, modWhy("participants"))}
       <section class="panel">
         <form class="toolbar" id="pt-tools" role="search" onsubmit="return false">
@@ -973,7 +981,7 @@
         <div class="t-wrap"><table class="t"><thead><tr><th>When</th><th>Kind</th><th>Person</th><th>Channel</th><th>What Rudi did</th><th>Status</th><th><span class="r-visually-hidden">Actions</span></th></tr></thead>
           <tbody>${rows || `<tr class="empty-row"><td colspan="7">Nothing here with these filters.</td></tr>`}</tbody></table></div>
         <div class="t-foot"><span>${list.length} shown, oldest first · 25 a page</span></div>
-        <p class="panel__note">Every move is in your audit log and in Rudi's. Closing and reopening ask for a reason. Your response time, as Rudi tells people: “${esc(Object.values(d.alerts.when)[0])}”.</p>
+        <p class="panel__note">Every move is in your audit log and in Rudi's. Closing and reopening ask for a reason. Your response time, as Rudi tells people in English: “${esc(d.alerts.when.en || Object.values(d.alerts.when)[0])}”.</p>
       </section></section>`;
   };
 
@@ -997,9 +1005,12 @@
     } else {
       const turns = c.turns.map(([who, meta, text]) => {
         if (who === "sys") return `<li class="turn turn--sys"><span class="sysnote">${icon(meta)}${esc(text)}</span></li>`;
-        const label = who === "person" ? `${esc(c.label)} (test)` : who === "team" ? `${esc(text.split("\n")[0] && meta.split(" · ")[1] || "Your team")}` : "Rudi";
+        // A team turn's meta is "time · channel · team member"; it is shown as the team's, never Rudi's.
+        const parts = meta.split(" · ");
+        const label = who === "person" ? `${esc(c.label)} (test)` : who === "team" ? `${esc(parts[2] || "")}, your team` : "Rudi";
+        const shown = who === "team" ? parts.slice(0, 2).join(" · ") : meta;
         const cls = who === "person" ? " r-bubble--user" : who === "team" ? " r-bubble--team" : "";
-        return `<li class="turn${who === "person" ? " turn--person" : ""}"><p class="turn__meta"><b>${who === "team" ? "Your team" : label}</b> · ${esc(who === "team" ? meta.split(" · ")[0] : meta)}${who === "team" ? " · " + chip("Marked: your team, not Rudi", "users") : ""}</p><p class="r-bubble${cls}">${esc(text)}</p></li>`;
+        return `<li class="turn${who === "person" ? " turn--person" : ""}"><p class="turn__meta"><b>${label}</b> · ${esc(shown)}${who === "team" ? " · " + chip("Marked: your team, not Rudi", "users") : ""}</p><p class="r-bubble${cls}">${esc(text)}</p></li>`;
       }).join("");
       const actions = [];
       if (takeover) actions.push(c.taken ? `<button class="r-btn r-btn--small" type="button" data-cv="handback">${icon("undo")}Hand back to Rudi</button>` : `<button class="r-btn r-btn--small" type="button" data-cv="take">${icon("hand")}Take over</button>`);
@@ -1012,7 +1023,7 @@
               <label class="r-label" for="cv-text">Your message</label><textarea class="r-textarea" id="cv-text" name="text" required>Hi, this is ${esc(p.name.split(" ")[0])} from ${esc(t.name)}. </textarea>
               <p class="sig">Signed automatically: <b>${esc(sig)}</b></p>
               <label class="r-check"><input type="checkbox" name="announce" checked> <span>Tell them a person from your team is writing now (first message only)</span></label>
-              <p class="r-small r-muted">Rudi's guardrails check everything Rudi writes. Your message is your team's: it is not rewritten, only checked for a medical-advice heads-up you can overrule, and it is marked in the record as written by ${esc(p.name)}.</p>
+              <p class="r-small r-muted">Rudi's guardrails check everything Rudi writes. Your message is your team's: it is not rewritten, only checked for a medical-advice heads-up you can overrule, and it is marked in the record as written by ${esc(p.name.replace(/\.$/, ""))}.</p>
               <div class="composer__row"><button class="r-btn r-btn--small" type="submit">${icon("send")}Send</button><span class="r-small r-muted">In the 24-hour window: ${esc(c.left)}.</span></div></form>`
           : `<div class="composer"><p class="notice notice--act">${icon("clock")}<span><b>You have taken over, outside the 24-hour window.</b> WhatsApp allows only an approved template until they reply.</span></p>
               <label class="r-label" for="cv-tpl">Template</label><select class="r-select" id="cv-tpl"><option>rudi_team_followup_${c.lang} · draft, not approved yet</option><option>rudi_checkin_goal_${c.lang} · approved</option></select>
@@ -1023,7 +1034,7 @@
         <ol class="turns">${turns}</ol>${composer}`;
     }
     return `<section class="page page--wide">
-      ${head("Conversations", `Read when you need to. <span class="r-under">Step in when it matters.</span>`, "By pseudonym and tester label. Every opening, takeover and message is in your audit log.", "", modWhy("conversations") + (visible("takeover") ? modWhy("takeover") : ""))}
+      ${head("Conversations", `Read when you need to. <span class="r-under">Step in if needed.</span>`, "By pseudonym and tester label. Every opening, takeover and message is in your audit log.", "", modWhy("conversations") + (visible("takeover") ? modWhy("takeover") : ""))}
       <div class="convo">
         <section class="panel"><div class="panel__head"><div><p class="r-eyebrow">Conversations</p><h2 class="panel__title">${d.convs.length} with something to see.</h2></div></div>
           <label class="tsearch" style="max-width:none"><span class="r-visually-hidden">Search conversations</span>${icon("search")}<input class="r-input" type="search" placeholder="usr_… or a tester label"></label>
@@ -1045,7 +1056,7 @@
       ${head("Engagement", `${num(act)} people talked with Rudi <span class="r-under">this week.</span>`, "Counts only, never what anyone wrote. No figure for fewer than 5 people; testers never count.",
         `<div class="seg" role="group" aria-label="Period"><button type="button" aria-pressed="false">This week</button><button type="button" aria-pressed="true">13 weeks</button><button type="button" aria-pressed="false">Since go-live</button></div>${visible("exports") ? `<button class="btn-quiet btn-quiet--small" type="button" data-mock="Downloads these figures as CSV. The export is in your audit log.">${icon("download")}CSV</button>` : ""}`, modWhy("metrics"))}
       <div class="r-cards kpis">
-        <div class="r-card"><span class="r-card__num">01</span><p class="kpi__label">Active this week</p><p class="kpi__value">75%</p><p class="kpi__sub">${num(act)} of ${num(d.participants.length)} enrolled</p></div>
+        <div class="r-card"><span class="r-card__num">01</span><p class="kpi__label">Active this week</p><p class="kpi__value">${pct(act / d.participants.length)}</p><p class="kpi__sub">${num(act)} of ${num(d.participants.length)} enrolled</p></div>
         <div class="r-card r-card--sage"><span class="r-card__num">02</span><p class="kpi__label">Reply to check-ins</p><p class="kpi__value">64%</p><p class="kpi__sub">answered within 24 hours · 61% in October</p></div>
         <div class="r-card r-card--apricot"><span class="r-card__num">03</span><p class="kpi__label">Following through</p><p class="kpi__value">58%</p><p class="kpi__sub">kept a commitment this month${visible("goals") ? ` · <a href="#goals">goals</a>` : ""}</p></div>
       </div>
@@ -1210,7 +1221,7 @@
     const t = T(), d = D(), s = t.onb.spending;
     const atLimit = { alert: "Only alert us", hold: "Hold check-ins and nudges; replies continue", stop: "Stop Rudi (pause) until next month or a higher limit" }[s.atLimit];
     return `<section class="page">
-      ${head("Payment and limits", `How you pay. <span class="r-under">And how much at most.</span>`, "The payment method, who invoices go to, and the monthly spending limit.", "", modWhy("payment"))}
+      ${head("Payment and limits", `How you pay, <span class="r-under">and how much.</span>`, "The payment method, who invoices go to, and the monthly spending limit.", "", modWhy("payment"))}
       <div class="grid g-2">
         ${panel("Payment method", esc(d.billing.card.split(" · ")[0]) + ".", `<p>${esc(d.billing.card)}</p><div class="panel__foot"><button class="btn-quiet btn-quiet--small" type="button" data-mock="Opens the payment provider's own fields. We never see or store a card number: only its token, brand, last four and expiry.">${icon("card")}Change</button></div>
           ${d.billing.card.includes("test mode") ? `<p class="panel__note">Test mode until Rudi chooses its EU payment provider (a new sub-processor, announced under Agreements first).</p>` : ""}`)}
@@ -1227,7 +1238,7 @@
     const er = d.erasures.map(([id, usr, who, when, state]) => `<tr><td><span class="mono">${short(id)}</span></td><td><span class="mono">${short(usr)}</span></td><td>${esc(who)}</td><td>${esc(when)}</td><td>${state === "done" ? st("ok", "Done", "check") : st("watch", "Waiting for the data janitor", "clock")}</td><td class="act">${state === "done" ? `<button class="link-btn" type="button" data-mock="Downloads the erasure receipt: every store the person's data was removed from, with counts and times. No personal data in it.">Receipt</button>` : ""}</td></tr>`).join("");
     const testersLeft = d.testers ? d.testers.filter((x) => x.status !== "removed").length : 0;
     return `<section class="page">
-      ${head("Data and privacy", `Your participants' data. <span class="r-under">You decide, we carry out.</span>`, `${esc(t.name)} is the controller; Rudi processes on your behalf, in the EU.`,
+      ${head("Data and privacy", `Your participants' data. <span class="r-under">You decide.</span>`, `${esc(t.name)} is the controller; Rudi processes on your behalf, in the EU.`,
         `<button class="r-btn r-btn--small" type="button" data-priv="erase">${icon("x")}Ask to erase a person</button><button class="btn-quiet btn-quiet--small" type="button" data-priv="export">${icon("download")}Export everything</button>`, modWhy("privacy"))}
       <div class="stats">
         <div class="stat"><p class="stat__label">People in your records</p><p class="stat__value">${d.participants ? num(d.participants.length) : t.stage === 4 ? "25" : "0"}</p><p class="stat__sub">by pseudonym, under your key</p></div>
@@ -1257,7 +1268,7 @@
     const models = d.byok ? d.byok.keys.map((k) => [k.provider + " (your key)", "Replies and memory: de-identified text only", k.region, "Your agreement with the provider"]) : [["OVHcloud AI Endpoints", "Replies and memory: de-identified text only", "France (EU)", "DPA"]];
     const rows = [["Amazon Web Services", "Everything we store: records under your key", "Frankfurt, eu-central-1", "DPA"], ["PlanetScale", "The database; personal columns encrypted with your key", "eu-central-1", "DPA + 2021 SCCs (an approved exception, decision #30)"],
       ["Twilio", "Delivers WhatsApp messages" + (t.channels.includes("voice") ? " and calls (with its speech partners)" : ""), "Ireland (EU)", "DPA"], ["Meta (WhatsApp)", "Messages to and from participants", "Meta's infrastructure", "WhatsApp Business terms"], ...models];
-    return `<section class="page">${head("Where your data goes", `Every service. <span class="r-under">What it gets, and where.</span>`, "Names and numbers never reach an AI model: Rudi replaces them before any call and puts them back after.", "", modWhy("residency"))}
+    return `<section class="page">${head("Where your data goes", `Every service, what it gets <span class="r-under">and where.</span>`, "Names and numbers never reach an AI model: Rudi replaces them before any call and puts them back after.", "", modWhy("residency"))}
       <section class="panel"><div class="t-wrap"><table class="t"><thead><tr><th>Service</th><th>What it gets</th><th>Where</th><th>Under</th></tr></thead><tbody>${rows.map((r) => `<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td></tr>`).join("")}</tbody></table></div>
       <p class="panel__note">The full list with versions is the sub-processor list under Agreements. Illustrative for the mock-up: the binding list is the signed one.</p></section></section>`;
   };
@@ -1268,8 +1279,8 @@
     const acceptBtn = v.staging && !d.accepted && can("clone.publish.live.request") ? `<button class="r-btn r-btn--small" type="button" data-rel="accept">${icon("check")}Accept version ${v.staging}</button>` : "";
     const card = (n, state, notes) => `<li><span class="ver ${state === "live" ? "ver--live" : "ver--draft"}">v${n}</span><div><p class="row__title">Version ${n} ${state === "live" ? st("ok", "Live") : state === "staging" ? st("watch", "On staging") : st("quiet", "In training")}${state === "staging" && d.accepted ? " " + st("ok", "Accepted by you", "check") : ""}</p>${notes ? `<ul class="r-leaf-list">${notes.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : `<p class="row__meta">Published, unchanged since.</p>`}</div></li>`;
     const list = [v.staging ? card(v.staging, "staging", v.notes) : "", v.training ? card(v.training, "training", v.notes) : "", v.live ? card(v.live, "live", null) : ""].join("");
-    return `<section class="page">${head("Versions and go-live", v.staging ? `Version ${v.staging} is on staging. <span class="r-under">${d.accepted ? "You accepted it." : "Your yes, please."}</span>` : `Version ${v.training} is in training. <span class="r-under">${esc(v.gates)}.</span>`,
-      "Each version, what changed in plain words. Published versions never change.", acceptBtn, modWhy("releases"))}
+    return `<section class="page">${head("Versions and go-live", v.staging ? `Version ${v.staging} is on staging. <span class="r-under">${d.accepted ? "You accepted it." : "Your yes, please."}</span>` : `Version ${v.training} is in training. <span class="r-under">Nearly there.</span>`,
+      `Each version, what changed in plain words. Published versions never change.${v.gates ? ` Version ${v.training}: ${esc(v.gates)}.` : ""}`, acceptBtn, modWhy("releases"))}
       <section class="panel"><ul class="rows">${list}</ul>
       <p class="panel__note">Your acceptance is the criterion ‘tenant accepted’. Then a second person in Rudi's team approves and publishes; participants move to the new version at their next message.</p></section></section>`;
   };
@@ -1294,7 +1305,7 @@
   // ---- Pause
   SCREENS.pause = () => {
     const d = D();
-    return `<section class="page">${head("Pause Rudi", d.paused ? `Rudi is paused. <span class="r-under">Everyone gets the fixed message.</span>` : `Rudi is running. <span class="r-under">Pause only when you must.</span>`, "For everyone at once: no proactive messages, and replies become a short fixed message in each person's language.", "", modWhy("pause"))}
+    return `<section class="page">${head("Pause Rudi", d.paused ? `Rudi is paused. <span class="r-under">Until you resume.</span>` : `Rudi is running. <span class="r-under">Pause if you must.</span>`, "For everyone at once: no proactive messages, and replies become a short fixed message in each person's language.", "", modWhy("pause"))}
       ${panel("What pausing does", d.paused ? "Resume when the cause is fixed." : "A reason, and a typed confirmation.", `<ul class="r-leaf-list"><li>No check-ins, nudges or calls.</li><li>Replies become: “Rudi is taking a short break. Your team knows how to reach you.”</li><li>Safety signposting still answers, and your team still gets the alert.</li><li>Rudi's team is told at once and sees it in their cockpit.</li></ul>
         <div class="panel__foot">${d.paused ? `<button class="r-btn" type="button" data-pause="resume">${icon("refresh")}Resume Rudi</button>` : `<button class="btn-quiet btn-quiet--danger" type="button" data-pause="pause">${icon("pause")}Pause Rudi for everyone</button>`}</div>`)}</section>`;
   };
@@ -1378,10 +1389,17 @@
       else { navKey = target.key; html = (SCREENS[target.key] || (() => placeholder(target)))(q); }
     }
     $("#main").innerHTML = html;
+    // .r-leaf-list items are flex rows: keep each item's text, links and chips in one span.
+    $$("#main .r-leaf-list li").forEach((li) => {
+      if (li.childNodes.length === 1 && li.firstChild.nodeType === 3) return;
+      const s = document.createElement("span");
+      while (li.firstChild) s.appendChild(li.firstChild);
+      li.appendChild(s);
+    });
     $$("#nav a").forEach((a) => a.toggleAttribute("aria-current", a.dataset.key === navKey || (navKey === "team" && q.get("tab") === "visibility" && a.dataset.key === "visibility" )));
     $$("#nav a").forEach((a) => { if (a.hasAttribute("aria-current")) a.setAttribute("aria-current", "page"); });
     if (navKey === "team" && q.get("tab") === "visibility") $$('#nav a[data-key="team"]').forEach((a) => a.removeAttribute("aria-current"));
-    document.title = `${(MOD[navKey] && MOD[navKey].title) || "Zone"} · ${T().name} · Rudi zone (mock-up)`;
+    document.title = `${(MOD[navKey] && MOD[navKey].title) || (path === "mock-matrix" ? "All modules" : "Not found")} · ${T().name} · Rudi zone (mock-up)`;
     const h1 = $("#main h1");
     if (h1) h1.focus({ preventScroll: true });
     window.scrollTo(0, 0);
@@ -1401,7 +1419,7 @@
     }
     if (path === "signin-code") {
       const wa = S.channel === "whatsapp";
-      $("#code-lead").textContent = wa ? `We sent a 6-digit code by WhatsApp to ${maskNum(S.firstTime ? $("#su-num").value : p.wa)}. It works once, for 10 minutes.` : `We sent a 6-digit code to ${maskMail(p.email)}. It works once, for 10 minutes.`;
+      $("#code-lead").innerHTML = wa ? `We sent a 6-digit code by WhatsApp to <span class="mask">${esc(maskNum(S.firstTime ? $("#su-num").value : p.wa))}</span>. It works once, for 10 minutes.` : `We sent a 6-digit code to <span class="mask">${esc(maskMail(p.email))}</span>. It works once, for 10 minutes.`;
       $("#wa-preview").hidden = !wa;
       $("#wa-text").innerHTML = CODE_TEXT[codeLang()];
       $("#code-switch").hidden = !waOk || S.firstTime;
@@ -1508,7 +1526,7 @@
         if (ds.cv === "open") dialog({ eyebrow: "Open a conversation", title: "What is it for?", lead: "Recorded in your audit log with your name and the time.", ok: "Open",
           body: `<fieldset class="r-field" style="border:0;padding:0;margin:0"><legend class="r-visually-hidden">Purpose</legend>${choiceList("purpose", [["Follow up an escalation", "Follow up an escalation", c.esc ? `${KIND[c.esc.kind][1]}, ${c.esc.at}` : ""], ["They asked for our team", "They asked for our team", ""], ["Review a test conversation", "Review a test conversation", ""]], c.esc && c.esc.status !== "closed" ? "Follow up an escalation" : "Review a test conversation")}</fieldset>`,
           onOk: (fd) => { d.opened[c.usr] = fd.get("purpose"); setTimeout(rerender); } });
-        else if (ds.cv === "take") { c.taken = me().name; c.turns.push(["sys", "hand", `${me().name} (${t.name} team) took over · Rudi is silent for this person`]); rerender(); mockToast("You took over. Rudi stays silent for this person until you hand back; after 12 hours without a message from you, we remind you."); }
+        else if (ds.cv === "take") { c.taken = me().name; c.turns.push(["sys", "hand", `${me().name} (${t.name} team) took over · Rudi is silent for this person`]); rerender(); mockToast("You took over. Rudi stays silent for this person until you hand back. After 12 hours without a message from you we remind you, and after 24 hours we hand back to Rudi."); }
         else if (ds.cv === "handback") { c.taken = null; c.turns.push(["sys", "undo", "Handed back to Rudi · he reads your messages as your team's and carries on"]); rerender(); mockToast("Handed back. Rudi carries on; check-ins and calls resume within your rules."); }
         else if (ds.cv === "pause") { c.paused = !c.paused; c.turns.push(["sys", "pause", c.paused ? "Rudi paused for this person" : "Rudi resumed for this person"]); rerender(); }
         else if (ds.cv === "tpl") mockToast("The team-follow-up template is still a draft: send it for checking under Templates first. With an approved template this sends it now.");

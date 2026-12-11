@@ -17,8 +17,9 @@
 .mock-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 18px; margin: 10px var(--gutter) 0; padding: 10px 16px;
   border: 2px dashed var(--field-border); border-radius: 18px; background: var(--ivory); font-size: 13px; }
 .mock-bar__label { display: inline-flex; align-items: center; gap: 8px; font: 700 11px/1.4 var(--font-body); letter-spacing: 0.12em; text-transform: uppercase; }
-.mock-bar label { display: inline-flex; align-items: center; gap: 8px; }
-.mock-bar .r-select { width: auto; max-width: 100%; min-height: 40px; padding-block: 6px; border-radius: 999px; font-size: 14px; }
+.mock-bar label { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; min-width: 0; }
+.mock-bar .r-select { width: auto; max-width: 100%; min-width: 0; min-height: 40px; padding-block: 6px; border-radius: 999px; font-size: 14px; text-overflow: ellipsis; }
+@media (max-width: 720px) { .mock-bar label:has(.r-select) { width: 100%; } .mock-bar .r-select { flex: 1 1 0; } }
 .mock-bar .r-check { margin: 0; align-items: center; }
 .mock-bar__hint { flex: 1 1 260px; color: var(--ink-muted); }
 .why { display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px; border: 1px dashed var(--field-border); border-radius: 999px;
@@ -152,15 +153,18 @@ h1[tabindex="-1"]:focus { outline: none; }
 .chip--test { background: var(--paper); box-shadow: inset 0 0 0 1px var(--field-border); font-weight: 600; }
 .id { font-size: 12px; letter-spacing: 0.02em; color: var(--ink-muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .mask { font-variant-numeric: tabular-nums; white-space: nowrap; letter-spacing: 0.02em; }
-.mono { font: 12px/1.4 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.mono { font: 12px/1.4 ui-monospace, Consolas, monospace; overflow-wrap: anywhere; text-transform: none; letter-spacing: 0; }
+/* Paths and ids in running text break when a narrow screen needs it. */
+.panel p, .panel dd, .notice span, .r-leaf-list li { overflow-wrap: anywhere; }
 
 /* The stage track on the overview. */
 .track { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
 .track > div { padding: 12px; border-radius: 14px; background: var(--ivory); font-size: 13px; }
-.track b { display: block; font: 500 16px/1.3 var(--font-display); overflow-wrap: anywhere; }
+.track b { display: block; font: 500 16px/1.3 var(--font-display); }
 .track .on { background: var(--petrol); color: var(--ivory); }
 .track .now { background: var(--wash); box-shadow: inset 0 0 0 1px var(--butter); }
 @media (max-width: 720px) { .track { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 480px) { .track { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 
 /* Lists to act on. */
 .rows { margin: 0; padding: 0; list-style: none; }
@@ -402,7 +406,9 @@ a.mcard:hover { border-color: var(--petrol); }
 }
 @media (max-width: 720px) {
   .me > span:not(.avatar), .env { display: none; }
-  .top { gap: 10px; min-height: 60px; }
+  .top { gap: 10px; min-height: 60px; flex-wrap: wrap; padding-block: 10px; }
+  .top .search { order: 2; flex: 1 1 100%; max-width: none; }
+  .top__right { margin-left: auto; }
   .panel { padding: 20px; }
   .dl { grid-template-columns: minmax(0, 1fr); gap: 2px 0; }
   .dl dd { margin-bottom: 10px; }
