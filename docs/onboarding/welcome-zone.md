@@ -228,7 +228,7 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
    (numbers with their recorded consent, idempotent, calls consent through a used code); the
    first touch sent once by the scheduler on an allowed day; and the operator tool's `days`,
    `re-engagement`, `first-contact`, `first-message` and `import`. The four template texts are
-   drafted in edge.md §5 (draft, not submitted).
+   in edge.md §5, submitted to Meta on 2026-12-11.
    *Left:*
    - The zone's service (item 8) writes these keys when a case is confirmed (§6).
    - Check-in calls keep their own days (`voice.json`, Monday to Friday by default) and do not

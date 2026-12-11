@@ -235,16 +235,18 @@ first touch goes; imported people are admitted and simply write in. A later swit
 | `re_engagement` | null | `{"after_days": 1–14, "window": ["HH:MM", "HH:MM"] or null, "max_nudges": 0–5}`; the window lies inside `cadence.hours` and inside 08:00–21:00 (never at night); with no window the contact hours themselves must lie inside 08:00–21:00 |
 | `templates.first_touch`, `templates.re_engagement` | none | one approved template per language; a `first_touch` template carries no `{goal}` (no goal is known yet) |
 
-**Template drafts (draft, not submitted).** Nothing has been created in Twilio or submitted to
-Meta. `{{1}}` is the organisation's display name (`{org}`); the first-touch text is the welcome
-zone's "explains the programme" greeting, the nudge its "gentle check".
+**Templates (approved by the user and submitted to Meta on 2026-12-11).** Created in Twilio
+and sent for WhatsApp approval; the first-touch pair as `UTILITY`, the nudges as `MARKETING`
+(Meta may change a category; `allow_category_change` is on). `{{1}}` is the organisation's
+display name (`{org}`); the first-touch text is the welcome zone's "explains the programme"
+greeting, the nudge its "gentle check". Check with `template_status`.
 
-| Name | Language | Purpose | Body |
-|---|---|---|---|
-| `rudi_first_touch_en` | en | `first_touch` | 👋 Hi, I'm Rudi, an AI coach (not a person) in {{1}}'s healthy-lifestyle programme. Between your appointments I help you follow through on the plan you made with your care team. What would you like to work on first? |
-| `rudi_first_touch_nl` | nl | `first_touch` | 👋 Hoi, ik ben Rudi, een AI-coach (geen mens) in het programma voor een gezonde levensstijl van {{1}}. Tussen je afspraken door help ik je om vol te houden wat je met je zorgteam hebt afgesproken. Waar wil je eerst aan werken? |
-| `rudi_nudge_check_en` | en | `re_engagement` | Hi, it's Rudi 👋 Just checking in: how is your plan going this week? One word is enough. |
-| `rudi_nudge_check_nl` | nl | `re_engagement` | Hoi, met Rudi 👋 Even checken: hoe gaat het deze week met je plan? Eén woord is genoeg. |
+| Name | ContentSid | Language | Purpose | Body |
+|---|---|---|---|---|
+| `rudi_first_touch_en` | `HX6cf41d6d80843b6922ee22a248979963` | en | `first_touch` | 👋 Hi, I'm Rudi, an AI coach (not a person) in {{1}}'s healthy-lifestyle programme. Between your appointments I help you follow through on the plan you made with your care team. What would you like to work on first? |
+| `rudi_first_touch_nl` | `HX779ff8d517acbda3a2ee0201590291f1` | nl | `first_touch` | 👋 Hoi, ik ben Rudi, een AI-coach (geen mens) in het programma voor een gezonde levensstijl van {{1}}. Tussen je afspraken door help ik je om vol te houden wat je met je zorgteam hebt afgesproken. Waar wil je eerst aan werken? |
+| `rudi_nudge_check_en` | `HXbf30ce1cfd7cdcc087af9abc96f2528c` | en | `re_engagement` | Hi, it's Rudi 👋 Just checking in: how is your plan going this week? One word is enough. |
+| `rudi_nudge_check_nl` | `HX887484377687a024bf9d2ad3b0b55788` | nl | `re_engagement` | Hoi, met Rudi 👋 Even checken: hoe gaat het deze week met je plan? Eén woord is genoeg. |
 
 Once approved, they are set with `templates --purpose first_touch` (with `--var <locale>:1={org}`)
 and `templates --purpose re_engagement` (services/edge-whatsapp/README.md). Set `first_message`
