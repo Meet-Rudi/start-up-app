@@ -761,19 +761,21 @@ class Enabling:
         locale = cfg.settings.default_locale
         texts = SMOKE_TEXTS.get(locale, SMOKE_TEXTS["en"])
         started = self.monotonic()
-        prefix = ""
+        issued = False
         outcomes: list[str] = []
         latency: list[int] = []
         for i, text in enumerate(texts):
             if i and self.monotonic() - started > SMOKE_BUDGET_S:
                 break
-            a = self._simulate(t["slug"], text, prefix, locale)
+            a = self._simulate(t["slug"], text, "", locale)
             if (
                 a.get("ok")
                 and a.get("outcome") == "not_admitted"
                 and cfg.settings.admission == "enrolled"
-                and not prefix
+                and not issued
             ):
+                # One code, sent once: it admits the synthetic number, later turns need none.
+                issued = True
                 c = self.edge(
                     "issue_codes",
                     tenant=t["slug"],
@@ -782,8 +784,7 @@ class Enabling:
                     form_version=SMOKE_FORM,
                 )
                 if c.get("ok") and c.get("codes"):
-                    prefix = str(c["codes"][0])
-                    a = self._simulate(t["slug"], text, prefix, locale)
+                    a = self._simulate(t["slug"], text, str(c["codes"][0]), locale)
             outcome = str(a.get("outcome") or "") if a.get("ok") else "error"
             outcomes.append(outcome)
             if isinstance(a.get("latency_ms"), int):
