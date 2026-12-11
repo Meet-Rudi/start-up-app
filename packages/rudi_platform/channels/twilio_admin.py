@@ -85,6 +85,8 @@ _TEMPLATE_NAME = re.compile(r"^[a-z0-9_]{1,512}$")
 _LANGUAGE = re.compile(r"^[a-z]{2}(_[A-Z]{2})?$")
 _PLACEHOLDER = re.compile(r"\{\{\s*([^}]*?)\s*\}\}")
 MAX_TEMPLATE_BODY = 1024  # WhatsApp's limit for a template body
+AUTH_CODE_MINUTES = 10  # how long a one-time code sent by an authentication template lives
+MAX_COPY_CODE_TEXT = 25  # WhatsApp's limit for a button's text
 
 
 def _check_content_sid(content_sid: str) -> str:
@@ -319,6 +321,57 @@ class TwilioAdmin:
                 "language": lang,
                 "variables": samples,
                 "types": {"twilio/text": {"body": body}},
+            },
+        )
+        return _template(created)
+
+    def create_auth_template(
+        self,
+        friendly_name: str,
+        language: str,
+        copy_code_text: str,
+        expiry_minutes: int = AUTH_CODE_MINUTES,
+    ) -> dict[str, Any]:
+        """WRITE: create a whatsapp/authentication content template (one-time codes; not yet
+        submitted to WhatsApp, whose category for it is AUTHENTICATION).
+
+        Followed: twilio.com/docs/content/whatsappauthentication (page modified 31 Jul 2026,
+        read 11 Dec 2026): `POST https://content.twilio.com/v1/Content` with {"friendly_name",
+        "language", "types": {"whatsapp/authentication": {"add_security_recommendation": true,
+        "code_expiration_minutes": 1–90, "actions": [{"type": "COPY_CODE", "copy_code_text"}]}}}.
+        WhatsApp presets the body ("… is your verification code", the security line and the
+        expiry footer); custom authentication bodies are not allowed. At send time the code is
+        the one variable, {"1": code}, fewer than 15 characters. Returns the new template in
+        list_templates' shape (its body is "": WhatsApp's own text).
+        """
+        name = _check_template_name(friendly_name)
+        lang = (language or "").strip()
+        if not _LANGUAGE.match(lang):
+            raise ValueError('the language is an ISO 639-1 code ("nl", "en", "en_US")')
+        button = (copy_code_text or "").strip()
+        if not button or len(button) > MAX_COPY_CODE_TEXT:
+            raise ValueError(
+                f"copy_code_text is the button's text, 1–{MAX_COPY_CODE_TEXT} characters"
+            )
+        if (
+            isinstance(expiry_minutes, bool)
+            or not isinstance(expiry_minutes, int)
+            or not 1 <= expiry_minutes <= 90
+        ):
+            raise ValueError("expiry_minutes is a whole number from 1 to 90")
+        created = self._request(
+            "POST",
+            CONTENT_CREATE_API,
+            json_body={
+                "friendly_name": name,
+                "language": lang,
+                "types": {
+                    "whatsapp/authentication": {
+                        "add_security_recommendation": True,
+                        "code_expiration_minutes": expiry_minutes,
+                        "actions": [{"type": "COPY_CODE", "copy_code_text": button}],
+                    }
+                },
             },
         )
         return _template(created)

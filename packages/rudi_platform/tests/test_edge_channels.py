@@ -637,6 +637,44 @@ class AdminTemplateWritesTest(unittest.TestCase):
                 admin(fake).create_template(*args)
         self.assertEqual(fake.calls, [])
 
+    def test_create_auth_template_request_shape(self) -> None:
+        """A one-time-code template: WhatsApp presets the body; we send the button text and
+        the expiry (twilio.com/docs/content/whatsappauthentication)."""
+        fake = FakeTransport({("POST", CONTENT_CREATE): self.created()})
+        admin(fake).create_auth_template("rudi_login_code", "nl", "Kopieer code", 10)
+        (call,) = fake.calls
+        assert isinstance(call["body"], bytes)
+        self.assertEqual(
+            json.loads(call["body"]),
+            {
+                "friendly_name": "rudi_login_code",
+                "language": "nl",
+                "types": {
+                    "whatsapp/authentication": {
+                        "add_security_recommendation": True,
+                        "code_expiration_minutes": 10,
+                        "actions": [{"type": "COPY_CODE", "copy_code_text": "Kopieer code"}],
+                    }
+                },
+            },
+        )
+
+    def test_create_auth_template_validates_before_calling(self) -> None:
+        fake = FakeTransport({})
+        bad = [
+            ("Rudi Login", "en", "Copy code", 10),  # name
+            ("rudi_login_code", "english", "Copy code", 10),  # language
+            ("rudi_login_code", "en", " ", 10),  # no button text
+            ("rudi_login_code", "en", "x" * 26, 10),  # button text too long
+            ("rudi_login_code", "en", "Copy code", 0),  # expiry 1–90
+            ("rudi_login_code", "en", "Copy code", 91),
+            ("rudi_login_code", "en", "Copy code", True),  # not a number
+        ]
+        for args in bad:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                admin(fake).create_auth_template(*args)
+        self.assertEqual(fake.calls, [])
+
     def test_submit_whatsapp_approval_shape(self) -> None:
         url = f"{CONTENT_CREATE}/{NEW_SID}/ApprovalRequests/whatsapp"
         fake = FakeTransport(

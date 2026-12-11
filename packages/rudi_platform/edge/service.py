@@ -1962,26 +1962,48 @@ class AdminService:
         }
 
     def _create_template(self, event: Mapping[str, Any]) -> dict[str, Any]:
-        """Create a twilio/text template and, with submit: true, ask WhatsApp to approve it
-        under the same name. A failed submission keeps the created template in the answer
-        (approval {"error", "detail"}); retry with submit_template."""
-        from ..channels.twilio_admin import TwilioAdminError, check_category
+        """Create a twilio/text template (or, with kind "authentication", a one-time-code
+        template whose body WhatsApp presets: copy_code_text, expiry_minutes 1–90, default 10)
+        and, with submit: true, ask WhatsApp to approve it under the same name. A failed
+        submission keeps the created template in the answer (approval {"error", "detail"});
+        retry with submit_template."""
+        from ..channels.twilio_admin import (
+            AUTH_CODE_MINUTES,
+            TwilioAdminError,
+            check_category,
+        )
 
         submit = event.get("submit") is True
         variables = event.get("variables") or {}
         if not isinstance(variables, Mapping):
             raise AdminError("bad_template", 'variables is an object like {"1": "…"}')
         category = str(event.get("category") or "")
+        kind = str(event.get("kind") or "text")
+        if kind not in ("text", "authentication"):
+            raise AdminError("bad_template", 'kind is "text" or "authentication"')
         admin = self._twilio_admin()
         try:
-            if submit or category:  # refused before anything is created
-                category = check_category(category)
-            template = admin.create_template(
-                _arg(event, "friendly_name"),
-                _arg(event, "language"),
-                str(event.get("body") or ""),
-                variables,
-            )
+            if kind == "authentication":
+                # One-time codes: WhatsApp presets the body; the category is AUTHENTICATION.
+                if category and check_category(category) != "AUTHENTICATION":
+                    raise ValueError("an authentication template's category is AUTHENTICATION")
+                category = "AUTHENTICATION"
+                expiry = event.get("expiry_minutes", AUTH_CODE_MINUTES)
+                template = admin.create_auth_template(
+                    _arg(event, "friendly_name"),
+                    _arg(event, "language"),
+                    _arg(event, "copy_code_text"),
+                    expiry,
+                )
+            else:
+                if submit or category:  # refused before anything is created
+                    category = check_category(category)
+                template = admin.create_template(
+                    _arg(event, "friendly_name"),
+                    _arg(event, "language"),
+                    str(event.get("body") or ""),
+                    variables,
+                )
         except ValueError as e:
             raise AdminError("bad_template", str(e)) from None
         out: dict[str, Any] = {"template": template, "approval": None}

@@ -1300,6 +1300,43 @@ class Admin(Harness):
         bad = self.admin.handle({"action": "issue_codes", "tenant": SLUG, "count": 3})
         self.assertEqual(bad["error"], "bad_form_version")
 
+    def test_create_auth_template_and_submit(self):
+        calls = []
+
+        class Twilio:
+            def create_auth_template(tw, name, language, button, expiry):
+                calls.append(("create_auth", name, language, button, expiry))
+                return {"sid": "HX" + "b" * 32, "friendly_name": name}
+
+            def submit_whatsapp_approval(tw, sid, name, category):
+                calls.append(("submit", sid, name, category))
+                return {"name": name, "category": category, "status": "received"}
+
+        self.admin._twilio_admin = Twilio
+        event = {
+            "action": "create_template",
+            "kind": "authentication",
+            "friendly_name": "rudi_login_code",
+            "language": "en",
+            "copy_code_text": "Copy code",
+            "submit": True,
+        }
+        out = self.admin.handle(event)
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(
+            calls,
+            [
+                ("create_auth", "rudi_login_code", "en", "Copy code", 10),
+                ("submit", "HX" + "b" * 32, "rudi_login_code", "AUTHENTICATION"),
+            ],
+        )
+        # Any other category is refused before anything is created.
+        calls.clear()
+        out = self.admin.handle({**event, "category": "UTILITY"})
+        self.assertEqual((out["ok"], out["error"], calls), (False, "bad_template", []))
+        out = self.admin.handle({**event, "kind": "carousel"})
+        self.assertEqual((out["ok"], out["error"], calls), (False, "bad_template", []))
+
     def test_create_template_and_submit(self):
         from rudi_platform.channels.twilio_admin import TwilioAdminError
 
