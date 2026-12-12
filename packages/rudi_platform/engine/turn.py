@@ -525,7 +525,7 @@ class _Turn:
             start_stage if start_stage in self.journey.stages else self.journey.start
         )
         new = ConversationState(stage=start, session=1)
-        self._enter(new, None)
+        self._enter(new, None, follow=False)  # a call stays where it was placed to start
         base = self._base(new, opening=True)
         system = self._system(base, start)
         messages = [
@@ -711,12 +711,32 @@ class _Turn:
             stage=CONCLUDED,
         )
 
-    def _enter(self, state: ConversationState, from_stage: str | None) -> None:
-        stage = self.journey.stage(str(state.stage))
-        bound = self.c.skill(stage.skill)
-        if bound is not None and bound.has("on_enter"):
+    def _enter(
+        self, state: ConversationState, from_stage: str | None, follow: bool = True
+    ) -> None:
+        """Run the entered stage's on_enter. A stage whose work is already done (a person the
+        clone already got to know) may report an outcome there; with `follow` the journey moves
+        on at once, entering the next stage the same way, at most once per stage."""
+        for _ in range(len(self.journey.stages)):
+            stage = self.journey.stage(str(state.stage))
+            bound = self.c.skill(stage.skill)
+            if bound is None or not bound.has("on_enter"):
+                return
             req = {**self._base(state), "from_stage": from_stage}
-            self._apply(bound, self._call(bound, "on_enter", req), state)
+            result = self._call(bound, "on_enter", req)
+            self._apply(bound, result, state)
+            transition = (
+                self.journey.next(stage.key, result.output.get("outcome"))
+                if follow
+                else None
+            )
+            if transition is None:
+                return
+            if transition.clear_history:
+                state.history = []
+            state.stage, from_stage = transition.to, stage.key
+            if transition.to == CONCLUDED:
+                return
 
     def _call(self, b: BoundSkill, hook: str, data: Mapping[str, Any]) -> SkillResult:
         req = SkillRequest(

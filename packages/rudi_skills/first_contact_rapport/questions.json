@@ -1,0 +1,90 @@
+{
+  "format": "rudi-rapport-questions@1",
+  "about": "The get-to-know questions first-contact-rapport can ask, by key. `ask` is instruction text for the model (one English text serves every language: the model asks in the person's language, in its own words); the quoted part says what to find out. `purpose` says why the answer helps; `category` is the kind of fact it is in the short-term user memory (person, routine, preference, motivation, obstacle, progress, situation, intent); `group` orders the library for people. A clone picks its set with the setting `questions`. Never a question about diagnoses, medication, weight, measurements or test results: the care team owns those.",
+  "questions": {
+    "tone": {
+      "group": "communication",
+      "category": "preference",
+      "ask": "how they like you to talk with them: \"short and to the point, or a bit chattier? More encouraging, or more straight?\"",
+      "purpose": "so every later message has the tone that suits them"
+    },
+    "contact_times": {
+      "group": "communication",
+      "category": "routine",
+      "ask": "when it suits them that you check in: \"which times and days are good, and which days are best avoided?\"",
+      "purpose": "so check-ins come when they can answer"
+    },
+    "channel_pref": {
+      "group": "communication",
+      "category": "preference",
+      "ask": "how they like to keep in touch: \"only by message, or now and then a short call too?\"",
+      "purpose": "so you use the way of keeping in touch they like"
+    },
+    "focus": {
+      "group": "programme",
+      "category": "intent",
+      "ask": "what they and their care team agreed to work on first: \"which area comes first for you?\" Record the area only (moving more, eating, sleep, stress, a habit), never a medical detail",
+      "purpose": "so coaching starts where their plan starts"
+    },
+    "why": {
+      "group": "programme",
+      "category": "motivation",
+      "ask": "what would be different for them in a few months if this goes well: \"what would you notice first?\"",
+      "purpose": "so you can link each small step to their own reason"
+    },
+    "readiness": {
+      "group": "programme",
+      "category": "motivation",
+      "ask": "how ready they feel to start: \"on a scale of one to ten, and what makes it that number?\"",
+      "purpose": "so the first steps match their energy"
+    },
+    "past_tries": {
+      "group": "programme",
+      "category": "progress",
+      "ask": "what they tried before: \"what worked for you, and what didn't?\"",
+      "purpose": "so you build on what worked and skip what didn't"
+    },
+    "routine": {
+      "group": "daily life",
+      "category": "routine",
+      "ask": "what a normal weekday looks like for them: \"work, family, and time for yourself?\"",
+      "purpose": "so steps fit into their real day"
+    },
+    "obstacles": {
+      "group": "daily life",
+      "category": "obstacle",
+      "ask": "what usually gets in the way when they start a new habit: \"what tends to trip you up?\"",
+      "purpose": "so you can plan around it together"
+    },
+    "support": {
+      "group": "daily life",
+      "category": "person",
+      "ask": "who supports them, or could join in: \"is there someone at home or around you who could help?\" Record the role only (partner, friend, colleague), never a name",
+      "purpose": "so you can involve the people who help"
+    },
+    "enjoy": {
+      "group": "daily life",
+      "category": "preference",
+      "ask": "what they enjoy to relax or to move: \"what do you like doing when you have a moment for yourself?\"",
+      "purpose": "so steps build on what they already like"
+    },
+    "setback_help": {
+      "group": "how Rudi helps",
+      "category": "preference",
+      "ask": "what helps them most when something doesn't go to plan: \"a gentle reminder, a pep talk, or a simpler version of the step?\"",
+      "purpose": "so a missed day gets the kind of help that works for them"
+    },
+    "avoid_topics": {
+      "group": "how Rudi helps",
+      "category": "preference",
+      "ask": "whether there is anything they would rather you didn't bring up: \"is there a topic you'd rather leave alone?\"",
+      "purpose": "so you never push on a sore point"
+    },
+    "anything_else": {
+      "group": "how Rudi helps",
+      "category": "person",
+      "ask": "whether there is anything else you should know to support them well: \"is there something else that would help me help you?\"",
+      "purpose": "so they can tell you what the other questions missed"
+    }
+  }
+}
