@@ -409,7 +409,7 @@ class PlanetScaleMirror:
                 self._tenant_id,
                 user_id,
                 clone_id,
-                consent.purpose,
+                getattr(consent, "mirror_purpose", consent.purpose),
                 bool(consent.is_granted),
                 consent.recorded_via,
                 _or_none(consent.form_version),

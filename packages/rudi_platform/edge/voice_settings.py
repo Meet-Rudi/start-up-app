@@ -60,7 +60,13 @@ OUTCOMES = (
     "not-connected",  # answered, but our socket never opened (or Twilio ended it first)
     "ours",  # our side failed (models down): not their fault, not a check-in
 )
-KINDS = ("scheduled", "retry", "test")
+# A get-to-know call (edge/get_to_know.py) is its own kind: booked by the person in the chat,
+# never one of the week's check-in calls (weekly_max), though a connected one is the day's
+# proactive contact like any call.
+GET_TO_KNOW = "get_to_know"
+KINDS = ("scheduled", "retry", "test", GET_TO_KNOW)
+# The weekly check-in calls (voice_calls.decide counts and retries these only).
+CHECK_IN_KINDS = ("scheduled", "retry")
 
 
 # ------------------------------------------------------------------------------------- records
@@ -91,6 +97,18 @@ DEFAULT_VOICES: dict[str, VoiceChoice] = {
 
 
 @dataclass(frozen=True)
+class GetToKnowSettings:
+    """voice.json `get_to_know`: the get-to-know call a new participant books in the chat
+    (docs/platform/edge-voice.md, "Get-to-know calls"). Off by default: nothing changes for a
+    tenant until it is switched on, and it needs calls on (`enabled`) as well."""
+
+    enabled: bool = False
+    max_minutes: int = 10  # the call's length; its closing follows it
+    tries: int = 2  # no answer: tried again once, then the team is told
+    retry_after_minutes: int = 30  # the second try, if still inside the call window
+
+
+@dataclass(frozen=True)
 class VoiceSettings:
     """tenants/{slug}/config/voice.json."""
 
@@ -111,6 +129,12 @@ class VoiceSettings:
     max_calls_per_run: int = 2  # per tenant per placer run (every 15 minutes)
     # Moved to the end of the call cascade.
     slow_models: tuple[str, ...] = SLOW_FOR_CALLS
+    get_to_know: GetToKnowSettings = field(default_factory=GetToKnowSettings)
+
+    @property
+    def get_to_know_on(self) -> bool:
+        """Get-to-know calls are offered and placed: calls on and get-to-know on."""
+        return self.enabled and self.get_to_know.enabled
 
 
 def voice_settings_key(tenant_slug: str) -> str:
@@ -136,6 +160,12 @@ def voice_to_dict(v: VoiceSettings) -> dict[str, Any]:
         "ring_timeout_s": v.ring_timeout_s,
         "max_calls_per_run": v.max_calls_per_run,
         "slow_models": list(v.slow_models),
+        "get_to_know": {
+            "enabled": v.get_to_know.enabled,
+            "max_minutes": v.get_to_know.max_minutes,
+            "tries": v.get_to_know.tries,
+            "retry_after_minutes": v.get_to_know.retry_after_minutes,
+        },
     }
 
 
@@ -221,6 +251,7 @@ def voice_from_dict(data: Any) -> VoiceSettings:
     if not isinstance(slow, list | tuple) or not all(isinstance(s, str) for s in slow):
         problems.append("slow_models must be a list of endpoint names")
         slow = base.slow_models
+    get_to_know = _get_to_know_from(data.get("get_to_know"), problems)
     out = VoiceSettings(
         enabled=enabled,
         window=(str(window[0]), str(window[1])),
@@ -239,17 +270,50 @@ def voice_from_dict(data: Any) -> VoiceSettings:
             data, "max_calls_per_run", base.max_calls_per_run, 1, 10, problems
         ),
         slow_models=tuple(slow),
+        get_to_know=get_to_know,
     )
     if problems:
         raise SettingsError(problems)
     return out
 
 
+def _get_to_know_from(data: Any, problems: list[str]) -> GetToKnowSettings:
+    """voice.json `get_to_know` (absent: off, with the defaults)."""
+    base = GetToKnowSettings()
+    if data is None:
+        return base
+    if not isinstance(data, Mapping):
+        problems.append(
+            "get_to_know must be {enabled, max_minutes, tries, retry_after_minutes}"
+        )
+        return base
+    enabled = data.get("enabled", base.enabled)
+    if not isinstance(enabled, bool):
+        problems.append("get_to_know.enabled must be true or false")
+        enabled = base.enabled
+    found: list[str] = []
+    out = GetToKnowSettings(
+        enabled=enabled,
+        max_minutes=_int(data, "max_minutes", base.max_minutes, 3, 15, found),
+        tries=_int(data, "tries", base.tries, 1, 3, found),
+        retry_after_minutes=_int(
+            data, "retry_after_minutes", base.retry_after_minutes, 15, 240, found
+        ),
+    )
+    problems.extend(f"get_to_know.{p}" for p in found)
+    return out
+
+
 def voice_problems(v: VoiceSettings, locales: tuple[str, ...]) -> list[str]:
     """What keeps calls from working for a tenant speaking `locales` (empty: ready)."""
     out = [f"no voice for locale {loc}" for loc in locales if loc not in v.voices]
-    if v.enabled and v.weekly_max < 1:
+    if v.enabled and v.weekly_max < 1 and not v.get_to_know.enabled:
         out.append("enabled with weekly_max 0: no call would ever be placed")
+    if v.get_to_know.enabled and not v.enabled:
+        out.append("get_to_know is on but calls are off: no get-to-know call is offered")
+    start, end = minutes_of(v.window[0]), minutes_of(v.window[1])
+    if v.get_to_know.enabled and end - start < v.get_to_know.max_minutes:
+        out.append("the call window is shorter than a get-to-know call")
     return out
 
 
@@ -347,6 +411,9 @@ class CallAttempt:
     turns: int = 0
     error: str = ""  # an error kind or Twilio error code, never content
     synthetic: bool = False
+    # When the call's end was handed to the WhatsApp edge (its "call_ended" job: the follow-up
+    # and the memory learned from the call); "" until then. Handed over once.
+    followed_up: str = ""
 
     @property
     def name(self) -> str:
@@ -355,8 +422,15 @@ class CallAttempt:
 
     @property
     def counts(self) -> bool:
-        """A check-in: a call (not a test) where they picked up and Rudi talked with them."""
+        """The day's proactive contact: a call (not a test) where they picked up and Rudi
+        talked with them. A check-in call is one of the week's check-ins too; a get-to-know
+        call is not (voice_calls.decide counts CHECK_IN_KINDS only)."""
         return self.kind != "test" and self.outcome == "connected"
+
+    @property
+    def over(self) -> bool:
+        """Its outcome is known (or it was never placed)."""
+        return bool(self.outcome) or self.status == "not-placed"
 
     def done(self, now: datetime.datetime, stale_after: datetime.timedelta) -> bool:
         if self.outcome or self.status in TERMINAL or self.status == "not-placed":

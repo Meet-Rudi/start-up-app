@@ -79,6 +79,7 @@ from . import admission, cadence, escalation, forget, mirror_replay, outreach
 from .contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
+    SIMULATED_PREFIXES,
     Contact,
     EscalationRecord,
     Inbound,
@@ -129,7 +130,7 @@ __all__ = [
 GOAL_MAX_CHARS = 120  # a goal in a template variable, cut at a word boundary
 REF_MEMORY = 25  # provider refs remembered per contact, per stage
 MAX_COMMITMENT_MINUTES = 24 * 60  # CM: a promise past the window is not a check-in
-SIMULATED_PREFIXES = ("+1000", "+999")  # numbers no person has (simulate/forget only)
+# SIMULATED_PREFIXES (contracts): numbers no person has (simulate/forget only)
 SIMULATED_HANDLE = "+10000000000"
 MAX_CODES = 500
 # The check-in pass of one scheduler run. The function's timeout is 300 s
