@@ -1057,7 +1057,7 @@
     const sub = pv.submission || {};
     $("#ap-eyebrow").textContent = `${t.display_name} · Enable`;
     $("#ap-lead").textContent = `From the welcome zone sent ${dayTime(sub.submitted_at)}. ${rows.length ? "These changes are written to the tenant's edge configuration, after a copy of each file to its history." : "Nothing changes; Apply records the choices as applied."}`;
-    const table = rows.length ? `<div class="t-wrap"><table class="t"><thead><tr><th>File</th><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>${rows.map((r) =>
+    const table = rows.length ? `<div class="t-wrap"><table class="t en-diff"><thead><tr><th>File</th><th>Setting</th><th>Now</th><th>After</th></tr></thead><tbody>${rows.map((r) =>
       `<tr><td>${esc(r.file)}</td><td class="mono">${esc(r.key)}</td><td>${enVal(r.now)}</td><td>${enVal(r.after)}</td></tr>`).join("")}</tbody></table></div>` : "";
     const set = (pv.templates_set || []).length ? `<p class="r-small mt">Templates set: ${esc(pv.templates_set.join(", "))}. A template is set only once WhatsApp approved it.</p>` : "";
     const probs = Object.keys(pv.problems || {}).length ? `<p class="r-small mt"><b>Not written</b> (the edge's checks refused them):</p>${enProblems(pv.problems)}` : "";

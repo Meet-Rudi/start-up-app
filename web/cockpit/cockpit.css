@@ -585,6 +585,8 @@ body { background: var(--ivory); }
 .en-note { display: block; margin-top: 2px; font-size: 12px; color: var(--ink-muted); }
 .en-problems { margin: 8px 0 0; padding-left: 18px; font-size: 13px; }
 .en-problems li + li { margin-top: 4px; }
+/* The Apply dialog's diff: setting keys are long dotted paths; keep them readable. */
+.en-diff td.mono { min-width: 17rem; overflow-wrap: anywhere; }
 .cmd { display: grid; gap: 4px; margin-top: 10px; padding: 10px 14px; border-radius: var(--radius); background: var(--ivory); }
 .cmd code { font-size: 13px; user-select: all; }
 .cmd small { font-size: 12px; color: var(--ink-muted); }

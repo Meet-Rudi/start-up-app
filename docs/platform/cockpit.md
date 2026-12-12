@@ -122,6 +122,53 @@ the web (a Lambda permission lets in the role `meetrudi-lambda-runner`):
   tenant. A failed mail never fails the send. The team then enables the clone and moves it on by
   hand.
 
+### Enabling a tenant
+
+Added 2026-12-11 (`services/cockpit/src/enable.py`; the mapping is
+`rudi_platform.edge.enabling`, pure, and the phrase library `rudi_platform.edge.library` with
+`edge/library.json`). A tenant in **Onboarded** gets an **Enable** tab: a checklist of live states,
+each with its action beside it. The tab stays readable in the later stages; it writes only in
+Onboarded.
+
+| Item | Green when | Action |
+|---|---|---|
+| Tenant key and salt | The edge's `check_tenant` finds both | A command to run |
+| Clone and version | The clone module, identity and current version are deployed | Commands |
+| Number and route | Our number routes to the tenant | A command |
+| The tenant's choices applied | The latest welcome-zone submission is applied | **See the diff and apply** |
+| Templates | Every template the choices need is approved and set | **Submit to Meta** (own texts) |
+| Calls | Voices, days and hours are in `voice.json` (only when the tenant asked for calls) | None: calls are switched on by a person, never here |
+| Alerts | Alert address, hours and hand-over line set | A form |
+| Spending limit | The tenant's monthly limit is the cockpit budget | Set by Apply (needs `money.manage`) |
+| Test access | Admission is open, or test codes were issued | **Issue test codes** (up to 20, shown once, never stored or logged) |
+| Smoke test | The edge is ready and a synthetic conversation passed | **Run a test conversation** (a made-up `+1000…` person, fixed texts in the default language; the texts are not kept) |
+
+- **Apply.** The dialog lists every setting that changes (file, setting, now, after). Apply
+  writes only `tenants/{slug}/config/` (`settings.json`, `voice.json`, `applied.json` and the
+  step's record `enabling.json`), each guarded by the ETag that was read, after a byte copy of
+  the current file to `config/history/{stamp}_{file}`. Nothing is deleted. Each group of choices
+  is checked with the edge's own validation; a group that would break the settings is not
+  written and its problems are shown. Languages and check-in hours are the clone's (its module's
+  `LOCALES` and `CHECK_IN_HOURS`): a difference is shown to a person, never written. A template
+  is set only once WhatsApp has approved it.
+- **Templates.** A phrase the tenant kept from the library uses the library's approved template.
+  A text the tenant wrote becomes its own template (`OWN_CATEGORY`: first touches UTILITY, nudges
+  MARKETING; Meta may re-categorise), submitted from the tab.
+- **The criterion.** Onboarded → Training lists "The clone is enabled (every required Enable item
+  green)". The checklist sets it each time it is read; it is never ticked by hand.
+- **Automate from now on** (platform-wide, permission `enable.automate`, super-admin; off until
+  switched on, recorded in `platform/cockpit/enable/automate.json` with its history). While on, a
+  welcome-zone send starts an asynchronous run of the cockpit for that exact submission: the run
+  checks that Automate is still on and the tenant is still in Onboarded, applies the submission
+  and submits the tenant's own texts to Meta. Calls stay off. Switching it is audited
+  (`enable.automate.on` / `.off`).
+- **Permissions.** `enable.read` (super-admin, support) sees the tab; `enable.manage`
+  (super-admin) applies, submits, issues codes and runs the smoke test.
+- **Reaching the edge.** The cockpit invokes the edge's admin function
+  (`meetrudi-tenant-prod-pool-edge-whatsapp-admin`, parameter `EdgeAdminFunction`) directly; the
+  edge stack's `AdminCockpitInvoke` lets the role `meetrudi-lambda-runner` in. Logs and the audit
+  trail hold ids, keys and counts only.
+
 ## 3. Features (a)
 
 Priority: **v1** is the first release, built on what exists (S3 requests, CM and its stores, the
