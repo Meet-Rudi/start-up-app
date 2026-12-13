@@ -1,0 +1,288 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>The spending-limit choice on a phone · mock-up · Rudi</title>
+<link rel="icon" href="../brand/assets/favicon.png">
+<link rel="stylesheet" href="../brand/rudi-brand.css">
+<link rel="stylesheet" href="../onboarding/onboarding.css">
+<!--
+  Design mock-up for feedback: the welcome zone's step 6, "At the limit" (radio name at_limit),
+  on small screens. The live page (web/onboarding/) is unchanged. Each phone frame is a form of
+  its own (method="dialog": nothing is submitted), so every frame keeps the real name and value
+  of each radio. Plain HTML and CSS, no JavaScript; the brand's tokens and the page's own ob-
+  classes, mk- for this page's frames only.
+-->
+<style>
+  /* ------------------------------------------------------------ this page's chrome (mk-) */
+  .mk-head { position: static; }
+  .mk-head .r-pill { margin-left: auto; }
+  .mk-intro { padding-block: 40px 32px; }
+  .mk-intro .r-title { max-width: 760px; margin-bottom: 16px; }
+  .mk-intro .r-lead { max-width: 640px; }
+  .mk-intro .ob-note { max-width: 640px; margin-top: 24px; font-size: 15px; }
+
+  .mk-variant { display: grid; gap: 20px 40px; padding-block: 40px; border-top: 1px solid var(--hairline); }
+  @media (min-width: 1100px) {
+    .mk-variant { grid-template-columns: 280px minmax(0, 1fr); align-items: start; }
+  }
+  .mk-about h2 { margin: 0 0 12px; font-size: 24px; line-height: 1.22; }
+  .mk-about .ob-tag { margin-bottom: 12px; }
+  .mk-about p { margin: 0 0 8px; font-size: 15px; line-height: 1.5; }
+  .mk-about p b { font-weight: 600; }
+  .mk-about .mk-why { margin-top: 12px; padding: 10px 14px; border-radius: var(--radius); background: var(--card-sage); }
+
+  .mk-frames { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 24px; }
+  .mk-frame { margin: 0; }
+  .mk-frame figcaption { margin: 0 0 8px; font-size: 13px; color: var(--ink-muted); }
+  /* A phone screen: its width is the screen's, the page's 16 px side margin (.ob-wrap) is inside.
+     It scrolls sideways if anything is too wide, as a phone would: nothing is clipped. */
+  .mk-screen {
+    padding: 20px 0;
+    border-radius: var(--radius-panel);
+    background: var(--ivory);
+    box-shadow: 0 0 0 1px var(--pill-outline);
+    overflow-x: auto;
+    container-type: inline-size;
+  }
+  .mk-screen--320 { width: 320px; }
+  .mk-screen--375 { width: 375px; }
+  .mk-screen .ob-block { margin: 0; }
+  .mk-screen .ob-line { margin-bottom: 10px; }
+
+  .mk-dropped { grid-column: 1 / -1; max-width: 760px; font-size: 15px; }
+  .mk-dropped h2 { margin: 0 0 8px; font-size: 24px; line-height: 1.22; }
+
+  /* ---------------------------------------------------- proposed for onboarding.css */
+  /* A · One tile per row. Live page: the same two rules inside @media (max-width: 479px); here
+     @container, so each frame acts as a phone of its own width. The markup is unchanged. */
+  @container (max-width: 479px) {
+    .mk-v-a .ob-tiles--2:has(> .ob-tile--row) { grid-template-columns: minmax(0, 1fr); }
+    .mk-v-a .ob-tile--row:has(input:checked)::after { top: calc(50% - 10px); }
+  }
+
+  /* B · Radio list, one line of explanation: the radio rows of step 3 (.ob-option), and below
+     them only the chosen option's line. Each radio points at its own line (aria-describedby),
+     so a screen reader hears it on every option. */
+  .ob-why { display: none; }
+  .ob-pick:has(input[value="alert"]:checked) .ob-why--alert,
+  .ob-pick:has(input[value="hold_proactive"]:checked) .ob-why--hold { display: flex; }
+</style>
+</head>
+<body>
+
+<svg class="ob-sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-pause" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9v6M14 9v6"/></symbol>
+  <symbol id="i-euro" viewBox="0 0 24 24"><path d="M18 6.5A7 7 0 1 0 18 17.5M4 10h9M4 14h9"/></symbol>
+</svg>
+
+<p class="ob-mock">Mock-up for feedback · the live welcome zone is unchanged · nothing here is saved or sent</p>
+
+<header class="r-header mk-head">
+  <div class="r-container r-header__bar">
+    <img src="../brand/assets/rudi-logo.png" alt="Rudi" width="95" height="38">
+    <span class="r-pill">Welcome zone · step 6</span>
+  </div>
+</header>
+
+<main class="r-container">
+
+  <section class="mk-intro">
+    <p class="r-eyebrow r-eyebrow--dot">Mock-up · spending limit · at the limit</p>
+    <h1 class="r-title">The limit choice, <span class="r-under">on a phone.</span></h1>
+    <p class="r-lead">Today the two tiles squeeze at 320 px. Below: the same two options with the same words, laid out two other ways, each at 320 and 375 px wide. Tap them: they work.</p>
+    <p class="ob-note"><strong>Recommended: A, one tile per row.</strong> One CSS rule, the same tiles as the rest of the zone, and every label on one line at 320 px, in less height than today (168 against 192 px).</p>
+  </section>
+
+  <!-- =========================================================================== Today -->
+  <section class="mk-variant" aria-labelledby="h-today">
+    <div class="mk-about">
+      <h2 id="h-today">Today · two tiles side by side</h2>
+      <p><b>What changes:</b> nothing; this is the live step 6.</p>
+      <p><b>Pro:</b> icon and both lines at a glance, like the tiles in steps 3 and 5.</p>
+      <p><b>Con:</b> at 320 px each tile leaves 47 px for its words, so “Tell us, keep going” runs over four lines and the tiles are 192 px tall; at 375 px still three lines.</p>
+    </div>
+    <div class="mk-frames">
+      <figure class="mk-frame">
+        <figcaption>Today · 320 px</figcaption>
+        <form class="mk-screen mk-screen--320" method="dialog">
+          <div class="ob-wrap">
+            <fieldset class="ob-block">
+              <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+              <p class="ob-line">
+                <label class="r-visually-hidden" for="t320-limit">Monthly limit in euro</label>
+                <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="t320-limit" type="number" min="50" max="100000" step="10" value="600" inputmode="numeric"></span>
+                <span>a month · alert at</span>
+                <label class="r-visually-hidden" for="t320-alert">Alert at</label>
+                <select class="r-select" id="t320-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
+              </p>
+              <div class="ob-tiles ob-tiles--2" role="radiogroup" aria-label="At the limit">
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="alert" checked><svg class="ob-i ob-i--lg"><use href="#i-bell"/></svg><span><strong>Tell us, keep going</strong><small>Rudi keeps working</small></span></label>
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="hold_proactive"><svg class="ob-i ob-i--lg"><use href="#i-pause"/></svg><span><strong>Pause check-ins</strong><small>Replies go on</small></span></label>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </figure>
+      <figure class="mk-frame">
+        <figcaption>Today · 375 px</figcaption>
+        <form class="mk-screen mk-screen--375" method="dialog">
+          <div class="ob-wrap">
+            <fieldset class="ob-block">
+              <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+              <p class="ob-line">
+                <label class="r-visually-hidden" for="t375-limit">Monthly limit in euro</label>
+                <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="t375-limit" type="number" min="50" max="100000" step="10" value="600" inputmode="numeric"></span>
+                <span>a month · alert at</span>
+                <label class="r-visually-hidden" for="t375-alert">Alert at</label>
+                <select class="r-select" id="t375-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
+              </p>
+              <div class="ob-tiles ob-tiles--2" role="radiogroup" aria-label="At the limit">
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="alert" checked><svg class="ob-i ob-i--lg"><use href="#i-bell"/></svg><span><strong>Tell us, keep going</strong><small>Rudi keeps working</small></span></label>
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="hold_proactive"><svg class="ob-i ob-i--lg"><use href="#i-pause"/></svg><span><strong>Pause check-ins</strong><small>Replies go on</small></span></label>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </figure>
+    </div>
+  </section>
+
+  <!-- =============================================================== A · one tile per row -->
+  <section class="mk-variant mk-v-a" aria-labelledby="h-a">
+    <div class="mk-about">
+      <span class="ob-tag ob-tag--ok"><svg class="ob-i ob-i--sm"><use href="#i-check"/></svg>Recommended</span>
+      <h2 id="h-a">A · One tile per row</h2>
+      <p><b>What changes:</b> below 480 px wide the two tiles stack at full width (wider screens keep them side by side); the check mark sits in the middle of the row. CSS only, the markup stays.</p>
+      <p><b>Pro:</b> the same tiles, icons and words, each on one line; at 320 px the choice is 168 px tall against 192 today.</p>
+      <p><b>Con:</b> at 375 px it is 20 px taller than today, and it is still two big tiles for a choice of two.</p>
+      <p class="mk-why">Why: the smallest change that fixes the squeeze, and it keeps the look people already know from the other steps.</p>
+    </div>
+    <div class="mk-frames">
+      <figure class="mk-frame">
+        <figcaption>A · 320 px</figcaption>
+        <form class="mk-screen mk-screen--320" method="dialog">
+          <div class="ob-wrap">
+            <fieldset class="ob-block">
+              <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+              <p class="ob-line">
+                <label class="r-visually-hidden" for="a320-limit">Monthly limit in euro</label>
+                <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="a320-limit" type="number" min="50" max="100000" step="10" value="600" inputmode="numeric"></span>
+                <span>a month · alert at</span>
+                <label class="r-visually-hidden" for="a320-alert">Alert at</label>
+                <select class="r-select" id="a320-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
+              </p>
+              <div class="ob-tiles ob-tiles--2" role="radiogroup" aria-label="At the limit">
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="alert" checked><svg class="ob-i ob-i--lg"><use href="#i-bell"/></svg><span><strong>Tell us, keep going</strong><small>Rudi keeps working</small></span></label>
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="hold_proactive"><svg class="ob-i ob-i--lg"><use href="#i-pause"/></svg><span><strong>Pause check-ins</strong><small>Replies go on</small></span></label>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </figure>
+      <figure class="mk-frame">
+        <figcaption>A · 375 px</figcaption>
+        <form class="mk-screen mk-screen--375" method="dialog">
+          <div class="ob-wrap">
+            <fieldset class="ob-block">
+              <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+              <p class="ob-line">
+                <label class="r-visually-hidden" for="a375-limit">Monthly limit in euro</label>
+                <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="a375-limit" type="number" min="50" max="100000" step="10" value="600" inputmode="numeric"></span>
+                <span>a month · alert at</span>
+                <label class="r-visually-hidden" for="a375-alert">Alert at</label>
+                <select class="r-select" id="a375-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
+              </p>
+              <div class="ob-tiles ob-tiles--2" role="radiogroup" aria-label="At the limit">
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="alert" checked><svg class="ob-i ob-i--lg"><use href="#i-bell"/></svg><span><strong>Tell us, keep going</strong><small>Rudi keeps working</small></span></label>
+                <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="hold_proactive"><svg class="ob-i ob-i--lg"><use href="#i-pause"/></svg><span><strong>Pause check-ins</strong><small>Replies go on</small></span></label>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ===================================================== B · radio list, one explanation -->
+  <section class="mk-variant" aria-labelledby="h-b">
+    <div class="mk-about">
+      <h2 id="h-b">B · Radio list, one line of explanation</h2>
+      <p><b>What changes:</b> two slim rows with a visible radio, like the first-message choice in step 3; the small line of the chosen option shows once, below them.</p>
+      <p><b>Pro:</b> the most compact (134 px at both widths) and the plainest “pick one”; the rows are the page’s own.</p>
+      <p><b>Con:</b> you read what an option does only after picking it, and step 6 looks different from the tiles in steps 3 and 5.</p>
+    </div>
+    <div class="mk-frames">
+      <figure class="mk-frame">
+        <figcaption>B · 320 px</figcaption>
+        <form class="mk-screen mk-screen--320" method="dialog">
+          <div class="ob-wrap">
+            <fieldset class="ob-block">
+              <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+              <p class="ob-line">
+                <label class="r-visually-hidden" for="b320-limit">Monthly limit in euro</label>
+                <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="b320-limit" type="number" min="50" max="100000" step="10" value="600" inputmode="numeric"></span>
+                <span>a month · alert at</span>
+                <label class="r-visually-hidden" for="b320-alert">Alert at</label>
+                <select class="r-select" id="b320-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
+              </p>
+              <div class="ob-pick">
+                <div class="ob-options" role="radiogroup" aria-label="At the limit">
+                  <label class="ob-option"><input type="radio" name="at_limit" value="alert" checked aria-describedby="b320-why-alert"><svg class="ob-i"><use href="#i-bell"/></svg><span>Tell us, keep going</span></label>
+                  <label class="ob-option"><input type="radio" name="at_limit" value="hold_proactive" aria-describedby="b320-why-hold"><svg class="ob-i"><use href="#i-pause"/></svg><span>Pause check-ins</span></label>
+                </div>
+                <p class="ob-hint ob-why ob-why--alert" id="b320-why-alert">Rudi keeps working</p>
+                <p class="ob-hint ob-why ob-why--hold" id="b320-why-hold">Replies go on</p>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </figure>
+      <figure class="mk-frame">
+        <figcaption>B · 375 px</figcaption>
+        <form class="mk-screen mk-screen--375" method="dialog">
+          <div class="ob-wrap">
+            <fieldset class="ob-block">
+              <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+              <p class="ob-line">
+                <label class="r-visually-hidden" for="b375-limit">Monthly limit in euro</label>
+                <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="b375-limit" type="number" min="50" max="100000" step="10" value="600" inputmode="numeric"></span>
+                <span>a month · alert at</span>
+                <label class="r-visually-hidden" for="b375-alert">Alert at</label>
+                <select class="r-select" id="b375-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
+              </p>
+              <div class="ob-pick">
+                <div class="ob-options" role="radiogroup" aria-label="At the limit">
+                  <label class="ob-option"><input type="radio" name="at_limit" value="alert" checked aria-describedby="b375-why-alert"><svg class="ob-i"><use href="#i-bell"/></svg><span>Tell us, keep going</span></label>
+                  <label class="ob-option"><input type="radio" name="at_limit" value="hold_proactive" aria-describedby="b375-why-hold"><svg class="ob-i"><use href="#i-pause"/></svg><span>Pause check-ins</span></label>
+                </div>
+                <p class="ob-hint ob-why ob-why--alert" id="b375-why-alert">Rudi keeps working</p>
+                <p class="ob-hint ob-why ob-why--hold" id="b375-why-hold">Replies go on</p>
+              </div>
+            </fieldset>
+          </div>
+        </form>
+      </figure>
+    </div>
+  </section>
+
+  <!-- ======================================================================= dropped -->
+  <section class="mk-variant" aria-labelledby="h-c">
+    <div class="mk-dropped">
+      <h2 id="h-c">Dropped · a segmented control</h2>
+      <p>Two pills side by side need shorter words than “Tell us, keep going”: at 320 px each pill gets 140 px and that one needs 166 px, so the pills fall onto two lines (at 375 px it just fits). With the words kept as they are, it is A without the icons and without the small lines.</p>
+    </div>
+  </section>
+
+</main>
+
+<footer class="ob-foot">
+  <div class="r-container">Mock-up for feedback · web/mockups/welcome-zone-limit-tiles.html · the live page is web/onboarding/</div>
+</footer>
+
+</body>
+</html>
