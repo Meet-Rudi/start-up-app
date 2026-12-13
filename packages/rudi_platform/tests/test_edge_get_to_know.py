@@ -184,7 +184,7 @@ class Contracts(unittest.TestCase):
 # ------------------------------------------------------------------------------- times offered
 class Options(unittest.TestCase):
     def test_quarter_hours_from_15_minutes_ahead_within_24_hours(self):
-        out = gtk.call_options(NOW, ON, TZ, NOW)
+        out = gtk.call_options(NOW, ON, POLICY, TZ, NOW)
         self.assertTrue(out["within_window"])
         self.assertEqual(out["minutes"], 10)
         # 11:00 now: the first start 11:15; the last of the day leaves room for 10 minutes.
@@ -203,16 +203,32 @@ class Options(unittest.TestCase):
 
     def test_an_old_message_leaves_no_start_in_the_window(self):
         # Their last message was 23 h ago: nothing fits; the next two call days, outside it.
-        out = gtk.call_options(NOW, ON, TZ, NOW - datetime.timedelta(hours=23, minutes=50))
+        old = NOW - datetime.timedelta(hours=23, minutes=50)
+        out = gtk.call_options(NOW, ON, POLICY, TZ, old)
         self.assertFalse(out["within_window"])
         self.assertEqual(out["ranges"][0]["from"], "2026-12-09T11:15+01:00")
         self.assertEqual(
             [r["from"][:10] for r in out["ranges"]], ["2026-12-09", "2026-12-10"]
         )
 
+    def test_without_the_window_preference_the_next_call_days_as_they_come(self):
+        anyhow = dataclasses.replace(POLICY, prefer_within_window=False)
+        out = gtk.call_options(NOW, ON, anyhow, TZ, NOW)
+        self.assertFalse(out["within_window"])  # tomorrow afternoon is past the window
+        self.assertEqual(
+            [(r["from"], r["to"]) for r in out["ranges"]],
+            [("2026-12-09T11:15+01:00", "2026-12-09T19:45+01:00"),
+             ("2026-12-10T09:00+01:00", "2026-12-10T19:45+01:00")],
+        )  # fmt: skip
+        short = dataclasses.replace(POLICY, call_minutes=5)
+        self.assertEqual(
+            gtk.call_options(NOW, ON, short, TZ, NOW)["ranges"][0]["to"],
+            "2026-12-09T19:45+01:00",  # quarter hours: 19:55 is not one
+        )
+
     def test_evening_and_weekend(self):
         friday_evening = local("19:50", day=11).astimezone(UTC)
-        out = gtk.call_options(friday_evening, ON, TZ, friday_evening)
+        out = gtk.call_options(friday_evening, ON, POLICY, TZ, friday_evening)
         # No room tonight, no calls at the weekend: Monday, outside the 24-hour window.
         self.assertFalse(out["within_window"])
         self.assertEqual(out["ranges"][0]["from"], "2026-12-14T09:00+01:00")
@@ -220,10 +236,10 @@ class Options(unittest.TestCase):
 
     def test_a_window_too_short_offers_nothing(self):
         tiny = dataclasses.replace(ON, window=("09:00", "09:05"))
-        self.assertIsNone(gtk.call_options(NOW, tiny, TZ, NOW))
+        self.assertIsNone(gtk.call_options(NOW, tiny, POLICY, TZ, NOW))
 
     def test_call_at_is_checked_against_the_ranges(self):
-        out = gtk.call_options(NOW, ON, TZ, NOW)
+        out = gtk.call_options(NOW, ON, POLICY, TZ, NOW)
         for good in ("2026-12-09T14:00+01:00", "2026-12-09T13:00:00Z", "2026-12-09T14:00"):
             at = gtk.parse_call_at(good, TZ)
             self.assertTrue(gtk.offered(at, out), good)
@@ -289,10 +305,10 @@ class Booking(unittest.TestCase):
         )  # fmt: skip
         self.wa = contact()
 
-    def decide(self, now, booking, *, vs=ON, wa=None, attempts=(), **voice):
+    def decide(self, now, booking, *, vs=ON, policy=POLICY, wa=None, attempts=(), **voice):
         v = contact("voice", extra={"get_to_know": booking} if booking else {}, **voice)
         return gtk.decide(
-            now, voice_settings=vs, settings=self.settings,
+            now, voice_settings=vs, policy=policy, settings=self.settings,
             whatsapp=wa or self.wa, voice=v, attempts=list(attempts),
         )  # fmt: skip
 
@@ -305,7 +321,11 @@ class Booking(unittest.TestCase):
 
     def test_the_same_window_pause_and_status_checks(self):
         at = local("14:00").astimezone(UTC)
-        self.assertEqual(self.decide(at, booked(at), vs=VoiceSettings(enabled=True)).reason, "calls_off")
+        for policy in (gtk.CallPolicy(), gtk.policy_from({})):  # no skill; skill, no calls
+            self.assertEqual(
+                self.decide(at, booked(at), policy=policy).reason, "calls_off"
+            )
+        self.assertEqual(self.decide(at, booked(at), vs=VoiceSettings()).reason, "calls_off")
         self.settings = dataclasses.replace(self.settings, paused=True)
         self.assertEqual(self.decide(at, booked(at)).reason, "paused")
         self.settings = dataclasses.replace(self.settings, paused=False)
@@ -330,7 +350,9 @@ class Booking(unittest.TestCase):
         at = local("14:00").astimezone(UTC)
         first = attempt(at, outcome="no-answer")
         calling = booked(at, status="calling", tries=1, attempt=first.name)
-        later = gtk.after_try(calling, first, ON, TZ, at + datetime.timedelta(minutes=1))
+        later = gtk.after_try(
+            calling, first, ON, POLICY, TZ, at + datetime.timedelta(minutes=1)
+        )
         # 30 minutes after it was placed, inside the window: 14:30 the same day.
         self.assertEqual(
             (later["status"], later["local_at"], later["tries"]),
@@ -341,24 +363,33 @@ class Booking(unittest.TestCase):
         second = attempt(second_at, outcome="busy")
         calling = dict(later, status="calling", tries=2, attempt=second.name)
         self.assertEqual(
-            gtk.after_try(calling, second, ON, TZ, second_at)["status"], "unreached"
+            gtk.after_try(calling, second, ON, POLICY, TZ, second_at)["status"],
+            "unreached",
         )
         self.assertEqual(self.decide(second_at, dict(later, tries=2)).reason, "tries_used")
         # Another attempt's end, or one already handled, changes nothing.
-        self.assertIsNone(gtk.after_try(calling, first, ON, TZ, second_at))
+        self.assertIsNone(gtk.after_try(calling, first, ON, POLICY, TZ, second_at))
+        # One try only (the skill's call_tries): the first failure is the last.
+        once = dataclasses.replace(POLICY, call_tries=1)
+        calling = booked(at, status="calling", tries=1, attempt=first.name)
+        self.assertEqual(
+            gtk.after_try(calling, first, ON, once, TZ, at)["status"], "unreached"
+        )
 
     def test_a_late_failure_retries_at_the_next_allowed_start(self):
         at = local("19:45").astimezone(UTC)
         first = attempt(at, outcome="no-answer")
         calling = booked(at, status="calling", tries=1, attempt=first.name)
-        later = gtk.after_try(calling, first, ON, TZ, at)
+        later = gtk.after_try(calling, first, ON, POLICY, TZ, at)
         self.assertEqual(later["local_at"], "2026-12-10T09:00+01:00")
 
     def test_connected_is_done(self):
         at = local("14:00").astimezone(UTC)
         first = attempt(at, outcome="connected")
         calling = booked(at, status="calling", tries=1, attempt=first.name)
-        self.assertEqual(gtk.after_try(calling, first, ON, TZ, at)["status"], "done")
+        self.assertEqual(
+            gtk.after_try(calling, first, ON, POLICY, TZ, at)["status"], "done"
+        )
 
     def test_a_connected_get_to_know_call_is_the_days_contact_not_a_weekly_call(self):
         """decide (weekly check-in calls): a connected get-to-know call never uses weekly_max,
@@ -366,8 +397,8 @@ class Booking(unittest.TestCase):
         voice = contact("voice", extra={"calls": {"consent": "granted", "slot": "11:00"}})
         today = local("10:00").astimezone(UTC)
         yesterday = local("10:00", day=8).astimezone(UTC)
-        common = dict(voice_settings=VoiceSettings(enabled=True), settings=self.settings,
-                      whatsapp=self.wa, voice=voice)  # fmt: skip
+        common = {"voice_settings": VoiceSettings(enabled=True), "settings": self.settings,
+                  "whatsapp": self.wa, "voice": voice}  # fmt: skip
         self.assertEqual(
             decide(NOW, attempts=[attempt(today, "connected")], **common).reason,
             "called_today",
