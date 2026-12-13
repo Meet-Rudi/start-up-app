@@ -41,24 +41,36 @@ WRITE = "INSERT INTO registry_tenants"
 class FakeDb:
     """db.migrate's Database protocol: records every statement the guard let through."""
 
-    def __init__(self, tenant_rows=(), fail=None) -> None:
+    def __init__(self, tenant_rows=(), fail=None, stage_rows=(), case_rows=(),
+                 bill_rows=()) -> None:
         self.calls: list[tuple[str, tuple]] = []
         self.tenant_rows = list(tenant_rows)
+        self.stage_rows = list(stage_rows)
+        self.case_rows = list(case_rows)
+        self.bill_rows = list(bill_rows)
         self.fail = fail
 
     def query(self, sql, params=()):
         self.calls.append((sql, tuple(params)))
+        if self.fail is not None:
+            raise self.fail
         if "FROM registry_cells" in sql:
             return [(POOL,)]
+        if "lifecycle_stage" in sql and "FROM registry_tenants" in sql:
+            return list(self.stage_rows)
         if "FROM registry_tenants" in sql:
             return list(self.tenant_rows)
+        if "FROM onboarding_cases" in sql:
+            return list(self.case_rows)
+        if "FROM billing_accounts" in sql:
+            return list(self.bill_rows)
         return []
 
     def execute(self, sql, params=()):
         self.calls.append((sql, tuple(params)))
         if self.fail is not None:
             raise self.fail
-        return 1
+        return 0 if sql.startswith("UPDATE") else 1
 
     def writes(self, prefix=WRITE):
         return [(s, p) for s, p in self.calls if s.startswith(prefix)]
@@ -79,8 +91,9 @@ class StubModules:
             self.cases.append((db.tenant_id, tid, clone, env["id"]))
             or {"case": "written", "billing": "written", "problems": []}
         )
+        # The check's probe (no actor, a fresh tenant) matches no case, as in the database.
         case.confirm_case = lambda db, tid, clone, actor, when: (
-            self.confirms.append((db.tenant_id, clone, actor)) or 1
+            0 if actor is None else self.confirms.append((db.tenant_id, clone, actor)) or 1
         )
         lib = types.ModuleType("backbone_library")
 
@@ -276,6 +289,94 @@ class WelcomeZoneCaseTests(unittest.TestCase):
     def test_off_without_a_database(self):
         self.complete()
         self.assertEqual(self.decision()["backbone"], "off")
+
+
+class Refused(Exception):
+    """What PyMySQL raises when PlanetScale refuses a statement (errno first)."""
+
+
+class CheckTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+
+    def test_the_check_proves_the_update_and_changes_nothing(self):
+        writer, reader = FakeDb(), FakeDb()
+        bb = wire(self.w, writer, reader)
+        out = bb.check()
+        self.assertEqual((out["reader"], out["writer_update"], out["ok"]), ("ok", "ok", True))
+        (sql, params), = writer.calls
+        self.assertTrue(sql.startswith("UPDATE onboarding_cases"))
+        known = {t["id"] for t in self.w.app.registry.tenants()}
+        self.assertTrue(params[3].startswith("ten_"))
+        self.assertNotIn(params[3], known)  # a fresh id: no row can match
+        self.assertEqual(bb.status()["check"]["last"]["ok"], True)
+
+    def test_a_refused_update_is_reported_by_number(self):
+        bb = wire(self.w, FakeDb(fail=Refused(1105, "denied")), FakeDb())
+        out = bb.check()
+        self.assertEqual(out["writer_update"], "Refused:1105")
+        self.assertFalse(out["ok"])
+        self.assertNotIn("denied", json.dumps(out))
+
+    def test_the_sync_runs_the_check(self):
+        wire(self.w)
+        with StubModules():
+            out = self.w.app.sync_backbone(None)
+        self.assertEqual(out["check"]["writer_update"], "ok")
+        self.assertTrue(out["ok"])
+
+
+class TenantViewTests(unittest.TestCase):
+    def setUp(self):
+        self.w = World()
+        self.cm = self.w.cm()
+
+    def page(self, acc):
+        return self.w.app.page(self.w.me(acc), "tenant", {"slug": "cm"})["database"]
+
+    def test_the_copy_that_matches(self):
+        when = backbone.datetime.datetime(2026, 8, 14)
+        reader = FakeDb(
+            stage_rows=[("live", when, "active")],
+            case_rows=[("submitted", "agreements", '["welcome"]', '["nl", "en"]', "nl",
+                        "person_first", '["mon", "tue"]', "09:00", "20:00", 2, 3, 48, 2,
+                        "chat", "confirmed", when, None)],
+            bill_rows=[("CM vzw", "BE", "", "billing@example.com", "none", "active")],
+        )
+        wire(self.w, FakeDb(), reader)
+        db = self.page(self.w.boss)
+        self.assertTrue(db["tenant"]["agrees"])
+        self.assertEqual(db["tenant"]["stage_entered_at"], "2026-08-14T00:00:00+00:00")
+        case = db["cases"][0]
+        self.assertEqual((case["status"], case["locales"], case["contact_days"]),
+                         ("submitted", ["nl", "en"], ["mon", "tue"]))
+        self.assertNotIn("persona_change_note", case)
+        self.assertEqual(db["billing"]["country_code"], "BE")
+        # Reads name their tenant: the case and billing reads carry cm's id.
+        tenant_reads = [p for s, p in reader.calls if "onboarding_cases" in s
+                        or "billing_accounts" in s]
+        self.assertTrue(all(p == (self.cm["id"],) for p in tenant_reads))
+
+    def test_a_copy_that_differs_is_flagged(self):
+        reader = FakeDb(stage_rows=[("shaping", backbone.datetime.datetime(2026, 12, 1),
+                                     "active")])
+        wire(self.w, FakeDb(), reader)
+        db = self.page(self.w.boss)
+        self.assertFalse(db["tenant"]["agrees"])
+        self.assertEqual(db["tenant"]["expected_stage"], "live")
+
+    def test_support_sees_no_billing_account(self):
+        wire(self.w, FakeDb(), FakeDb(bill_rows=[("x", "BE", "", "b@example.com", "none",
+                                                  "active")]))
+        self.assertNotIn("billing", self.page(self.w.support))
+
+    def test_an_unreadable_database_leaves_the_page_whole(self):
+        wire(self.w, FakeDb(), FakeDb(fail=Refused(2003, "gone")))
+        db = self.page(self.w.boss)
+        self.assertEqual((db["available"], db["error"]), (False, "Refused:2003"))
+
+    def test_off_without_a_database(self):
+        self.assertEqual(self.page(self.w.boss), {"enabled": False})
 
 
 class SyncTests(unittest.TestCase):

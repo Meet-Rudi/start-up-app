@@ -280,6 +280,101 @@ class Backbone:
         })
         return out
 
+    # ------------------------------------------------------------------ reading it back
+    def _tenant_read(self, tenant_id: str) -> TenantBound:
+        if self._reader is None:
+            raise RuntimeError("no reader credential configured")
+        return TenantBound(self._reader(), tenant_id)
+
+    def check(self) -> dict[str, Any]:
+        """What each credential may do, with nothing changed: the reader reads the pooled cell;
+        the writer runs the case confirmation (an UPDATE ... WHERE, the one write that is not an
+        insert) for a freshly minted tenant and clone, which no row can match. Outcome words and
+        error types only."""
+        if not self.enabled:
+            return {"enabled": False}
+        out: dict[str, Any] = {"enabled": True}
+        try:
+            self._cell = None
+            self.pool_cell()
+            out["reader"] = "ok"
+        except Exception as e:  # noqa: BLE001
+            out["reader"] = error_label(e)
+        import backbone_case
+        from rudi_platform.ids import Cat, new_id
+
+        probe = new_id(Cat.TENANT)
+        try:
+            n = backbone_case.confirm_case(
+                self.tenant_write(probe), probe, new_id(Cat.CLONE), None, self.clock()
+            )
+            out["writer_update"] = "ok" if n == 0 else f"unexpected:{n}"
+        except Exception as e:  # noqa: BLE001
+            out["writer_update"] = error_label(e)
+        out["ok"] = out.get("reader") == "ok" and out.get("writer_update") == "ok"
+        self._record("check", "last", {k: v for k, v in out.items() if k != "enabled"})
+        print(f"backbone.check reader={out['reader']} writer_update={out['writer_update']}")
+        return out
+
+    def tenant_view(self, t: dict[str, Any], with_billing: bool) -> dict[str, Any]:
+        """What the database holds for one tenant, for its page: its registry row (and whether it
+        agrees with S3), its welcome-zone case, and, for money.read, its billing account. Read
+        with the reader credential under the platform guard and the tenant's own guard."""
+        if not self.enabled:
+            return {"enabled": False}
+        out: dict[str, Any] = {"enabled": True, "available": True}
+        try:
+            rows = self._platform_read().query(
+                "SELECT lifecycle_stage, stage_entered_at, status FROM registry_tenants "
+                "WHERE id = %s",
+                (t["id"],),
+            )
+            if rows:
+                stage, entered, serving = rows[0]
+                want = self.tenant_row(t)
+                out["tenant"] = {
+                    "lifecycle_stage": str(stage),
+                    "stage_entered_at": _iso_out(entered),
+                    "status": str(serving),
+                    "agrees": str(stage) == want["lifecycle_stage"]
+                    and str(serving) == want["status"],
+                    "expected_stage": want["lifecycle_stage"],
+                }
+            else:
+                out["tenant"] = None
+            db = self._tenant_read(t["id"])
+            cases = db.query(
+                "SELECT status, current_step, steps_saved, locales, primary_locale, "
+                "first_contact, contact_days, contact_start_local, contact_end_local, "
+                "checkins_per_week_min, checkins_per_week_max, readdress_after_hours, "
+                "readdress_max, get_to_know, persona_review, submitted_at, confirmed_at "
+                "FROM onboarding_cases WHERE tenant_id = %s",
+                (t["id"],),
+            )
+            out["cases"] = [_case_out(r) for r in cases]
+            if with_billing:
+                bills = db.query(
+                    "SELECT legal_name, country_code, vat_number, billing_email, "
+                    "payment_provider, status FROM billing_accounts WHERE tenant_id = %s",
+                    (t["id"],),
+                )
+                out["billing"] = (
+                    {
+                        "legal_name": str(bills[0][0]),
+                        "country_code": str(bills[0][1]),
+                        "vat_number": str(bills[0][2] or ""),
+                        "billing_email": str(bills[0][3]),
+                        "payment_provider": str(bills[0][4]),
+                        "status": str(bills[0][5]),
+                    }
+                    if bills
+                    else None
+                )
+        except Exception as e:  # noqa: BLE001 - the page renders without it
+            print(f"backbone.view failed tenant={t['id']} error={error_label(e)}")
+            return {"enabled": True, "available": False, "error": error_label(e)}
+        return out
+
     # ------------------------------------------------------------------ status
     def _record(self, kind: str, key: str, value: dict[str, Any]) -> None:
         stamp = {**value, "at": self.clock().isoformat(timespec="seconds")}
@@ -295,6 +390,45 @@ class Backbone:
     def status(self) -> dict[str, Any]:
         doc = self.docs.read(STATUS_KEY, {}) or {}
         return {"enabled": self.enabled, **doc}
+
+
+def _iso_out(value: Any) -> str:
+    """A DATETIME(6) read back (naive UTC) as ISO with its zone; "" for NULL."""
+    if isinstance(value, datetime.datetime):
+        dt = value if value.tzinfo else value.replace(tzinfo=datetime.UTC)
+        return dt.isoformat(timespec="seconds")
+    return str(value or "")
+
+
+def _json_out(value: Any) -> Any:
+    if isinstance(value, (bytes, bytearray)):
+        value = value.decode("utf-8")
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+CASE_COLUMNS = (
+    "status", "current_step", "steps_saved", "locales", "primary_locale", "first_contact",
+    "contact_days", "contact_start_local", "contact_end_local", "checkins_per_week_min",
+    "checkins_per_week_max", "readdress_after_hours", "readdress_max", "get_to_know",
+    "persona_review", "submitted_at", "confirmed_at",
+)  # fmt: skip
+
+
+def _case_out(row: tuple[Any, ...]) -> dict[str, Any]:
+    """One onboarding_cases row for the page: choices and times, never a business text (the
+    change note is left out)."""
+    out = dict(zip(CASE_COLUMNS, row, strict=False))
+    for k in ("steps_saved", "locales", "contact_days"):
+        out[k] = _json_out(out.get(k))
+    for k in ("submitted_at", "confirmed_at"):
+        out[k] = _iso_out(out.get(k))
+    return {k: (v if not isinstance(v, (bytes, bytearray)) else v.decode()) for k, v in
+            out.items()}
 
 
 def library_sources(data_dir: str) -> tuple[dict[str, Any], dict[str, Any]]:

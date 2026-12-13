@@ -197,6 +197,15 @@ failure is logged and kept on the Platform page, and it never blocks or undoes a
   `content_sid`: in `registry_phrases` that column means Meta approved the template, and
   library.json names a template's SID before Meta decides (approval is read live). It stays NULL
   until whoever learns of the approval sets it, and a later sync does not overwrite it.
+- **Reading it back.** A tenant's Overview tab shows the database's copy: its `registry_tenants`
+  row (flagged when its stage differs from the cockpit's), its welcome-zone case (choices and
+  times, never the change note) and, for `money.read`, its billing account. Read with the reader
+  credential under the platform guard and the tenant's own guard; an unreadable database leaves
+  the rest of the page whole.
+- **The check.** Every sync (after a deploy, and "Sync now") also checks both credentials without
+  changing anything: the reader reads the pooled cell, and the writer runs the case confirmation's
+  `UPDATE … WHERE` for a freshly minted tenant and clone, which no row can match. The Platform page
+  and the deploy print the result.
 - `platform.manage` (super-admin) runs "Sync now"; it is audited (`backbone.sync`, counts only).
   The status record is `platform/cockpit/backbone/status.json` (ids, stages, outcome words and
   error types, never a row's values).

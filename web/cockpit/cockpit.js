@@ -905,10 +905,12 @@
     const dpaSel = can("tenants.manage") ? `<select class="r-select" data-dpa aria-label="DPA state">${[["unknown", "Not recorded"], ["not_sent", "Not sent"], ["sent", "Sent, not signed"], ["signed", "Signed"]].map(([v, l]) => `<option value="${v}" ${t.dpa.status === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : esc(t.dpa.status);
     const live = d.live ? `<div class="stats mt">${stat("Wrote in the last 30 days", num(d.live.figures.active_30d), "active people")}${stat("In the 24-hour window", num(d.live.figures.in_window))}${stat("Need a person", num(d.live.figures.frozen + d.live.figures.handed))}${stat("Health", health(r.health).replace(/<[^>]+>/g, "") || "—")}</div>${controlsLine(d.live.controls)}` : "";
     const req = d.request ? `<p class="r-small mt">From request <a class="r-link" href="#request?id=${esc(d.request.id)}">${esc(d.request.organisation)}</a>, sent ${day(d.request.sent_at)}.</p>` : "";
+    const db = tenantDatabase(d.database);
     return `<div class="grid g-21">
       <div class="stack">
         ${panel("Stage", `${esc(STAGES[t.stage])}${r.over_target ? " · over its target time" : ""}.`, `<div class="track track--6">${track}</div>${[6, 7].includes(t.stage) ? `<p class="panel__note">${stageChip(t.stage)} since ${day(t.stage_since)}</p>` : ""}${crit}`)}
         ${d.live ? panel("Live service", "Right now.", live, `<a class="r-link" href="#warroom?t=${esc(t.slug)}">War room</a>`) : ""}
+        ${db ? panel("In the platform database", "PlanetScale's copy: its stage, its welcome-zone case, its billing account.", db) : ""}
       </div>
       ${panel("Details", "What we know.", `<dl class="dl">
         <dt>Owner</dt><dd>${esc(accountName(t.owner)) || "—"}</dd>
@@ -924,6 +926,37 @@
         <dt>Since</dt><dd>${day(t.created_at)}</dd>
       </dl>${req}`)}
     </div>`;
+  }
+  // What PlanetScale holds for the tenant (backbone.py). S3 is the record; this shows its copy,
+  // and says when the copy's stage differs from the cockpit's.
+  function tenantDatabase(db) {
+    if (!db || !db.enabled) return "";
+    if (!db.available) return notice(`The platform database could not be read just now (${esc(db.error || "unknown")}). The cockpit's own record is unaffected.`, "", "i-database");
+    const row = db.tenant;
+    const stageLine = !row ? notice("Not in the database yet: the next stage move or \u201cSync now\u201d on the Platform page writes it.", "act", "i-database")
+      : `<dl class="dl"><dt>Stage</dt><dd>${esc(row.lifecycle_stage)} ${row.agrees ? status("ok", "Matches the cockpit", "i-check") : status("act", `The cockpit says ${row.expected_stage}`, "i-alert")}</dd>
+          <dt>Since</dt><dd>${dayTime(row.stage_entered_at)}</dd><dt>Serving switch</dt><dd>${esc(row.status)}</dd></dl>`;
+    const CASE = { open: ["quiet", "Open"], submitted: ["watch", "Sent, waiting for the team"], confirmed: ["ok", "Confirmed by the team"], withdrawn: ["quiet", "Withdrawn"] };
+    const DAYS = { mon: "Mon", tue: "Tue", wed: "Wed", thu: "Thu", fri: "Fri", sat: "Sat", sun: "Sun" };
+    const cases = (db.cases || []).map((c) => {
+      const st = CASE[c.status] || ["quiet", c.status];
+      const days = Array.isArray(c.contact_days) ? c.contact_days.map((x) => DAYS[x] || x).join(", ") : "";
+      return `<div class="sm-box"><p class="r-eyebrow">Welcome-zone case</p><p>${status(st[0], st[1])}</p>
+        <dl class="dl mt"><dt>Sent</dt><dd>${c.submitted_at ? dayTime(c.submitted_at) : "—"}</dd>
+          ${c.confirmed_at ? `<dt>Confirmed</dt><dd>${dayTime(c.confirmed_at)}</dd>` : ""}
+          <dt>Character</dt><dd>${esc({ confirmed: "Looks right", change_asked: "A change was asked", pending: "Not reviewed" }[c.persona_review] || c.persona_review)}</dd>
+          <dt>Languages</dt><dd>${esc((c.locales || []).join(", "))}${c.primary_locale ? ` · starts in ${esc(c.primary_locale)}` : ""}</dd>
+          <dt>Who writes first</dt><dd>${esc({ person_first: "The person", rudi_first: "Rudi" }[c.first_contact] || c.first_contact)}</dd>
+          <dt>Contact</dt><dd>${esc(days)} · ${esc(c.contact_start_local)}–${esc(c.contact_end_local)}</dd>
+          <dt>Check-ins a week</dt><dd>${num(c.checkins_per_week_min)}–${num(c.checkins_per_week_max)}</dd>
+          <dt>When quiet</dt><dd>after ${num(Math.round((c.readdress_after_hours || 0) / 24))} days, at most ${plural(c.readdress_max, "nudge")}</dd>
+          <dt>Getting to know</dt><dd>${esc({ chat: "A WhatsApp chat", call: "A short call" }[c.get_to_know] || c.get_to_know)}</dd></dl></div>`;
+    }).join("") || `<p class="r-small r-muted mt">No welcome-zone case yet: it is written when the tenant sends its zone.</p>`;
+    const b = db.billing;
+    const billing = b === undefined ? "" : b ? `<div class="sm-box"><p class="r-eyebrow">Billing account</p><dl class="dl"><dt>Legal name</dt><dd>${esc(b.legal_name)}</dd><dt>Country</dt><dd>${esc(b.country_code)}</dd>
+          <dt>VAT number</dt><dd>${esc(b.vat_number) || "—"}</dd><dt>Invoices to</dt><dd>${esc(b.billing_email)}</dd><dt>Payment</dt><dd>${b.payment_provider === "none" ? "No provider yet" : esc(b.payment_provider)}</dd></dl></div>`
+      : `<p class="r-small r-muted mt">No billing account yet.</p>`;
+    return `${stageLine}${cases}${billing}`;
   }
   function tenantClone(d) {
     const c = d.clone;
@@ -2031,6 +2064,7 @@
         ${bbTenants.length ? `<div class="t-wrap mt"><table class="t"><thead><tr><th>Tenant</th><th>In the database</th><th>Written</th></tr></thead><tbody>${bbTenants.map(([id, v]) => `<tr><td>${esc(tname(id))}<small class="mono">${esc(id)}</small></td><td>${v.result === "written" ? esc(v.lifecycle_stage) : status(okWord(v.result), v.error || v.result)}</td><td>${dayTime(v.at)}</td></tr>`).join("")}</tbody></table></div>` : ""}
         ${bbCases.length ? `<div class="t-wrap mt"><table class="t"><thead><tr><th>Case</th><th>State</th><th>When</th></tr></thead><tbody>${bbCases.map(([id, v]) => `<tr><td>${esc(tname(id))}</td><td>${status(okWord(v.case || v.result), (v.case || v.result || "?").replace("_", " "))}${v.billing ? `<small>billing: ${esc(v.billing)}</small>` : ""}${v.problems ? `<small>${plural(v.problems, "answer")} outside the rules</small>` : ""}</td><td>${dayTime(v.at)}</td></tr>`).join("")}</tbody></table></div>` : ""}
         ${fill && fill.skipped && fill.skipped.length ? notice(`Not copied at the last full sync: ${fill.skipped.map(esc).join("; ")}`, "act", "i-alert") : ""}
+        ${(bb.check || {}).last ? `<p class="panel__note">Last check ${dayTime(bb.check.last.at)}: reading ${esc(bb.check.last.reader)}, the case confirmation's update ${esc(bb.check.last.writer_update)}${bb.check.last.ok ? "" : " — see USER-TODO if a permission is missing"}.</p>` : ""}
         <p class="panel__note">Every stage move and every sent welcome zone is copied as it happens; "Sync now" writes every tenant's stage and the shared voices and phrases again. Agreements wait for the final texts and for tenant accounts.</p>`;
     main.innerHTML = pageShell(`The <span class="r-under">platform.</span>`, "What only the account owner can do, quotas, stacks and the platform database.",
       `<div class="grid g-21">${panel("Only you can do these", `${plural(d.todos.length, "console-only step")}.`, todos)}${panel("Quotas", "Limits that bite first.", quotas)}</div>

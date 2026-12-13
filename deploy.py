@@ -561,6 +561,9 @@ def _backbone_sync():
     more = "" if got.get("ok") else "; not all: see the cockpit's Platform page"
     print(f"Platform DB : {tenants.get('written', 0)} tenants, {voices} voices, "
           f"{phrases} phrases written{more}")
+    check = got.get("check") or {}
+    print(f"   check    : reader {check.get('reader', '?')}, "
+          f"writer update {check.get('writer_update', '?')} (nothing changed)")
     for line in (tenants.get("skipped") or [])[:10]:
         print("   skipped:", line)
 

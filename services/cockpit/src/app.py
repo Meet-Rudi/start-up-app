@@ -933,6 +933,12 @@ class Cockpit:
                 ),
                 None,
             )
+        # What PlanetScale holds for this tenant (backbone.py): its row, case, billing account.
+        out["database"] = (
+            self.backbone.tenant_view(t, self._can(me, "money.read"))
+            if self.backbone is not None and self.backbone.enabled
+            else {"enabled": False}
+        )
         return out
 
     def _tenant(self, ref: str) -> dict[str, Any]:
@@ -1964,11 +1970,15 @@ class Cockpit:
             libraries: dict[str, Any] = {"error": type(e).__name__}
         else:
             libraries = self.backbone.sync_libraries(voices, library)
+        check = self.backbone.check()
         out = {
-            "ok": "error" not in tenants and "error" not in libraries,
+            "ok": "error" not in tenants
+            and "error" not in libraries
+            and bool(check.get("ok")),
             "tenants": tenants,
             "voices": libraries.get("voices"),
             "phrases": libraries.get("phrases"),
+            "check": check,
             **({"error": libraries["error"]} if "error" in libraries else {}),
         }
         self.audit.add(
