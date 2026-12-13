@@ -497,6 +497,42 @@ def delete_keys(s3: Any, bucket: str, keys: list[str]) -> dict[str, Any]:
     }
 
 
+def build_records(
+    config: Any,
+    secrets: Any,
+    s3: Any,
+    rt: Any,
+    clock: Callable[[], datetime.datetime] | None = None,
+) -> VoiceRecords:
+    """A tenant's VoiceRecords as the edges use them (edge-voice, and the WhatsApp edge for a
+    booked get-to-know call): SSE-KMS under the tenant key, mirrored when the deployment
+    mirrors (config: runtime.EdgeConfig; rt: runtime.TenantRuntime)."""
+    mirror = None
+    if config.mirror:
+        from ..memory.mirror_voice import VoiceMirror
+        from .runtime import connect_database
+
+        envelope = None
+        if rt.kms_key_id:
+            from ..privacy.envelope import KmsEnvelope
+
+            envelope = KmsEnvelope(rt.kms_key_id, region=config.region)
+        mirror = VoiceMirror.build(
+            lambda: connect_database(config, secrets),
+            rt.identity.tenant_id,
+            lookup_key=rt.salt,
+            envelope=envelope,
+        )
+    return VoiceRecords(
+        s3,
+        config.bucket,
+        rt.slug,
+        kms_key_id=rt.kms_key_id,
+        mirror=mirror,
+        clock=clock,
+    )
+
+
 def attempt_for(
     user_id: str,
     attempt_id: str,
@@ -521,6 +557,7 @@ __all__ = [
     "VoiceRecords",
     "attempt_for",
     "attempt_name",
+    "build_records",
     "connection_hash",
     "connection_route_key",
     "delete_keys",

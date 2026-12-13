@@ -43,6 +43,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from .. import timeline
+from ..privacy.deid import PLACEHOLDER_RE, TIER1_LABELS
 from .admission import is_admitted
 from .contracts import SIMULATED_PREFIXES, Contact, TenantSettings, iso
 from .voice_calls import STALE, CallDecision, local_time, may_start
@@ -65,6 +66,22 @@ LATER = datetime.timedelta(hours=3)  # the second suggestion, after the earliest
 EARLY = datetime.timedelta(minutes=1)  # the placer may start this much before the booked time
 MAX_ANSWER_CHARS = 200
 HANDLED_KEEP = 10  # attempt names remembered as followed up
+MIN_CALL_MINUTES = 3  # the shortest call_minutes a clone may set
+# The model's note for the chat's next message after a connected get-to-know call (contract C5).
+# Instruction text for the model, never sent as it is.
+AFTER_CALL_CUE = (
+    "they just had the get-to-know call; thank them in one sentence and continue towards "
+    "their first goal"
+)
+# The call brief's note on a get-to-know call (as voice_service.CALL_NOTE for a check-in).
+CALL_NOTE = (
+    "This is the short get-to-know call they booked in the WhatsApp chat: you get to know them "
+    "with a few basic questions, within {minutes} minutes. The chat carries on after this call, "
+    "on WhatsApp. Never promise to call back at a set time."
+)
+# The queue job the call edge sends the WhatsApp edge (service.py, kind "call_event").
+CALL_EVENT = "call_event"
+PLACED, ENDED = "placed", "ended"
 
 
 # ---------------------------------------------------------------------------------- the settings
@@ -414,7 +431,57 @@ def clip_answers(answers: Any) -> dict[str, str]:
     }
 
 
+def carry_answers(answers: Any) -> dict[str, str]:
+    """A call's answers made fit for the chat's state. Their aliases were the call's and expired
+    with it: an alias becomes "someone" (as the short-term memory does); an answer holding a
+    redacted identifier (an e-mail address, a number) is left out whole."""
+    out: dict[str, str] = {}
+    for key, text in clip_answers(answers).items():
+        labels = {m.group(1) for m in PLACEHOLDER_RE.finditer(text)}
+        if labels & TIER1_LABELS:
+            continue
+        carried = " ".join(PLACEHOLDER_RE.sub("someone", text).split())
+        if any(ch.isalnum() for ch in carried):
+            out[key] = carried[:MAX_ANSWER_CHARS]
+    return out
+
+
+def merge_call(
+    field: Mapping[str, Any], memory: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """The WhatsApp field after a connected get-to-know call (contract C5): the call's answers
+    over the chat's, its skipped keys added (an answered key is not skipped), status done, the
+    booking's keys gone."""
+    call = memory if isinstance(memory, Mapping) else {}
+    answers = {**clip_answers(field.get("answers")), **carry_answers(call.get("answers"))}
+    skipped = [
+        str(k)[:64]
+        for k in [*(field.get("skipped") or []), *(call.get("skipped") or [])]
+        if isinstance(k, str)
+    ]
+    out = {k: v for k, v in field.items() if k not in ("call", "call_options")}
+    out.update(
+        status=DONE,
+        answers=answers,
+        skipped=sorted({k for k in skipped if k not in answers}),
+    )
+    return out
+
+
+def call_event(slug: str, user_id: str, attempt: str, event: str) -> dict[str, str]:
+    """The queue job's body: ids and labels only."""
+    return {
+        "kind": CALL_EVENT,
+        "tenant": slug,
+        "user_id": user_id,
+        "attempt": attempt,
+        "event": event,
+    }
+
+
 __all__ = [
+    "AFTER_CALL_CUE",
+    "CALL_EVENT",
     "CALL_GOAL",
     "FIELD",
     "SKILL",
@@ -422,10 +489,13 @@ __all__ = [
     "CallPolicy",
     "after_try",
     "booking_of",
+    "call_event",
     "call_of",
     "call_options",
+    "carry_answers",
     "decide",
     "field_of",
+    "merge_call",
     "offered",
     "parse_call_at",
     "policy_from",

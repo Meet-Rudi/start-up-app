@@ -140,6 +140,7 @@ from .voice_settings import (
 from .voice_store import (
     VoiceRecords,
     attempt_for,
+    build_records,
     connection_hash,
     connection_route_key,
 )
@@ -508,28 +509,8 @@ class VoiceService:
         return cached[1]
 
     def _default_records(self, rt: TenantRuntime) -> VoiceRecords:
-        mirror = None
-        if self.config.mirror:
-            from ..memory.mirror_voice import VoiceMirror
-
-            envelope = None
-            if rt.kms_key_id:
-                from ..privacy.envelope import KmsEnvelope
-
-                envelope = KmsEnvelope(rt.kms_key_id, region=self.config.region)
-            mirror = VoiceMirror.build(
-                lambda: connect_database(self.config, self.runtimes.clients.secrets),
-                rt.identity.tenant_id,
-                lookup_key=rt.salt,
-                envelope=envelope,
-            )
-        return VoiceRecords(
-            self.s3,
-            self.config.bucket,
-            rt.slug,
-            kms_key_id=rt.kms_key_id,
-            mirror=mirror,
-            clock=self.clock,
+        return build_records(
+            self.config, self.runtimes.clients.secrets, self.s3, rt, self.clock
         )
 
     def engine(self, rt: TenantRuntime, vs: VoiceSettings) -> Any:
