@@ -525,7 +525,8 @@ class _Turn:
             start_stage if start_stage in self.journey.stages else self.journey.start
         )
         new = ConversationState(stage=start, session=1)
-        self._enter(new, None, follow=False)  # a call stays where it was placed to start
+        # A call stays where it was placed to start (no pass-through at the opening).
+        self._enter(new, None, follow=False)
         base = self._base(new, opening=True)
         system = self._system(base, start)
         messages = [

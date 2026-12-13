@@ -196,7 +196,9 @@ def load_library(directory: str) -> dict[str, dict[str, str]]:
             or not isinstance(spec, Mapping)
             or not all(isinstance(spec.get(f), str) and spec[f].strip() for f in fields)
         ):
-            problems.append(f"question {key!r} needs a snake_case key and {list(fields)}")
+            problems.append(
+                f"question {key!r} needs a snake_case key and {list(fields)}"
+            )
             continue
         out[str(key)] = {f: str(spec[f]).strip() for f in fields}
     if problems or not out:
@@ -220,7 +222,9 @@ def record(value: object) -> dict[str, Any]:
             value = json.loads(value)
         except ValueError:
             value = None
-    out: dict[str, Any] = copy.deepcopy(dict(value)) if isinstance(value, Mapping) else {}
+    out: dict[str, Any] = (
+        copy.deepcopy(dict(value)) if isinstance(value, Mapping) else {}
+    )
     status = out.get("status")
     out["status"] = status if status in STATUSES else NEW
     answers = out.get("answers")
@@ -250,7 +254,9 @@ def clean_answer(value: object) -> str | None:
     text = " ".join(value.split()).replace('"', "'").replace("“", "'").replace("”", "'")
     if {m.group(1) for m in PLACEHOLDER_RE.finditer(text)} & TIER1_LABELS:
         return None
-    text = " ".join(_BARE_ALIAS.sub("someone", PLACEHOLDER_RE.sub("someone", text)).split())
+    text = " ".join(
+        _BARE_ALIAS.sub("someone", PLACEHOLDER_RE.sub("someone", text)).split()
+    )
     if not any(ch.isalnum() for ch in text) or is_medical(text):
         return None
     if len(text) <= MAX_ANSWER_CHARS:
@@ -363,7 +369,11 @@ class Skill(RealTimeSkill):
         if not self.setting(req, "allow_skip") or not isinstance(skipped, list):
             return
         for key in skipped:
-            if key in self.library and key not in rec["answers"] and key not in rec["skipped"]:
+            if (
+                key in self.library
+                and key not in rec["answers"]
+                and key not in rec["skipped"]
+            ):
                 rec["skipped"].append(key)
 
     # ------------------------------------------------------------------------------- the mode
@@ -374,7 +384,9 @@ class Skill(RealTimeSkill):
             return ARRANGED
         if status == DONE or not self.open_questions(req, rec):
             return FINISHED
-        if status in (DECLINED, UNREACHED) and not self.setting(req, "chat_when_declined"):
+        if status in (DECLINED, UNREACHED) and not self.setting(
+            req, "chat_when_declined"
+        ):
             return FINISHED
         options = call_options(rec) if self.setting(req, "offer_call") else None
         if status == OFFERED and options:
@@ -437,8 +449,9 @@ class Skill(RealTimeSkill):
                 cap = int(self.setting(req, "max_chat_turns"))
                 finish = finish or turns >= cap or not self.open_questions(req, rec)
             finish = finish or mode == FINISHED or (declined and not chat)
+            # An arranged call goes ahead unless they cancel it.
             if finish and rec["status"] not in (SCHEDULED, CALLING):
-                rec["status"] = DONE  # an arranged call goes ahead unless they cancel it
+                rec["status"] = DONE
         if rec != before or (stored is not None and not isinstance(stored, Mapping)):
             writes.append(MemoryWrite(FIELD, rec))
         return SkillResult(
@@ -453,12 +466,18 @@ class Skill(RealTimeSkill):
     def _times(self, req: SkillRequest, options: Mapping[str, Any]) -> dict[str, str]:
         """The placeholders of the call sections: suggestions, ranges, minutes, example."""
         tz = str(req.input.get("tz") or "")
-        suggestions = "\n".join(
-            f"- {self._when(req, moment)} = {iso}" for moment, iso in options["suggest"]
-        ) or "- (none: offer a start time from the ranges)"
+        suggestions = (
+            "\n".join(
+                f"- {self._when(req, moment)} = {iso}"
+                for moment, iso in options["suggest"]
+            )
+            or "- (none: offer a start time from the ranges)"
+        )
         spans = []
         for start, end, start_iso, end_iso in options["ranges"]:
-            last = _clock(end, tz) if _same_day(start, end, tz) else self._when(req, end)
+            last = (
+                _clock(end, tz) if _same_day(start, end, tz) else self._when(req, end)
+            )
             spans.append(
                 f"between {self._when(req, start)} and {last} (latest start; "
                 f"{start_iso} to {end_iso})"
@@ -474,7 +493,9 @@ class Skill(RealTimeSkill):
             "example": example,
         }
 
-    def _offer(self, req: SkillRequest, section: str, options: Mapping[str, Any]) -> str:
+    def _offer(
+        self, req: SkillRequest, section: str, options: Mapping[str, Any]
+    ) -> str:
         values = self._times(req, options)
         text = fill(self.section(req, section), values)
         return f"{text}\n\n{fill(self.section(req, 'call_time'), values)}"

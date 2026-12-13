@@ -41,8 +41,7 @@ import importlib
 import json
 import logging
 import os
-from collections.abc import Iterable
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from types import ModuleType
 from typing import TYPE_CHECKING, Any
 
@@ -130,7 +129,9 @@ def _content_files(slug: str) -> list[tuple[str, bytes]]:
 
 def _version(version: str) -> str:
     if version not in VERSIONS:
-        raise ValueError(f"version must be one of {', '.join(VERSIONS)}, got {version!r}")
+        raise ValueError(
+            f"version must be one of {', '.join(VERSIONS)}, got {version!r}"
+        )
     return version
 
 
@@ -141,7 +142,7 @@ def staging(slug: str) -> dict[str, Any]:
     if raw is None:
         return {}
     if not isinstance(raw, Mapping):
-        raise ValueError(f"tenant {slug!r}: STAGING must be a dict")
+        raise TypeError(f"tenant {slug!r}: STAGING must be a dict")
     unknown = sorted(set(raw) - set(STAGING_NAMES))
     if unknown:
         raise ValueError(

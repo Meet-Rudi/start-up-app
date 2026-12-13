@@ -313,7 +313,10 @@ def _staging_skills() -> list[dict[str, Any]]:
             }
         elif item["skill"] == "call-closing-and-time-budget":
             # The get-to-know skill keeps its call to time itself (its own closing notes).
-            item["settings"] = {**item["settings"], "no_budget_note_in": ["get_to_know"]}
+            item["settings"] = {
+                **item["settings"],
+                "no_budget_note_in": ["get_to_know"],
+            }
         elif item["skill"] == "call-goals-and-whatsapp-handoff":
             # A get-to-know call asks its questions and closes itself; Rudi writes first after.
             item["settings"] = {**item["settings"], "handoff_goals": []}
