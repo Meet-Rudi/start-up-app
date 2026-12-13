@@ -3,7 +3,11 @@ MEET_RUDI platform — the get-to-know call: a new participant books a short cal
 (docs/platform/edge-voice.md, "Get-to-know calls"; docs/platform/edge.md, "The get-to-know call").
 
 Pure functions of the records and the time; the WhatsApp edge (service.py) and the call edge
-(voice_service.py) act on them. Two records carry it:
+(voice_service.py) act on them. The get-to-know skill (its own pack) is what a tenant chooses:
+a clone without it gets none of this. Its settings (contract C7, `CallPolicy`) rule the call:
+offer_call, call_minutes, call_tries, retry_after_minutes, prefer_within_window,
+alert_when_unreached; voice.json keeps the tenant's call channel only (enabled, window, days,
+voices), and both must say yes before a call is offered. Two records carry it:
 
     the WhatsApp state's memory field `get_to_know` (contract C1, declared by the
     get-to-know skill; the edge writes only its own keys):
@@ -35,6 +39,7 @@ from __future__ import annotations
 import copy
 import datetime
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from .. import timeline
@@ -43,6 +48,7 @@ from .contracts import SIMULATED_PREFIXES, Contact, TenantSettings, iso
 from .voice_calls import STALE, CallDecision, local_time, may_start
 from .voice_settings import DAYS, GET_TO_KNOW, CallAttempt, VoiceSettings, minutes_of
 
+SKILL = "get-to-know"  # the skill whose settings rule the call (contract C7)
 FIELD = "get_to_know"  # the memory field (contract C1) and the booking's key on the voice contact
 STAGE = "get_to_know"  # the journey stage the chat is in while they get to know each other
 CALL_GOAL = "GET_TO_KNOW"  # the call brief's call_goal (call-goals-and-whatsapp-handoff)
@@ -59,6 +65,61 @@ LATER = datetime.timedelta(hours=3)  # the second suggestion, after the earliest
 EARLY = datetime.timedelta(minutes=1)  # the placer may start this much before the booked time
 MAX_ANSWER_CHARS = 200
 HANDLED_KEEP = 10  # attempt names remembered as followed up
+
+
+# ---------------------------------------------------------------------------------- the settings
+@dataclass(frozen=True)
+class CallPolicy:
+    """The get-to-know skill's settings for the call (contract C7), as the clone resolves
+    them. `present` False: the clone has no get-to-know skill, and nothing here happens."""
+
+    present: bool = False
+    offer_call: bool = False  # offer the call in the chat (also needs voice.json enabled)
+    call_minutes: int = 10  # the call's length; its closing follows it
+    call_tries: int = 2  # no answer: tried again, then unreached
+    retry_after_minutes: int = 30  # the next try, if still inside the call window
+    prefer_within_window: bool = True  # offer starts inside the 24-hour window first
+    alert_when_unreached: bool = True  # the team's `unreached` alert after the last try
+    chat_when_declined: bool = True  # the skill's own (the chat goes on): read, not used here
+
+    @property
+    def calls(self) -> bool:
+        return self.present and self.offer_call
+
+
+# The bounds a setting is held to here, whatever the clone says (a bad value: the default).
+_BOUNDS = {
+    "call_minutes": (3, 15),
+    "call_tries": (1, 3),
+    "retry_after_minutes": (15, 240),
+}
+
+
+def policy_from(settings: Mapping[str, Any] | None, present: bool = True) -> CallPolicy:
+    """A CallPolicy from the skill's resolved settings; out-of-bounds values fall back."""
+    base = CallPolicy()
+    data = settings or {}
+    kwargs: dict[str, Any] = {"present": present}
+    for name in ("offer_call", "prefer_within_window", "alert_when_unreached",
+                 "chat_when_declined"):  # fmt: skip
+        value = data.get(name)
+        kwargs[name] = value if isinstance(value, bool) else getattr(base, name)
+    for name, (low, high) in _BOUNDS.items():
+        value = data.get(name)
+        ok = isinstance(value, int) and not isinstance(value, bool) and low <= value <= high
+        kwargs[name] = value if ok else getattr(base, name)
+    return CallPolicy(**kwargs)
+
+
+def policy_of(clone: Any) -> CallPolicy:
+    """The clone's get-to-know call settings; CallPolicy() (absent) without the skill."""
+    try:
+        bound = clone.skill(SKILL) if clone is not None else None
+    except Exception:  # noqa: BLE001 - a clone that cannot say: no get-to-know call
+        bound = None
+    if bound is None:
+        return CallPolicy()
+    return policy_from(getattr(bound.resolved, "settings", None) or {})
 
 
 # ------------------------------------------------------------------------------- the memory field
@@ -102,13 +163,14 @@ def starts(
     after: datetime.datetime,
     vs: VoiceSettings,
     tz: str,
+    minutes: int,
     *,
     days: int = HORIZON_DAYS,
 ) -> list[datetime.datetime]:
     """Every quarter-hour start at or after `after` (aware), on the tenant's call days, inside
-    the call window with room for a whole get-to-know call; local times, oldest first."""
+    the call window with room for a whole call of `minutes`; local times, oldest first."""
     zone = timeline.zone(tz)
-    length = vs.get_to_know.max_minutes
+    length = minutes
     first = _ceil_quarter(after.astimezone(zone))
     opens, closes = minutes_of(vs.window[0]), minutes_of(vs.window[1])
     out: list[datetime.datetime] = []
@@ -160,29 +222,32 @@ def _suggest(chosen: Sequence[datetime.datetime]) -> list[datetime.datetime]:
 def call_options(
     now: datetime.datetime,
     vs: VoiceSettings,
+    policy: CallPolicy,
     tz: str,
     last_inbound: datetime.datetime | None,
 ) -> dict[str, Any] | None:
     """The times a get-to-know call may be booked for (contract C2), or None when the call
-    window has no start at all in the next two weeks."""
-    length = datetime.timedelta(minutes=vs.get_to_know.max_minutes)
-    every = starts(now + LEAD, vs, tz)
+    window has no start at all in the next two weeks. With prefer_within_window off, the next
+    call days' starts are offered as they come (within_window: all of them fit the window)."""
+    length = datetime.timedelta(minutes=policy.call_minutes)
+    every = starts(now + LEAD, vs, tz, policy.call_minutes)
     if not every:
         return None
     deadline = (last_inbound or now) + WINDOW - WINDOW_MARGIN
     within = [s for s in every if s + length <= deadline]
-    if within:
+    call_days = sorted({s.date() for s in every})[:FALLBACK_DAYS]
+    if within and policy.prefer_within_window:
         chosen, inside = within, True
     else:
-        call_days = sorted({s.date() for s in every})[:FALLBACK_DAYS]
-        chosen, inside = [s for s in every if s.date() in call_days], False
+        chosen = [s for s in every if s.date() in call_days]
+        inside = all(s + length <= deadline for s in chosen)
     return {
         "ranges": [
             {"from": a.isoformat(timespec="minutes"), "to": b.isoformat(timespec="minutes")}
             for a, b in _runs(chosen)
         ],
         "suggest": [s.isoformat(timespec="minutes") for s in _suggest(chosen)],
-        "minutes": vs.get_to_know.max_minutes,
+        "minutes": policy.call_minutes,
         "within_window": inside,
     }
 
@@ -213,14 +278,18 @@ def offered(at: datetime.datetime, options: Mapping[str, Any] | None) -> bool:
 
 
 def retry_at(
-    failed: CallAttempt, vs: VoiceSettings, tz: str, now: datetime.datetime
+    failed: CallAttempt,
+    vs: VoiceSettings,
+    policy: CallPolicy,
+    tz: str,
+    now: datetime.datetime,
 ) -> datetime.datetime | None:
     """The next try after `failed`: retry_after_minutes after it was placed (never before now),
     if that is still inside the call window, else the next allowed start. None when the window
     has no start in the next two weeks."""
     placed = timeline.parse(failed.created_at) or now
-    after = max(placed + datetime.timedelta(minutes=vs.get_to_know.retry_after_minutes), now)
-    found = starts(after, vs, tz)
+    after = max(placed + datetime.timedelta(minutes=policy.retry_after_minutes), now)
+    found = starts(after, vs, tz, policy.call_minutes)
     return found[0] if found else None
 
 
@@ -245,6 +314,7 @@ def decide(
     now: datetime.datetime,
     *,
     voice_settings: VoiceSettings,
+    policy: CallPolicy,
     settings: TenantSettings,
     whatsapp: Contact | None,
     voice: Contact | None,
@@ -257,7 +327,7 @@ def decide(
     if booking.get("status") != SCHEDULED:
         return None
     v = voice_settings
-    if not v.get_to_know_on:
+    if not (v.enabled and policy.calls):
         return CallDecision(False, "calls_off", kind=GET_TO_KNOW)
     if settings.paused or settings.checkins_paused:
         return CallDecision(False, "paused", kind=GET_TO_KNOW)
@@ -284,13 +354,13 @@ def decide(
     tz = whatsapp.timezone or settings.timezone
     local = local_time(now, tz)
     if DAYS[local.weekday()] not in v.days or not may_start(
-        local, v, v.get_to_know.max_minutes
+        local, v, policy.call_minutes
     ):
         return CallDecision(False, "outside_window", kind=GET_TO_KNOW)
     if any(not a.done(now, STALE) for a in attempts):
         return CallDecision(False, "in_progress", kind=GET_TO_KNOW)
     tries = int(booking.get("tries") or 0)
-    if tries >= v.get_to_know.tries:
+    if tries >= policy.call_tries:
         return CallDecision(False, "tries_used", kind=GET_TO_KNOW)
     retry_of = str(booking.get("attempt") or "") if tries else ""
     return CallDecision(True, "get_to_know", kind=GET_TO_KNOW, retry_of=retry_of)
@@ -300,6 +370,7 @@ def after_try(
     booking: Mapping[str, Any],
     attempt: CallAttempt,
     vs: VoiceSettings,
+    policy: CallPolicy,
     tz: str,
     now: datetime.datetime,
 ) -> dict[str, Any] | None:
@@ -313,7 +384,7 @@ def after_try(
         out["status"] = DONE
         return out
     tries = int(booking.get("tries") or 0)
-    nxt = retry_at(attempt, vs, tz, now) if tries < vs.get_to_know.tries else None
+    nxt = retry_at(attempt, vs, policy, tz, now) if tries < policy.call_tries else None
     if nxt is None:
         out["status"] = UNREACHED
         return out
@@ -346,8 +417,12 @@ def clip_answers(answers: Any) -> dict[str, str]:
 __all__ = [
     "CALL_GOAL",
     "FIELD",
+    "SKILL",
     "STAGE",
+    "CallPolicy",
     "after_try",
+    "policy_from",
+    "policy_of",
     "booking_of",
     "call_of",
     "call_options",

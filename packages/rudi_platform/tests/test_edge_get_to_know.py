@@ -41,10 +41,8 @@ from rudi_platform.edge.settings import (
 from rudi_platform.edge.voice_calls import decide
 from rudi_platform.edge.voice_settings import (
     CallAttempt,
-    GetToKnowSettings,
     VoiceSettings,
     voice_from_dict,
-    voice_problems,
     voice_to_dict,
 )
 from rudi_platform.i18n import Catalogue
@@ -54,7 +52,8 @@ UTC = datetime.UTC
 BRUSSELS = zoneinfo.ZoneInfo("Europe/Brussels")
 TZ = "Europe/Brussels"
 NOW = datetime.datetime(2026, 12, 9, 10, 0, tzinfo=UTC)  # Wednesday, 11:00 in Brussels
-ON = VoiceSettings(enabled=True, get_to_know=GetToKnowSettings(enabled=True))
+ON = VoiceSettings(enabled=True)
+POLICY = gtk.policy_from({"offer_call": True})
 
 
 def local(hhmm: str, day: int = 9) -> datetime.datetime:
@@ -62,43 +61,63 @@ def local(hhmm: str, day: int = 9) -> datetime.datetime:
     return datetime.datetime(2026, 12, day, h, m, tzinfo=BRUSSELS)
 
 
+class _Resolved:
+    def __init__(self, settings):
+        self.settings = settings
+
+
+class _Bound:
+    def __init__(self, settings):
+        self.resolved = _Resolved(settings)
+
+
+class _Clone:
+    """A clone that has (or has not) the get-to-know skill, with these settings."""
+
+    def __init__(self, settings=None):
+        self._settings = settings
+
+    def skill(self, slug):
+        if slug == gtk.SKILL and self._settings is not None:
+            return _Bound(self._settings)
+        return None
+
+
 # ------------------------------------------------------------------------------------- settings
 class Settings(unittest.TestCase):
-    def test_defaults_keep_todays_behaviour(self):
-        v = VoiceSettings()
+    def test_the_skill_rules_the_call_and_voice_json_has_no_part_of_it(self):
+        """Contract C7: a clone without the skill offers nothing; the skill's defaults offer
+        nothing either (offer_call false); its settings, held to bounds, rule the call."""
+        self.assertEqual(gtk.policy_of(_Clone()), gtk.CallPolicy())
+        self.assertFalse(gtk.policy_of(_Clone()).calls)
+        defaults = gtk.policy_of(_Clone({}))
+        self.assertTrue(defaults.present)
+        self.assertFalse(defaults.calls)
         self.assertEqual(
-            v.get_to_know, GetToKnowSettings(False, 10, 2, 30)
-        )  # off: nothing changes for a tenant
-        self.assertFalse(v.get_to_know_on)
-        # An old voice.json without the block reads as off, and round-trips.
-        old = voice_to_dict(VoiceSettings(enabled=True))
-        old.pop("get_to_know")
-        self.assertEqual(voice_from_dict(old), VoiceSettings(enabled=True))
-        self.assertEqual(voice_from_dict(voice_to_dict(ON)), ON)
-        self.assertTrue(ON.get_to_know_on)
-        # Get-to-know on needs calls on too.
-        off = VoiceSettings(get_to_know=GetToKnowSettings(enabled=True))
-        self.assertFalse(off.get_to_know_on)
-        self.assertIn(
-            "get_to_know is on but calls are off: no get-to-know call is offered",
-            voice_problems(off, ("nl",)),
+            (defaults.call_minutes, defaults.call_tries, defaults.retry_after_minutes,
+             defaults.prefer_within_window, defaults.alert_when_unreached),
+            (10, 2, 30, True, True),
+        )  # fmt: skip
+        custom = gtk.policy_of(
+            _Clone({"offer_call": True, "call_minutes": 8, "call_tries": 3,
+                    "retry_after_minutes": 60, "alert_when_unreached": False})
+        )  # fmt: skip
+        self.assertTrue(custom.calls)
+        self.assertEqual(
+            (custom.call_minutes, custom.call_tries, custom.retry_after_minutes,
+             custom.alert_when_unreached),
+            (8, 3, 60, False),
+        )  # fmt: skip
+        silly = gtk.policy_from({"call_minutes": 90, "call_tries": True, "offer_call": "yes"})
+        self.assertEqual(
+            (silly.call_minutes, silly.call_tries, silly.offer_call), (10, 2, False)
         )
-
-    def test_bad_get_to_know_settings_are_refused(self):
-        for bad in (
-            {"enabled": "yes"},
-            {"max_minutes": 1},
-            {"max_minutes": 30},
-            {"tries": 0},
-            {"tries": 5},
-            {"retry_after_minutes": 5},
-            [],
-        ):
-            with self.subTest(bad=bad), self.assertRaises(SettingsError) as caught:
-                voice_from_dict({"enabled": True, "get_to_know": bad})
-            self.assertTrue(
-                all(p.startswith("get_to_know") for p in caught.exception.problems)
-            )
+        # voice.json keeps the call channel only: an old file with a get_to_know block is
+        # still read (the block is ignored), and nothing of it is written.
+        self.assertNotIn("get_to_know", voice_to_dict(ON))
+        self.assertEqual(
+            voice_from_dict({**voice_to_dict(ON), "get_to_know": {"enabled": True}}), ON
+        )
 
 
 class Contracts(unittest.TestCase):
