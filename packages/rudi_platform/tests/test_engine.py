@@ -233,6 +233,32 @@ class Engine(unittest.TestCase):
         with self.assertRaises(AllRateLimited):
             self.w.engine().turn(in_stage("learn"), "hey", vault=AliasVault(), now=NOW)
 
+    def test_resume_without_a_cue_only_moves_the_stage(self):
+        state = in_stage("learn")
+        state.history = [{"role": "assistant", "content": "Hi", "at": "x"}]
+        o = self.w.engine().resume(state, vault=AliasVault(), stage="goal", now=NOW)
+        self.assertEqual((o.stage_before, o.stage, o.reply), ("learn", "goal", ""))
+        self.assertEqual(o.state.history, state.history)
+        self.assertEqual(self.w.transport.calls, [])
+        o = self.w.engine().resume(state, vault=AliasVault(), stage="nowhere", now=NOW)
+        self.assertEqual(o.stage, "learn")
+
+    def test_resume_with_a_cue_writes_one_message_the_cue_never_stored(self):
+        self.w.transport.replies.append("Thanks for the call! Shall we pick a goal?")
+        cue = "they just had the get-to-know call; thank them in one sentence"
+        o = self.w.engine().resume(
+            in_stage("learn"), vault=AliasVault(), stage="goal", cue=cue, now=NOW
+        )
+        self.assertEqual(o.stage, "goal")
+        self.assertEqual(o.reply, "Thanks for the call! Shall we pick a goal?")
+        sent = self.w.transport.calls[0]
+        self.assertEqual(sent[0]["role"], "system")
+        self.assertIn(cue, sent[-1]["content"])
+        self.assertEqual(
+            [(h["role"], h["content"]) for h in o.state.history],
+            [("assistant", "Thanks for the call! Shall we pick a goal?")],
+        )
+
 
 class Loading(unittest.TestCase):
     def test_a_required_asset_must_load_an_optional_one_need_not(self):

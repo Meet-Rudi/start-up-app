@@ -312,6 +312,40 @@ class TurnEngine:
         outcome.masked_inbound, outcome.found = masked, found
         return outcome
 
+    def resume(
+        self,
+        state: ConversationState,
+        *,
+        vault: AliasVault,
+        stage: str | None = None,
+        cue: str | None = None,
+        channel: str = "whatsapp",
+        locale: str = "en",
+        tz: str = "",
+        now: datetime.datetime | None = None,
+        persona_key: str = "",
+        end_user: str | None = None,
+        context: Mapping[str, Any] | None = None,
+    ) -> TurnOutcome:
+        """An existing conversation picked up again by the channel, not by a message (after a
+        get-to-know call, edge/get_to_know.py): its state moved to `stage` (on_enter runs; the
+        caller clears the history if the journey's transition says so), then, with a `cue`, a
+        model-written message from there. The cue is an instruction for the model, never
+        stored. Memory and session carry on. No cue: the move only (reply "")."""
+        now = now or timeline.now_utc()
+        turn = _Turn(
+            self,
+            channel,
+            self.clone.persona(persona_key),
+            "",
+            locale,
+            tz,
+            now,
+            end_user,
+            context,
+        )
+        return turn.resume(state.copy(), vault, stage, cue)
+
 
 class _Turn:
     """The working set of one turn."""
@@ -557,6 +591,61 @@ class _Turn:
             envelope=envelope.shape if envelope.parsed else "",
             greeted=True,
             new_contact=True,
+            generation=generation,
+            system=system,
+            messages=messages,
+        )
+
+    def resume(
+        self,
+        state: ConversationState,
+        vault: AliasVault,
+        stage: str | None,
+        cue: str | None,
+    ) -> TurnOutcome:
+        """TurnEngine.resume: move to `stage`, then (with a cue) one plain-text generation."""
+        before = state.stage
+        if stage and stage in self.journey.stages and stage != state.stage:
+            state.stage = stage
+            self._enter(state, before)
+        if not cue or state.stage not in self.journey.stages:
+            return TurnOutcome(
+                reply="", reply_masked="", state=state, vault=vault,
+                stage_before=before, stage=state.stage,
+            )  # fmt: skip
+        base = self._base(state, opening=True)
+        system = self._system(base, str(state.stage))
+        messages = (
+            [{"role": "system", "content": system}]
+            + timeline.render(
+                state.history[-self.profile.max_history :], self.now, self.tz
+            )
+            + [{"role": "user", "content": f"[Note for you, not from them: {cue}]"}]
+        )
+        stage_skill = self.c.skill(self.journey.stage(str(state.stage)).skill)
+        generation = self._generate(messages, stage_skill, json_mode=False)
+        envelope = parse_envelope(generation.text)
+        reply = timeline.strip_markers(envelope.reply)
+        reply, reason = self._gate(base, reply, system, {})
+        styled = self.profile.style(reply)
+        if styled:
+            state.history.append(
+                {
+                    "role": "assistant",
+                    "content": styled if self.profile.store_styled else reply,
+                    "at": self._stamp,
+                }
+            )
+        return TurnOutcome(
+            reply=restore_outbound(vault, styled),
+            reply_masked=styled,
+            state=state,
+            vault=vault,
+            stage_before=before,
+            stage=state.stage,
+            leak_blocked=bool(reason),
+            leak_reason=reason,
+            envelope=envelope.shape if envelope.parsed else "",
             generation=generation,
             system=system,
             messages=messages,
