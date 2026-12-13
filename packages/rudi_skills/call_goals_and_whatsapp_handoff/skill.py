@@ -9,6 +9,10 @@ call_goal. The call goal is system-set and never shown to the person:
   SET_NEARTERM_GOAL, GOAL_FOLLOWUP  a call-back promised out loud is reported, so a follow-up
                                     call can be placed (check_in_minutes / check_in_about)
   GET_TO_KNOW                       end by moving them to WhatsApp, where coaching lives
+
+`handoff_goals` (1.2.0) lists the call goals that get the hand-over (default GET_TO_KNOW, as
+today). A clone whose get-to-know calls are run by the get-to-know skill sets it empty: that
+skill asks its questions and closes the call itself, and Rudi then writes on WhatsApp first.
 """
 
 import re
@@ -66,9 +70,15 @@ class Skill(RealTimeSkill):
         goal = str(call.get("call_goal") or "").strip().upper()
         if goal in ("SET_NEARTERM_GOAL", "GOAL_FOLLOWUP"):
             parts.append(self.part("call", self.section(req, "check_in"), 30))
-        elif goal == "GET_TO_KNOW":
+        if goal in (str(g).strip().upper() for g in self._handoff_goals(req)):
             parts.append(self.part("call", self.section(req, "handoff"), 30))
         return SkillResult(output={"prompt": parts})
+
+    def _handoff_goals(self, req: SkillRequest) -> list:
+        goals = req.settings.get("handoff_goals")
+        if isinstance(goals, list):
+            return goals
+        return list(self.manifest.settings["handoff_goals"].default)
 
     def on_signals(self, req: SkillRequest) -> SkillResult:
         signals = req.input.get("signals") or {}
