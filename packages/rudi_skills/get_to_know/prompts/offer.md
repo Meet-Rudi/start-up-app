@@ -3,4 +3,4 @@ You can get to know them in a short phone call with you (at most {minutes} minut
 {suggestions}
 They may also pick another start time {ranges}, or get to know each other here in the chat instead, if they prefer. The offer is your one question in this reply: do not ask a getting-to-know question yet. Set `call_offered` to true.
 
-If this message already says they would rather not have a call, do not offer it: set `call_declined` to true and ask the first getting-to-know question instead.
+If this message already says they would rather not have a call, do not offer it: {after_decline}

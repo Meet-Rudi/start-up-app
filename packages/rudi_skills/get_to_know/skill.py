@@ -1,52 +1,62 @@
-"""first-contact-rapport: the journey stage that gets to know a new person before any coaching
-(Gym 01, evals/skill-briefs/gym-01-first-contact.skill.md; it closes gap K5).
+"""get-to-know: the journey stage that gets to know a new person before any coaching.
 
-Rudi asks a few basic questions, so that from then on he can talk with the person in the way that
-suits them: one question per reply, something given back in every reply, no advice before it is
-done, and never a question about diagnoses, medication, weight, measurements or test results.
-The questions are data: `questions.json` is the library (key → instruction for the model,
-purpose, memory category), the setting `questions` picks a clone's set in order and
-`max_questions` caps it. A clone tunes the rest with settings; nothing in it is tenant-specific.
+A skill of its own (pack "get-to-know"): a clone adds it, with a journey stage `get_to_know` it
+serves, or leaves it out and runs exactly as before. Rudi asks a few basic questions so that from
+then on he can talk with the person in the way that suits them. In the chat it follows Gym 01's
+rules (evals/skill-briefs/gym-01-first-contact.skill.md, gap K5): one question per reply,
+something given back in every reply, no advice before it is done, and never a question about
+diagnoses, medication, weight, measurements or test results.
+
+Everything is a setting (skill.json says what each does): which questions and how many, whether
+a call is offered, how long it lasts, what happens on a decline, whether questions may be
+skipped, whether someone who wants to start at once moves on. The questions are data:
+`questions.json` is the library (key → instruction for the model, purpose, memory category). Four
+settings are the edge's alone (call_tries, retry_after_minutes, prefer_within_window,
+alert_when_unreached); the edge reads every setting from the loaded clone:
+`clone.composed.skill("get-to-know").settings` (None when the clone does not compose the skill).
 
 The memory field `get_to_know` (JSON, kept across sessions; the contract with the tenant edge):
 
     {"status": "new" | "offered" | "scheduled" | "calling" | "done" | "declined" | "unreached",
      "answers": {"<question key>": "<a short coaching fact in English, at most 200 chars>"},
      "skipped": ["<question key>"],
-     "call_options": {...},                 # written by the edge, only when a call may be offered
-     "call": {"at": "<ISO 8601>", "tries": 0}}   # written by the edge
+     "call_options": {...},                       # the edge's, only when a call may be offered
+     "call": {"at": "<ISO 8601>", "tries": 0}}    # the edge's
 
 This skill writes `status` offered, declined and done (in chat), and `answers` and `skipped` (in
 chat and on calls). The edge writes scheduled, calling and unreached, `call` and `call_options`;
 this skill keeps whatever it finds there. An answer is cleaned before it is kept: an alias
 becomes "someone", a redacted identifier or a medical detail drops it, and it is clipped.
 
-On a chat channel, what a turn does follows from the record (`mode`):
+On a chat channel, what a turn does follows from the record (`Skill.mode`):
 
-    finished  status done, or nothing left to ask      wrap up: get_to_know_done → `done`
-    arranged  status scheduled or calling               light turns: no questions; the person may
-                                                        move the call (call_at), cancel it
+    arranged  status scheduled or calling               light turns, no questions: the person
+                                                        may move the call (call_at), cancel it
                                                         (call_declined) or start at once
-    offer     status new, call options, nothing asked   offer a short call with 2-3 suggested
-                                                        times (call_offered → status offered)
-    offered   status offered, call options              a yes to a time → call_at (the edge checks
+    finished  status done; nothing left to ask; or       wrap up → `done`
+              declined or unreached and not
+              chat_when_declined
+    offer     status new, offer_call, call_options,     offer a short call with 2-3 suggested
+              nothing asked yet                         times (call_offered → status offered)
+    offered   status offered, offer_call, call_options  a yes to a time → call_at (the edge checks
                                                         it and sets scheduled); a no → declined
-    chat      otherwise (new without options, declined,  the questions, one per reply; unreached
-              unreached, offered without options)       says once that the call did not connect
+    chat      otherwise                                 the questions, one per reply; unreached
+                                                        says once that the call did not connect
 
-A stage reports `done` when the model sets get_to_know_done, and in chat also when nothing is
-left to ask or after `max_chat_turns` question turns, so nobody is kept from their goal. Entering
-the stage with status done reports `done` at once (on_enter), so a person Rudi already knows
-passes straight through.
+In the chat the stage reports `done` when the model sets get_to_know_done, when nothing is left
+to ask, after `max_chat_turns` question turns, and on a decline when not chat_when_declined.
+Entering the stage with status done reports `done` at once (on_enter), so a person the clone
+already knows passes straight through. When it reports done, status becomes done, unless a call
+is still arranged (scheduled, calling): that call goes ahead unless they cancel it.
 
 On a call (voice) the skill asks the open questions one at a time within the call's minutes (the
-call's `max_minutes`, else the setting `call_minutes`), steers to a close when about two and a
-half minutes are left, and ends by saying Rudi will continue on the chat channel shortly; the
-model's get_to_know_done reports `done` (the voice journey maps it to `concluded`). On a call it
-never writes `status`: the edge copies the call's answers back and sets done.
+call's `max_minutes`, else `call_minutes`), steers to a close with about two and a half minutes
+left, and ends by saying Rudi will continue on the chat channel shortly; the model's
+get_to_know_done reports `done` (the voice journey maps it to `concluded`). On a call it never
+writes `status`: the edge copies the call's answers back and sets done.
 
-The signals call_at and call_declined are the edge's to act on (it validates call_at); this skill
-reads them only for the record.
+call_at and call_declined are the edge's to act on (it validates call_at); this skill reads
+call_declined only for the record.
 """
 
 from __future__ import annotations
@@ -66,13 +76,14 @@ from rudi_platform.privacy.deid import PLACEHOLDER_RE, TIER1_LABELS
 from rudi_platform.skills.contract import MemoryWrite, SkillRequest, SkillResult
 
 # The short-term user memory's medical backstop (English and Dutch words and units only medical
-# details use). One list for both skills' records; it moves to rudi_platform when a third needs it.
+# details use): one list for both skills' records. It moves to rudi_platform when a third needs it.
 from rudi_skills.short_term_user_memory.skill import is_medical
 
+SLUG = "get-to-know"
 FIELD = "get_to_know"
-TURNS = "rapport_turns"
+TURNS = "get_to_know_turns"
 LIBRARY_FILE = "questions.json"
-LIBRARY_FORMAT = "rudi-rapport-questions@1"
+LIBRARY_FORMAT = "rudi-get-to-know-questions@1"
 VOICE = "voice"
 
 NEW, OFFERED, SCHEDULED, CALLING = "new", "offered", "scheduled", "calling"
@@ -80,9 +91,9 @@ DONE, DECLINED, UNREACHED = "done", "declined", "unreached"
 STATUSES = (NEW, OFFERED, SCHEDULED, CALLING, DONE, DECLINED, UNREACHED)
 
 # What a chat turn does (see the module docstring).
-FINISHED, ARRANGED, OFFER, OFFER_OPEN, CHAT = (
-    "finished",
+ARRANGED, FINISHED, OFFER, OFFER_OPEN, CHAT = (
     "arranged",
+    "finished",
     "offer",
     "offered",
     "chat",
@@ -91,13 +102,62 @@ FINISHED, ARRANGED, OFFER, OFFER_OPEN, CHAT = (
 MAX_ANSWER_CHARS = 200
 MAX_SUGGESTIONS = 3
 WRAP_UP_S = 150  # a call steers to its close with this much time left
-FINAL_S = 60  # and this is its last reply (the closing skill ends the call after it)
+FINAL_S = 60  # and this is its last turn (the closing skill ends the call after it)
 
 _KEY = re.compile(r"^[a-z][a-z0-9_]*$")
 # An alias a model wrote without its brackets ("Person_A", "Person A").
 _BARE_ALIAS = re.compile(r"\bPerson(?:_[A-Z]{1,3}|\s[A-Z])\b")
 
+# Instruction text the settings choose between (placeholders of the prompt sections).
 HEADING = "# Getting to know them"
+SKIP = {
+    True: (
+        "In `skipped`, put the keys of questions they would rather not answer or cannot "
+        "answer, and do not ask those again."
+    ),
+    False: (
+        "When they would rather not answer a question, accept that kindly and go on to the "
+        "next one; you may come back to it once later, in other words. Leave `skipped` empty."
+    ),
+}
+START = (
+    "record what you have, set `get_to_know_done` to true, and ask what they would like to "
+    "work on first."
+)
+INSIST = {
+    True: (
+        "When they make clear they want to get started on what they came for rather than "
+        f"answer questions, do not hold them back: respond to what they want, {START}"
+    ),
+    False: (
+        "When they want to get started on what they came for rather than answer questions, say "
+        "in one sentence why a few questions help you help them, and ask whether you may ask "
+        "the remaining ones first. When they insist again, do not hold them back: respond to "
+        f"what they want, {START}"
+    ),
+}
+INSIST_ARRANGED = {
+    True: f"do not hold them back: {START} The call stays as agreed unless they cancel it.",
+    False: (
+        "say in one sentence that the call helps you help them, and ask whether it can wait "
+        f"until then. When they insist again, do not hold them back: {START} The call stays as "
+        "agreed unless they cancel it."
+    ),
+}
+AFTER_DECLINE = {
+    True: (
+        "set `call_declined` to true, give something back, and start getting to know them "
+        "here with the first question in the runtime note."
+    ),
+    False: (
+        "set `call_declined` to true and `get_to_know_done` to true, give something back, and "
+        "ask what they would like to work on first. Do not ask the getting-to-know questions."
+    ),
+}
+UNREACHED_NEXT = {
+    True: "Then get to know them here in the chat instead, with the questions below.",
+    False: "Then move on, as described below.",
+}
 OPENING_NOTE = (
     "[Runtime: they have just picked up. Greet them only, as described; the questions come "
     "after they have answered.]"
@@ -110,6 +170,10 @@ NO_RESCHEDULE = (
     "moving it is not possible from here. Offer to get to know each other here in the chat "
     "instead; if they take that, set `call_declined` to true."
 )
+NO_CALL = (
+    "The call you offered can no longer be arranged: do not offer it again. If they ask for "
+    "it, say kindly that it is not possible after all."
+)
 
 
 # ------------------------------------------------------------------------------- the library
@@ -120,13 +184,13 @@ def load_library(directory: str) -> dict[str, dict[str, str]]:
         with open(path, encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError) as e:
-        raise SkillLoadError(f"first-contact-rapport: {LIBRARY_FILE}: {e}") from None
-    problems: list[str] = []
+        raise SkillLoadError(f"{SLUG}: {LIBRARY_FILE}: {e}") from None
     if not isinstance(raw, Mapping) or raw.get("format") != LIBRARY_FORMAT:
-        raise SkillLoadError(f"first-contact-rapport: {LIBRARY_FILE} is not {LIBRARY_FORMAT}")
+        raise SkillLoadError(f"{SLUG}: {LIBRARY_FILE} is not {LIBRARY_FORMAT}")
+    fields = ("group", "category", "ask", "purpose")
+    problems: list[str] = []
     out: dict[str, dict[str, str]] = {}
     for key, spec in (raw.get("questions") or {}).items():
-        fields = ("group", "category", "ask", "purpose")
         if (
             not _KEY.match(str(key))
             or not isinstance(spec, Mapping)
@@ -136,10 +200,15 @@ def load_library(directory: str) -> dict[str, dict[str, str]]:
             continue
         out[str(key)] = {f: str(spec[f]).strip() for f in fields}
     if problems or not out:
-        raise SkillLoadError(
-            f"first-contact-rapport: {LIBRARY_FILE}: " + ("; ".join(problems) or "no questions")
-        )
+        detail = "; ".join(problems) or "no questions"
+        raise SkillLoadError(f"{SLUG}: {LIBRARY_FILE}: {detail}")
     return out
+
+
+def library() -> dict[str, dict[str, str]]:
+    """The question library of this build, key → {group, category, ask, purpose}: for the edge
+    and the cockpit. `category` is the kind of fact an answer is in the short-term user memory."""
+    return load_library(os.path.dirname(os.path.abspath(__file__)))
 
 
 # -------------------------------------------------------------------------------- the record
@@ -157,7 +226,7 @@ def record(value: object) -> dict[str, Any]:
     answers = out.get("answers")
     out["answers"] = (
         {
-            str(k): str(v)
+            k: v
             for k, v in answers.items()
             if isinstance(k, str) and isinstance(v, str) and v.strip()
         }
@@ -165,17 +234,17 @@ def record(value: object) -> dict[str, Any]:
         else {}
     )
     skipped = out.get("skipped")
-    seen: list[str] = []
+    kept: list[str] = []
     for k in skipped if isinstance(skipped, list) else []:
-        if isinstance(k, str) and k not in seen and k not in out["answers"]:
-            seen.append(k)
-    out["skipped"] = seen
+        if isinstance(k, str) and k not in kept and k not in out["answers"]:
+            kept.append(k)
+    out["skipped"] = kept
     return out
 
 
 def clean_answer(value: object) -> str | None:
-    """A proposed answer made safe to keep, or None to refuse it: no alias (it becomes
-    "someone"), no redacted identifier, no medical detail, at most MAX_ANSWER_CHARS."""
+    """A proposed answer made safe to keep, or None to refuse it: an alias becomes "someone", a
+    redacted identifier or a medical detail refuses it, and it is clipped to MAX_ANSWER_CHARS."""
     if not isinstance(value, str):
         return None
     text = " ".join(value.split()).replace('"', "'").replace("“", "'").replace("”", "'")
@@ -243,28 +312,45 @@ class Skill(RealTimeSkill):
         super().__init__(directory)
         self.library = load_library(directory)
 
+    # ------------------------------------------------------------------------------ settings
+    def setting(self, req: SkillRequest, name: str) -> Any:
+        """A resolved setting, else the manifest default (a request built without settings)."""
+        if name in req.settings:
+            return req.settings[name]
+        return self.manifest.settings[name].default
+
+    def values(self, req: SkillRequest) -> dict[str, object]:
+        chat = bool(self.setting(req, "chat_when_declined"))
+        insist = bool(self.setting(req, "move_on_when_insisting"))
+        return {
+            **super().values(req),
+            "care_owner": self.setting(req, "care_owner"),
+            "chat_channel_name": self.setting(req, "chat_channel_name"),
+            "skipping": SKIP[bool(self.setting(req, "allow_skip"))],
+            "insisting": INSIST[insist],
+            "insisting_arranged": INSIST_ARRANGED[insist],
+            "after_decline": AFTER_DECLINE[chat],
+        }
+
     # ------------------------------------------------------------------------- the questions
-    def selected(self, settings: Mapping[str, Any]) -> list[str]:
-        """The clone's questions, in order: known keys only, each once, at most max_questions."""
-        wanted = settings.get("questions")
-        if not isinstance(wanted, list):
-            wanted = self.manifest.settings["questions"].default
-        cap = settings.get("max_questions", self.manifest.settings["max_questions"].default)
+    def selected(self, req: SkillRequest) -> list[str]:
+        """The clone's questions, in order: library keys only, each once, at most max_questions."""
+        wanted = self.setting(req, "questions")
         out: list[str] = []
-        for key in wanted:
+        for key in wanted if isinstance(wanted, list) else []:
             if key in self.library and key not in out:
                 out.append(key)
-        return out[: max(int(cap), 0)]
+        return out[: max(int(self.setting(req, "max_questions")), 0)]
 
-    def open_questions(
-        self, settings: Mapping[str, Any], rec: Mapping[str, Any]
-    ) -> list[str]:
+    def open_questions(self, req: SkillRequest, rec: Mapping[str, Any]) -> list[str]:
         """The selected questions not yet answered or skipped."""
         done = set(rec.get("answers") or {}) | set(rec.get("skipped") or [])
-        return [k for k in self.selected(settings) if k not in done]
+        return [k for k in self.selected(req) if k not in done]
 
-    def _learn(self, rec: dict[str, Any], signals: Mapping[str, Any]) -> None:
-        """This turn's answers and skipped questions into the record (library keys only)."""
+    def _learn(
+        self, req: SkillRequest, rec: dict[str, Any], signals: Mapping[str, Any]
+    ) -> None:
+        """This turn's answers (and skipped questions, with allow_skip) into the record."""
         answers = signals.get("answers")
         if isinstance(answers, Mapping):
             for key, value in answers.items():
@@ -274,22 +360,26 @@ class Skill(RealTimeSkill):
                     if key in rec["skipped"]:
                         rec["skipped"].remove(key)
         skipped = signals.get("skipped")
-        for key in skipped if isinstance(skipped, list) else []:
+        if not self.setting(req, "allow_skip") or not isinstance(skipped, list):
+            return
+        for key in skipped:
             if key in self.library and key not in rec["answers"] and key not in rec["skipped"]:
                 rec["skipped"].append(key)
 
     # ------------------------------------------------------------------------------- the mode
     def mode(self, req: SkillRequest, rec: Mapping[str, Any]) -> str:
         """What a chat turn does with this record (see the module docstring)."""
-        memory = req.input.get("memory") or {}
         status = rec["status"]
         if status in (SCHEDULED, CALLING):
             return ARRANGED
-        if status == DONE or not self.open_questions(req.settings, rec):
+        if status == DONE or not self.open_questions(req, rec):
             return FINISHED
-        options = call_options(rec)
+        if status in (DECLINED, UNREACHED) and not self.setting(req, "chat_when_declined"):
+            return FINISHED
+        options = call_options(rec) if self.setting(req, "offer_call") else None
         if status == OFFERED and options:
             return OFFER_OPEN
+        memory = req.input.get("memory") or {}
         if status == NEW and options and _count(memory, TURNS) == 0:
             return OFFER
         return CHAT
@@ -309,15 +399,18 @@ class Skill(RealTimeSkill):
             return SkillResult(output={"prompt": self._call_parts(req, rec)})
         parts = [self.part("stage", self.section(req, "body"))]
         mode = self.mode(req, rec)
-        options = call_options(rec)
+        options = call_options(rec) if self.setting(req, "offer_call") else None
         if mode == OFFER and options:
             parts.append(self.part("stage", self._offer(req, "offer", options)))
         elif mode == OFFER_OPEN and options:
             parts.append(self.part("stage", self._offer(req, "offered", options)))
         elif mode == ARRANGED:
             parts.append(self.part("stage", self._arranged(req, rec, options)))
-        elif mode == CHAT and rec["status"] == UNREACHED:
-            parts.append(self.part("stage", self.section(req, "unreached")))
+        elif rec["status"] == UNREACHED:
+            then = {"unreached_next": UNREACHED_NEXT[mode == CHAT]}
+            parts.append(self.part("stage", fill(self.section(req, "unreached"), then)))
+        elif mode == CHAT and rec["status"] == OFFERED:
+            parts.append(self.part("stage", NO_CALL))
         parts.append(self.part("stage_note", self._note(req, rec, mode)))
         return SkillResult(output={"prompt": parts})
 
@@ -327,25 +420,25 @@ class Skill(RealTimeSkill):
         before = record(stored)
         rec = copy.deepcopy(before)
         signals = req.input.get("signals") or {}
-        self._learn(rec, signals)
+        self._learn(req, rec, signals)
         finish = signals.get("get_to_know_done") is True
         writes: list[MemoryWrite] = []
         if req.input.get("channel") != VOICE:
             mode = self.mode(req, before)
-            declined = signals.get("call_declined") is True
-            if declined and rec["status"] != DONE:
+            declined = signals.get("call_declined") is True and before["status"] != DONE
+            if declined:
                 rec["status"] = DECLINED
             elif mode == OFFER and signals.get("call_offered") is True:
                 rec["status"] = OFFERED
-            if mode == CHAT or (declined and mode in (OFFER, OFFER_OPEN, ARRANGED)):
+            chat = bool(self.setting(req, "chat_when_declined"))
+            if mode == CHAT or (declined and chat and mode != FINISHED):
                 turns = _count(memory, TURNS) + 1
                 writes.append(MemoryWrite(TURNS, turns))
-                cap = int(req.settings.get("max_chat_turns", 12))
-                left = self.open_questions(req.settings, rec)
-                finish = finish or not left or turns >= cap
-            finish = finish or mode == FINISHED
+                cap = int(self.setting(req, "max_chat_turns"))
+                finish = finish or turns >= cap or not self.open_questions(req, rec)
+            finish = finish or mode == FINISHED or (declined and not chat)
             if finish and rec["status"] not in (SCHEDULED, CALLING):
-                rec["status"] = DONE  # a call still arranged goes ahead unless cancelled
+                rec["status"] = DONE  # an arranged call goes ahead unless they cancel it
         if rec != before or (stored is not None and not isinstance(stored, Mapping)):
             writes.append(MemoryWrite(FIELD, rec))
         return SkillResult(
@@ -362,7 +455,7 @@ class Skill(RealTimeSkill):
         tz = str(req.input.get("tz") or "")
         suggestions = "\n".join(
             f"- {self._when(req, moment)} = {iso}" for moment, iso in options["suggest"]
-        ) or "- (no suggestion: offer a time from the ranges below)"
+        ) or "- (none: offer a start time from the ranges)"
         spans = []
         for start, end, start_iso, end_iso in options["ranges"]:
             last = _clock(end, tz) if _same_day(start, end, tz) else self._when(req, end)
@@ -370,8 +463,10 @@ class Skill(RealTimeSkill):
                 f"between {self._when(req, start)} and {last} (latest start; "
                 f"{start_iso} to {end_iso})"
             )
-        example = options["suggest"][0][1] if options["suggest"] else options["ranges"][0][2]
-        minutes = options["minutes"] or req.settings.get("call_minutes", 10)
+        example = (
+            options["suggest"][0][1] if options["suggest"] else options["ranges"][0][2]
+        )
+        minutes = options["minutes"] or self.setting(req, "call_minutes")
         return {
             "suggestions": suggestions,
             "ranges": "on a quarter hour " + "; or ".join(spans),
@@ -392,9 +487,8 @@ class Skill(RealTimeSkill):
     ) -> str:
         call = rec.get("call") if isinstance(rec.get("call"), Mapping) else {}
         at = timeline.parse(call.get("at"))
-        when = self._when(req, at) if at is not None else "at the time you agreed"
         values = {
-            "when": when,
+            "when": self._when(req, at) if at is not None else "at the time you agreed",
             "calling": CALLING_NOTE if rec["status"] == CALLING else "",
             "reschedule": NO_RESCHEDULE,
         }
@@ -411,23 +505,26 @@ class Skill(RealTimeSkill):
     def _lines(self, keys: Sequence[str]) -> list[str]:
         return [f"- {k}: {self.library[k]['ask']}" for k in keys]
 
-    def _known(self, rec: Mapping[str, Any]) -> list[str]:
+    @staticmethod
+    def _known(rec: Mapping[str, Any]) -> list[str]:
         out = []
         answers = rec.get("answers") or {}
         if answers:
             out.append("Already known, do not ask again:")
             out += [f'- {k}: "{v}"' for k, v in answers.items()]
         if rec.get("skipped"):
-            out.append("They would rather not answer, do not ask again: " + ", ".join(rec["skipped"]))
+            out.append(
+                "They would rather not answer these, do not ask again: "
+                + ", ".join(rec["skipped"])
+            )
         return out
 
     def _note(self, req: SkillRequest, rec: Mapping[str, Any], mode: str) -> str:
-        """The stage note of a chat turn: the questions still open, what is known, and when to
-        wrap up."""
-        open_keys = self.open_questions(req.settings, rec)
+        """A chat turn's stage note: the questions still open, what is known, when to wrap up."""
+        open_keys = self.open_questions(req, rec)
         lines = [HEADING]
         if mode == FINISHED:
-            lines.append("[Runtime: nothing is left to ask.")
+            lines.append("[Runtime: nothing more to ask here.")
         elif mode == CHAT:
             lines.append(
                 "[Runtime: questions still to ask, in this order (ask the first, unless another "
@@ -441,11 +538,10 @@ class Skill(RealTimeSkill):
             )
             lines += self._lines(open_keys)
         lines += self._known(rec)
-        turns = _count(req.input.get("memory") or {}, TURNS)
-        cap = int(req.settings.get("max_chat_turns", 12))
         wrap = mode == FINISHED
         if mode == CHAT:
-            if turns + 1 >= cap:
+            turns = _count(req.input.get("memory") or {}, TURNS)
+            if turns + 1 >= int(self.setting(req, "max_chat_turns")):
                 lines.append(
                     "This is your last message for getting to know them: wrap up now, "
                     "whatever is still open."
@@ -463,50 +559,46 @@ class Skill(RealTimeSkill):
             text += "\n\n" + self.section(req, "wrap_up")
         return text
 
-    def _call_parts(self, req: SkillRequest, rec: Mapping[str, Any]) -> list[dict[str, Any]]:
+    def _call_parts(
+        self, req: SkillRequest, rec: Mapping[str, Any]
+    ) -> list[dict[str, Any]]:
         """A call: the spoken body, and a note with the time left and the questions."""
         parts = [self.part("stage", self.section(req, "body_voice"))]
         if req.input.get("opening"):
             return [*parts, self.part("stage_note", OPENING_NOTE)]
-        left, budget = self._time_left(req)
-        open_keys = self.open_questions(req.settings, rec)
+        left, budget = self.time_left(req)
+        open_keys = self.open_questions(req, rec)
         lines = [HEADING]
         if left <= WRAP_UP_S or not open_keys:
-            why = "time is nearly up" if left <= WRAP_UP_S else "nothing is left to ask"
+            why = "time is nearly up" if left <= WRAP_UP_S else "nothing more to ask"
             final = " This is your final turn." if left <= FINAL_S else ""
             lines.append(
                 f"[Runtime: {why}. Ask no new question: close the call now as described, and "
                 f"set `get_to_know_done` to true.{final}"
             )
         else:
-            minutes = max(1, round(left / 60))
             lines.append(
-                f"[Runtime: about {minutes} of the call's {budget // 60} minutes are left. "
-                "Questions still to ask, in this order (if time runs short, the first ones "
-                "matter most):"
+                f"[Runtime: about {max(1, round(left / 60))} of the call's {budget // 60} "
+                "minutes are left. Questions still to ask, in this order (if time runs short, "
+                "the first ones matter most):"
             )
             lines += self._lines(open_keys)
         lines += self._known(rec)
         return [*parts, self.part("stage_note", "\n".join(lines) + "]")]
 
-    def _time_left(self, req: SkillRequest) -> tuple[int, int]:
-        """(seconds left on this call, the call's budget in seconds)."""
+    def time_left(self, req: SkillRequest) -> tuple[int, int]:
+        """(seconds left on this call, the call's budget in seconds): the call's max_minutes,
+        else call_minutes, from when it was answered."""
         context = req.context or {}
         call = context.get("call") or {}
-        minutes = req.settings.get("call_minutes", 10)
+        minutes = int(self.setting(req, "call_minutes"))
         try:
             minutes = int(call.get("max_minutes") or minutes)
         except (TypeError, ValueError):
             pass
-        budget = max(1, int(minutes)) * 60
+        budget = max(1, minutes) * 60
         try:
             elapsed = int(context.get("elapsed_s") or 0)
         except (TypeError, ValueError):
             elapsed = 0
         return budget - elapsed, budget
-
-
-def library() -> dict[str, dict[str, str]]:
-    """The question library of this build (for the edge and the cockpit: key → group, category,
-    ask, purpose). `category` is the kind of fact an answer is in the short-term user memory."""
-    return load_library(os.path.dirname(os.path.abspath(__file__)))

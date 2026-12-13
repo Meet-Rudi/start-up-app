@@ -1,6 +1,6 @@
 {
-  "format": "rudi-rapport-questions@1",
-  "about": "The get-to-know questions first-contact-rapport can ask, by key. `ask` is instruction text for the model (one English text serves every language: the model asks in the person's language, in its own words); the quoted part says what to find out. `purpose` says why the answer helps; `category` is the kind of fact it is in the short-term user memory (person, routine, preference, motivation, obstacle, progress, situation, intent); `group` orders the library for people. A clone picks its set with the setting `questions`. Never a question about diagnoses, medication, weight, measurements or test results: the care team owns those.",
+  "format": "rudi-get-to-know-questions@1",
+  "about": "The questions the get-to-know skill can ask, by key. `ask` is instruction text for the model (one English text serves every language: the model asks in the person's language, in its own words); the quoted part says what to find out. `purpose` says why the answer helps; `category` is the kind of fact it is in the short-term user memory (person, routine, preference, motivation, obstacle, progress, situation, intent); `group` orders the library for people. A clone picks its set with the setting `questions`. Never a question about diagnoses, medication, weight, measurements or test results: the care team owns those.",
   "questions": {
     "tone": {
       "group": "communication",
