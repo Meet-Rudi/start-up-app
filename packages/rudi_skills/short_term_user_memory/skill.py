@@ -32,6 +32,12 @@ out.
 message is reflected on once. An answer that cannot be read changes nothing and moves nothing:
 those messages are reflected on again with the next one. Voice renders the sheet (the call reads
 what the chat learned) but, by default (`reflect_channels`), does not write it.
+
+A whole conversation from elsewhere, once (`input["transcript"]`: de-identified history entries,
+a finished phone call): `reflect` and `on_reflection` read it instead of the history, all of the
+person's words in it (the newest MAX_TRANSCRIPT entries), whatever `reflect_channels` says, and
+`through` stays where it is: it counts this channel's messages only. The caller runs it outside a
+turn (edge/call_memory.py, after every call) with the conversation's own memory.
 """
 
 from __future__ import annotations
@@ -52,6 +58,7 @@ from rudi_platform.skills.manifest import CHANNEL_LATENCY
 FIELD = "user_memory"
 RECORD_VERSION = 1
 MAX_NEW = 6  # the person's unreflected messages one reflection reads, newest kept
+MAX_TRANSCRIPT = 80  # entries of a transcript one reflection reads, newest kept
 CONTEXT_CHARS = 600  # per earlier message shown as context
 NEW_CHARS = 2000  # per new message
 TOPIC_CHARS = 40
@@ -293,6 +300,20 @@ def _entries(req: SkillRequest) -> list[Mapping[str, Any]]:
     return entries
 
 
+def _transcript(req: SkillRequest) -> list[Mapping[str, Any]] | None:
+    """A whole conversation to reflect on once (input["transcript"]), the newest
+    MAX_TRANSCRIPT entries; None when the request has none (a turn)."""
+    raw = req.input.get("transcript")
+    if not isinstance(raw, list):
+        return None
+    entries = [
+        e
+        for e in raw
+        if isinstance(e, Mapping) and e.get("role") in ("user", "assistant")
+    ]
+    return entries[-MAX_TRANSCRIPT:]
+
+
 def _unreflected(
     entries: Sequence[Mapping[str, Any]], through: datetime.datetime | None
 ) -> list[int]:
@@ -414,6 +435,14 @@ class Skill(RealTimeSkill):
         self, req: SkillRequest, record: Mapping[str, Any]
     ) -> tuple[list[Mapping[str, Any]], list[int]]:
         """(history, positions of the messages to reflect on); no positions: nothing to do."""
+        transcript = _transcript(req)
+        if transcript is not None:  # all of the person's words, once, on any channel
+            said = [
+                i
+                for i, e in enumerate(transcript)
+                if e.get("role") == "user" and _has_words(e)
+            ]
+            return transcript, said
         channel = str(req.input.get("channel") or req.channel)
         if channel not in (self._setting(req, "reflect_channels") or []):
             return [], []
@@ -457,9 +486,11 @@ class Skill(RealTimeSkill):
         fresh: Sequence[int],
     ) -> str:
         """The reflection's user message: the facts on file, up to `window` earlier messages as
-        context, and the new messages (from the first unreflected one to this turn's)."""
-        start = fresh[0]
-        window = max(int(self._setting(req, "window")), 0)
+        context, and the new messages (from the first unreflected one to this turn's). A
+        transcript is shown whole instead."""
+        whole = _transcript(req) is not None
+        start = 0 if whole else fresh[0]
+        window = 0 if whole else max(int(self._setting(req, "window")), 0)
         context = list(entries[max(0, start - window) : start]) if window else []
         recent = list(entries[start:])
         shown = timeline.render(
@@ -487,6 +518,13 @@ class Skill(RealTimeSkill):
                 "Earlier in the conversation (context only):\n"
                 + lines(context, 0, CONTEXT_CHARS)
             )
+        if whole:
+            blocks.append(
+                f"A phone call they have just had with {coach}, the whole of it as it was "
+                "said (reflect on what the person says here):\n"
+                + lines(recent, 0, CONTEXT_CHARS)
+            )
+            return "\n\n".join(blocks)
         blocks.append(
             "New messages (reflect on what the person says here; the last one has just "
             "arrived):\n" + lines(recent, len(context), NEW_CHARS)
@@ -504,20 +542,24 @@ class Skill(RealTimeSkill):
         before = [dict(f) for f in record["facts"]]
         facts, following = self._merge(req, before, record["next"], answer, today)
 
-        newest = [
-            moment
-            for moment in (timeline.parse(entries[i].get("at")) for i in fresh)
-            if moment is not None
-        ] or [self._now(req)]
-        through = max(newest)
-        previous = timeline.parse(record["through"])
-        if previous is not None and previous > through:
-            through = previous
+        if _transcript(req) is not None:
+            moved = record["through"]  # a transcript is not this channel's messages
+        else:
+            newest = [
+                moment
+                for moment in (timeline.parse(entries[i].get("at")) for i in fresh)
+                if moment is not None
+            ] or [self._now(req)]
+            through = max(newest)
+            previous = timeline.parse(record["through"])
+            if previous is not None and previous > through:
+                through = previous
+            moved = timeline.to_iso(through)
         updated = {
             "v": RECORD_VERSION,
             "facts": facts,
             "next": following,
-            "through": timeline.to_iso(through),
+            "through": moved,
         }
         changed = facts != before
         if updated == stored:

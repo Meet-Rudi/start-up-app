@@ -630,6 +630,66 @@ class Merge(unittest.TestCase):
                          ["facts"][0]["text"], "Runs")  # fmt: skip
 
 
+def a_call() -> list[dict[str, Any]]:
+    """A finished phone call, de-identified (the call's own aliases)."""
+    return [
+        {"role": "assistant", "content": "Hi, it's Rudi. Is now a good time?", "at": at(12)},
+        {"role": "user", "content": "Yes. I cycle to work with <| Person_A |>", "at": at(11)},
+        {"role": "assistant", "content": "Lovely! How far is it?", "at": at(10)},
+        {"role": "user", "content": "About ten kilometres each way", "at": at(9)},
+        {"role": "user", "content": "ok", "at": at(8)},
+    ]  # fmt: skip
+
+
+class Transcript(unittest.TestCase):
+    """A whole call reflected on once, outside a turn (edge/call_memory.py)."""
+
+    def req(self, hook, rec=None, transcript=None, **kw):
+        r = request(MEMORY, hook, memory={FIELD: rec} if rec else {}, history=chat(), **kw)
+        r.input["transcript"] = a_call() if transcript is None else transcript
+        return r
+
+    def test_the_whole_call_on_any_channel(self):
+        plan = MEMORY.reflect(self.req("reflect", channel="voice")).output
+        material = plan["messages"][1]["content"]
+        self.assertIn("A phone call they have just had with Rudi", material)
+        self.assertIn("Person: Yes. I cycle to work", material)
+        self.assertIn("Rudi: Lovely! How far is it?", material)
+        self.assertIn("Person: About ten kilometres each way", material)
+        self.assertNotIn("night shifts", material)  # the chat's history is not read
+
+    def test_nothing_said_nothing_to_do(self):
+        quiet = [{"role": "assistant", "content": "Hello?", "at": at(1)},
+                 {"role": "user", "content": "<| Person_A |>", "at": at(0)}]  # fmt: skip
+        self.assertEqual(MEMORY.reflect(self.req("reflect", transcript=quiet)).output, {})
+        self.assertEqual(MEMORY.reflect(self.req("reflect", transcript=[])).output, {})
+
+    def test_the_merge_keeps_through(self):
+        rec = record(fact("f1", "routine", "Works night shifts"), through=at(25))
+        r = self.req("on_reflection", rec, channel="voice")
+        r.input["reflection"] = answer(add=[{
+            "kind": "routine", "topic": "commute",
+            "text": "Cycles ten kilometres to work with <| Person_A |>",
+        }])  # fmt: skip
+        out = MEMORY.on_reflection(r)
+        written = reflected(out)
+        self.assertEqual(out.output, {"changed": True})
+        self.assertEqual(written["through"], at(25))
+        self.assertEqual(texts(written), ["Works night shifts",
+                                          "Cycles ten kilometres to work with someone"])
+
+    def test_only_the_newest_entries(self):
+        from rudi_skills.short_term_user_memory.skill import MAX_TRANSCRIPT
+
+        long = [{"role": "user", "content": f"line {n}", "at": at(500 - n)}
+                for n in range(MAX_TRANSCRIPT + 5)]  # fmt: skip
+        material = MEMORY.reflect(self.req("reflect", transcript=long)).output[
+            "messages"
+        ][1]["content"]
+        self.assertNotIn("line 4\n", material)
+        self.assertIn(f"line {MAX_TRANSCRIPT + 4}", material)
+
+
 class Medical(unittest.TestCase):
     MEDICAL_EN = (
         "Takes metformin twice a day",
