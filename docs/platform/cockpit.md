@@ -169,6 +169,39 @@ Onboarded.
   edge stack's `AdminCockpitInvoke` lets the role `meetrudi-lambda-runner` in. Logs and the audit
   trail hold ids, keys and counts only.
 
+### The platform database copy (migration 0005)
+
+Since 2026-12-13 the cockpit also writes into PlanetScale (`services/cockpit/src/backbone.py`,
+decision #55). S3 stays the record: every write happens after S3 holds the change, a database
+failure is logged and kept on the Platform page, and it never blocks or undoes a move.
+
+| When | What is written |
+|---|---|
+| Every applied stage move, and "Create tenant" | `registry_tenants`: `lifecycle_stage`, `stage_entered_at`, the serving switch `status` (Paused and Declined are `suspended`, Offboarding `offboarding`), the display name; the slug and the pooled cell once, never changed |
+| A tenant sends its welcome zone (`onboarding_complete`) | `onboarding_cases` (status `submitted`) and `billing_accounts`, from the envelope read back from S3, under the tenant's own guard; the tenant's clone comes from `tenants/{slug}/config/identity.json` (no clone yet: nothing is written) |
+| The Onboarded → Training move | The case is `confirmed`, by the person who moved it |
+| "Sync now" on the Platform page, and after every cockpit deploy | Every tenant's stage again, and the shared libraries: `registry_voices` from `services/welcome-zone/src/voices.json`, `registry_phrases` from `packages/rudi_platform/edge/library.json` |
+
+- The stage numbers map to `lifecycle_stage` as Requested `requested`, Shaping `shaping`,
+  Onboarded (8) `onboarding`, Training `training`, Staging `staging`, Live `live`, Paused
+  `paused`, Offboarding `offboarding`, Declined `declined`.
+- Writes use the writer credential (`meetrudi/planetscale-backbone/primary-main-write`), which may
+  write but never read, so each is an `INSERT … ON DUPLICATE KEY UPDATE` through `TenantBound`. Two
+  reads use the reader credential: the pooled cell's id, and, before a full sync, which id holds
+  each slug. A slug held by another id is reported and left alone.
+- **Not written yet** (decided 2026-12-13): `legal_documents` and `legal_acceptances` wait for the
+  final texts and for accounts the tenant signs in with, so agreements stay in the S3 submission;
+  `billing_payment_methods` waits for a payment provider. `metering_budgets.hold_proactive` and
+  `registry_templates` belong to the edge and the Enable step.
+- The phrase sync writes each phrase's text, purpose, placeholders and Meta category, never its
+  `content_sid`: in `registry_phrases` that column means Meta approved the template, and
+  library.json names a template's SID before Meta decides (approval is read live). It stays NULL
+  until whoever learns of the approval sets it, and a later sync does not overwrite it.
+- `platform.manage` (super-admin) runs "Sync now"; it is audited (`backbone.sync`, counts only).
+  The status record is `platform/cockpit/backbone/status.json` (ids, stages, outcome words and
+  error types, never a row's values).
+- Off when the stack has no `DbHost` (deploy.local.json `planetscale_host`): S3 only, as before.
+
 ## 3. Features (a)
 
 Priority: **v1** is the first release, built on what exists (S3 requests, CM and its stores, the
@@ -292,8 +325,9 @@ only: never what was written, a number or a name.
   needs `conversation.intervene` (super-admin, support). No new permission.
 - **What a move writes.** The person's record first (S3 is the record), then the index entry and
   active.json, each under the encryption S3 reported for it (the tenant's key; the cockpit runs as
-  `meetrudi-lambda-runner`, which the key policy allows). The cockpit holds no PlanetScale writer,
-  so it leaves the mirror replay a pending marker (`tenants/{slug}/mirror/pending/{usr_…}.json`,
+  `meetrudi-lambda-runner`, which the key policy allows). The cockpit's own PlanetScale writes
+  (backbone.py) cover the registry, the welcome-zone case and the libraries only, so for an
+  escalation it leaves the mirror replay a pending marker (`tenants/{slug}/mirror/pending/{usr_…}.json`,
   op `escalation`); the replay copies the status into `runtime_escalations`. Nothing is deleted.
 
 ### H. Channels and AI

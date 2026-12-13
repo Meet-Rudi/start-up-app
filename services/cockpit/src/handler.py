@@ -57,6 +57,7 @@ import boto3
 from app import BadRequest, Cockpit, Forbidden
 from auth import ACCOUNTS_KEY, Accounts, AuthError, SesMailer, admins_from_env
 from awsreads import AwsReads
+from backbone import from_env as backbone_from_env
 from enable import lambda_invoker
 from rudi_platform.naming import tenant_name
 from s3docs import Conflict, Docs
@@ -304,6 +305,8 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
         notify_cc=os.environ.get("ONBOARDING_NOTIFY_CC", ""),
         edge_invoke=edge_invoke,
         self_invoke=self_invoke,
+        # PlanetScale (migration 0005): on when DB_HOST is set; connects on first use only.
+        backbone=backbone_from_env(lambda: client("secretsmanager"), docs),
     )
 
 
@@ -374,6 +377,19 @@ def enable_auto(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": type(e).__name__}
 
 
+def backbone_sync() -> dict[str, Any]:
+    """{"backbone_sync": true}: every tenant's stage and the shared libraries into PlanetScale
+    (app.Cockpit.sync_backbone). deploy.py sends it after each cockpit deploy; the Function URL
+    cannot (it always carries requestContext). Answers counts and reasons only."""
+    try:
+        _accounts, cockpit = build({})
+        out = cockpit.sync_backbone(None)
+    except Exception as e:  # noqa: BLE001 - the caller prints the outcome
+        print(f"backbone.sync_invoke failed error={type(e).__name__}")
+        return {"release": RELEASE, "ok": False, "error": type(e).__name__}
+    return {"release": RELEASE, **out}
+
+
 def limits_check() -> dict[str, Any]:
     """The hourly check of the AI services' credits and limits (an EventBridge schedule sends
     {"limits_check": true}; nothing from the web can). Answers counts only."""
@@ -438,6 +454,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return selfcheck()
     if "requestContext" not in event and event.get("limits_check") is True:
         return limits_check()
+    if "requestContext" not in event and event.get("backbone_sync") is True:
+        return backbone_sync()
     if "requestContext" not in event and isinstance(
         event.get("onboarding_invite"), dict
     ):

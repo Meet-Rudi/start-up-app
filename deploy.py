@@ -182,6 +182,10 @@ COMPONENTS = {
             # admin.meetrudi.eu: both set (USER-TODO #8) -> the custom domain is created.
             "CustomDomain": {"from_config": "cockpit_domain"},
             "CertificateArn": {"from_config": "cockpit_certificate_arn"},
+            # The platform database (backbone.py, migration 0005), as the migration runner's.
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
         },
     },
     "tts": {
@@ -526,6 +530,41 @@ def _seed(comp):
     return bucket
 
 
+def _backbone_sync():
+    """After a cockpit deploy: every tenant's stage and the shared libraries (voices, phrases)
+    into PlanetScale ({"backbone_sync": true}, services/cockpit/src/backbone.py). Counts only."""
+    work = os.path.join(ROOT, ".aws-sam")
+    os.makedirs(work, exist_ok=True)
+    payload = os.path.join(work, "backbone-sync.payload.json")
+    out_file = os.path.join(work, "backbone-sync.json")
+    # A file, not an argument: cmd.exe would re-parse the JSON's quotes when aws is a .cmd.
+    with open(payload, "w", encoding="utf-8") as fh:
+        json.dump({"backbone_sync": True}, fh)
+    r = _capture([
+        _exe("aws"), "lambda", "invoke",
+        "--function-name", "meetrudi-internal-prod-cockpit",
+        "--payload", "fileb://" + payload,
+        "--region", REGION, "--profile", PROFILE, out_file,
+    ])
+    try:
+        with open(out_file, encoding="utf-8") as fh:
+            got = json.load(fh)
+    except (OSError, ValueError):
+        print(f"!! platform database sync: no answer ({(r.stderr or '').strip()[:200]})")
+        return
+    if got.get("why") == "off":
+        print("Platform DB : off (planetscale_host is not set in deploy.local.json)")
+        return
+    tenants = got.get("tenants") or {}
+    voices = (got.get("voices") or {}).get("written", 0)
+    phrases = (got.get("phrases") or {}).get("written", 0)
+    more = "" if got.get("ok") else "; not all: see the cockpit's Platform page"
+    print(f"Platform DB : {tenants.get('written', 0)} tenants, {voices} voices, "
+          f"{phrases} phrases written{more}")
+    for line in (tenants.get("skipped") or [])[:10]:
+        print("   skipped:", line)
+
+
 def main():
     if len(sys.argv) != 2 or sys.argv[1] not in COMPONENTS:
         print("Usage: python deploy.py <component>")
@@ -582,6 +621,7 @@ def main():
         print("     a verified SES sender in eu-central-1 (no verification mails without it)")
         print(">> Settings come from deploy.local.json; copy deploy.local.example.json to start.")
     elif name == "cockpit":
+        _backbone_sync()
         url = _stack_output("meetrudi-internal-prod-cockpit", "CockpitUrl")
         admin = _stack_output("meetrudi-internal-prod-cockpit", "AdminUrl")
         target = _stack_output("meetrudi-internal-prod-cockpit", "AdminDnsTarget")

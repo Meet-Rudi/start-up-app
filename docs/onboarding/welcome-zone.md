@@ -257,10 +257,14 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
 7. **The zone's own strings:** move into the i18n catalogue; the zone itself in Dutch, French and
    German.
 8. **The service behind it:** `services/welcome-zone` now plays the samples, checks the way in
-   and stores the sent answers in S3 (§7). Still to do: save each step as it is done ("Finish
-   later"), read and write the `onboarding_cases` row through `TenantBound` from the stored
-   answers, send the invitations (a colleague's from step 6 included), and publish the confirmed
-   choices (§6).
+   and stores the sent answers in S3 (§7). Since 2026-12-13 the cockpit copies a sent zone into
+   `onboarding_cases` and `billing_accounts` through `TenantBound` (status `submitted`), marks
+   it `confirmed` on the Onboarded → Training move, writes the tenant's stage into
+   `registry_tenants`, and syncs `registry_voices` and `registry_phrases` (cockpit.md, "The
+   platform database copy"). Agreements stay in the S3 submission until the final texts and the
+   tenant's accounts exist (decided 2026-12-13). Still to do: save each step as it is done
+   ("Finish later"), send the invitations (a colleague's from step 6 included), and the payment
+   method once a provider is chosen.
 9. **The way in:** replace the request's e-mail address by a verified secret or a one-time code
    by WhatsApp (decision of 2026-12-10), in `has_access` alone; give an invited colleague their
    own way in; and limit the tries per address and per source before the zone serves more than
