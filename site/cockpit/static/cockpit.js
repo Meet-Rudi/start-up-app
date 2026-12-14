@@ -1269,7 +1269,7 @@
   // What a tenant's Rudi asked its team for (cockpit.md "Escalations"): ids, kinds and times,
   // never what was written. Every one not closed is listed, with search and filters; the
   // history ("Every escalation") pages on the server.
-  const ESC_KIND = { safety: ["alert", "Safety", "i-alert"], "asks-for-person": ["act", "Asks for a person", "i-hand"], "medical-question": ["watch", "Medical question", "i-shield"], unhappy: ["watch", "Unhappy", "i-msg"] };
+  const ESC_KIND = { safety: ["alert", "Safety", "i-alert"], "asks-for-person": ["act", "Asks for a person", "i-hand"], "medical-question": ["watch", "Medical question", "i-shield"], unhappy: ["watch", "Unhappy", "i-msg"], unreached: ["act", "Couldn't reach for the get-to-know call", "i-phone"] };
   const ESC_STATE = { open: ["act", "Open", "i-alert"], acknowledged: ["watch", "Acknowledged", "i-check"], closed: ["quiet", "Closed", "i-check"] };
   const ESC_BY = { lexicon: "Word list", model: "AI model", operator: "The team" };
   const ESC_CHANNEL = { whatsapp: ["WhatsApp", "i-msg"], voice: ["Call", "i-phone"] };
