@@ -5,7 +5,8 @@ tenant (decision #57; conventions §8, CLAUDE.md §8).
 Code that reads or writes the platform database is tested first on the local fake
 (tests/sqlite_db.py), then on PlanetScale against one synthetic tenant, `rudi-testbed` ("Rudi
 testbed (synthetic)", in the pool cell). It lives in the production database so that real
-statements meet real data shapes. Two rules, enforced here rather than only written down:
+statements meet real data shapes. Two rules, enforced here rather than only written down (rule
+(c), that platform-wide reads leave the testbed out, is the readers' part: .synthetic):
 
 (a) Test writes stay on the testbed. TestbedDatabase wraps the connection *below* the tenant
     guard and the store (TenantBound(TestbedDatabase(conn, …), …)), so it judges exactly what
@@ -73,6 +74,7 @@ from ..registry.store import (
     RegistryStore,
 )
 from .migrate import Database
+from .synthetic import TESTBED_EMAIL, TESTBED_SLUG
 from .tenant_guard import (
     NO_TENANT_DATA,
     TenantBound,
@@ -81,9 +83,9 @@ from .tenant_guard import (
 )
 
 # ------------------------------------------------------------------------------ the testbed
-TESTBED_SLUG = "rudi-testbed"
+# TESTBED_SLUG and TESTBED_EMAIL live in .synthetic, which readers import to leave the testbed
+# out of platform-wide reads (rule c).
 TESTBED_NAME = "Rudi testbed (synthetic)"
-TESTBED_EMAIL = "testbed@meetrudi.invalid"  # .invalid can never receive mail (RFC 2606)
 POOL_CELL = "pool"  # seeded by migration 0002
 
 # The fixture. Shapes as in tests/test_registry.py; every value is synthetic.

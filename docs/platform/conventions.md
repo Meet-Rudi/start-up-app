@@ -436,7 +436,8 @@ tested in two steps:
    (synthetic)", in the `pool` cell) exists in the production database so that real statements
    run on real data shapes without touching a real tenant. `python db/testbed.py status|seed|check`
    invokes `meetrudi-internal-prod-db-testbed` (the runner role; the credentials never leave
-   AWS). Two rules, both enforced in code (`rudi_platform.db.testbed`):
+   AWS). Three rules, (a) and (b) enforced in code
+   (`rudi_platform.db.testbed`), (c) for every reader:
    - **(a) Test writes name the testbed.** `TestbedDatabase` sits under the tenant guard and
      refuses any `INSERT`, `UPDATE` or `DELETE` that does not name `tenant_id` = the testbed,
      and any write to a table of no tenant, except the testbed's own two rows: its
@@ -448,6 +449,12 @@ tested in two steps:
      feature; `tests/test_testbed.py` scans `packages/` and `services/` for statements that
      write a table and fails when a written tenant table has no seeder (or a reasoned entry in
      `TESTBED_EXEMPT`). A change that adds a database feature adds its seeder in the same change.
+   - **(c) Platform-wide reads leave the testbed out.** Every read that lists, counts or totals
+     tenants or accounts across the platform (tenant lists, onboarding pipelines, money and
+     utilisation totals, account lists, the list a tenant-by-tenant job starts from) excludes
+     the synthetic rows with `rudi_platform.db.synthetic`: `slug <> %s` bound to
+     `TESTBED_SLUG` in SQL, `is_synthetic_tenant(slug)` / `is_synthetic_account(email)` in
+     Python. Reading one tenant or account by its id needs no filter.
 
    The testbed's rows stay: they are the standing fixture, and only the data janitor deletes.
    Its account holds no password and signs in nowhere.

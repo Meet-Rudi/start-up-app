@@ -26,6 +26,7 @@ ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
 sys.path.insert(0, HERE)
 sys.path.insert(0, os.path.join(ROOT, "packages"))
 
+from rudi_platform.db import synthetic
 from rudi_platform.db import testbed as tb
 from rudi_platform.db.migrate import split_statements
 from rudi_platform.db.tenant_guard import NO_TENANT_DATA, TenantBound
@@ -790,6 +791,43 @@ class OnTheFake(unittest.TestCase):
 
     def test_status_before_the_testbed_exists(self):
         self.assertEqual(tb.read_status(self.raw)["exists"], False)
+
+
+class SyntheticReads(unittest.TestCase):
+    """Rule (c): platform-wide reads leave the testbed out, with rudi_platform.db.synthetic."""
+
+    def test_the_testbed_is_synthetic(self):
+        self.assertIs(tb.TESTBED_SLUG, synthetic.TESTBED_SLUG)
+        self.assertIs(tb.TESTBED_EMAIL, synthetic.TESTBED_EMAIL)
+        for slug in (tb.TESTBED_SLUG, " Rudi-Testbed "):
+            self.assertTrue(synthetic.is_synthetic_tenant(slug), slug)
+        for slug in ("cm", "healthiest", "", None, 7):
+            self.assertFalse(synthetic.is_synthetic_tenant(slug), slug)
+        self.assertTrue(synthetic.is_synthetic_account(tb.TESTBED_EMAIL.upper()))
+        self.assertFalse(synthetic.is_synthetic_account("someone@example.org"))
+        self.assertFalse(synthetic.is_synthetic_account(None))
+
+    def test_readers_import_it_without_the_testbed(self):
+        path = os.path.join(ROOT, "packages", "rudi_platform", "db", "synthetic.py")
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        imports = [
+            n for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom))
+        ]
+        self.assertEqual([getattr(n, "module", None) for n in imports], ["__future__"])
+
+    @unittest.skipIf(_PARTS is None, _WHY)
+    def test_the_documented_filter_leaves_the_testbed_out(self):
+        SqliteDatabase, Store = _PARTS
+        raw = SqliteDatabase()
+        tb.ensure_testbed(tb.TestbedDatabase(raw, None), Store(raw, clock=lambda: NOW))
+        cell = TenantBound.platform(raw).query(tb.CELL_BY_SLUG, ("pool",))[0][0]
+        Store(raw, clock=lambda: NOW).create_tenant(PLATFORM, "acme", "Acme", cell)
+        rows = TenantBound.platform(raw).query(
+            "SELECT slug FROM registry_tenants WHERE slug IS NOT NULL AND slug <> %s",
+            (synthetic.TESTBED_SLUG,),
+        )
+        self.assertEqual([r[0] for r in rows], ["acme"])
 
 
 if __name__ == "__main__":

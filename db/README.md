@@ -240,7 +240,8 @@ Code that reads or writes the database is tested twice (conventions §8, CLAUDE.
    testbed and its fixture rows if missing (idempotent); `check` runs the live scenario on the
    testbed and reports each step with ids and counts only.
 
-The two rules, enforced by `rudi_platform.db.testbed`:
+The rules: (a) and (b) enforced by `rudi_platform.db.testbed`, (c) the readers' part, with
+`rudi_platform.db.synthetic`:
 
 - **(a)** Every write a test sends names `tenant_id` = the testbed (`TestbedDatabase` refuses
   anything else), apart from the testbed's own `registry_tenants` row and its synthetic account
@@ -249,3 +250,6 @@ The two rules, enforced by `rudi_platform.db.testbed`:
   `packages/rudi_platform/tests/test_testbed.py` scans the code and fails when one is missing.
   Adding a database feature means adding its seeder in the same change, then
   `python deploy.py db-testbed` and `python db/testbed.py seed`.
+- **(c)** A read that lists, counts or totals tenants or accounts across the platform leaves the
+  testbed out: `slug <> %s` bound to `rudi_platform.db.synthetic.TESTBED_SLUG`, or
+  `is_synthetic_tenant` / `is_synthetic_account`. A read of one tenant by its id needs no filter.

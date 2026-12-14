@@ -7,6 +7,9 @@ MEET_RUDI platform — the platform database (PlanetScale Vitess, MySQL 8; decis
                   tenant (decision #47)
     migrate       finding, checking and applying db/migrations (the one process without the
                   guard: it changes the schema and writes no tenant's rows)
+    synthetic     the synthetic testbed tenant and account, which platform-wide reads leave
+                  out (decision #57, rule c)
+    testbed       database tests on the testbed tenant (rules a and b; import it directly)
 
 Standard library only: the driver (PyMySQL) and boto3 live in the services that connect.
 """
@@ -24,6 +27,12 @@ from .migrate import (
     server_report,
     split_statements,
 )
+from .synthetic import (
+    SYNTHETIC_ACCOUNT_EMAILS,
+    SYNTHETIC_TENANT_SLUGS,
+    is_synthetic_account,
+    is_synthetic_tenant,
+)
 from .tenant_guard import (
     RESOLVERS,
     TenantBound,
@@ -34,6 +43,8 @@ from .tenant_guard import (
 
 __all__ = [
     "RESOLVERS",
+    "SYNTHETIC_ACCOUNT_EMAILS",
+    "SYNTHETIC_TENANT_SLUGS",
     "ConnectionInfo",
     "Migration",
     "MigrationError",
@@ -43,6 +54,8 @@ __all__ = [
     "UnscopedStatement",
     "apply",
     "check_statement",
+    "is_synthetic_account",
+    "is_synthetic_tenant",
     "load",
     "parse_secret",
     "plan",
