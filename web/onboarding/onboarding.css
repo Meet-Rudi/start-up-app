@@ -93,6 +93,38 @@ main {
   width: 80px;
   height: auto;
 }
+/* The organisation and the zone's language, right of the logo. */
+.ob-top__side {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.ob-org {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* The language toggle: a pill that opens the four languages, each by its own name. */
+.ob-lang {
+  flex: none;
+  appearance: none;
+  min-height: 32px;
+  padding-right: 28px;
+  background: transparent
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23244A4C' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E")
+    right 10px center / 12px no-repeat;
+  color: var(--petrol);
+  cursor: pointer;
+}
+.ob-lang:hover {
+  border-color: var(--petrol);
+}
+.ob-lang:focus-visible {
+  outline: 2px solid var(--petrol);
+  outline-offset: 2px;
+}
 .ob-progress {
   padding-bottom: 12px;
 }

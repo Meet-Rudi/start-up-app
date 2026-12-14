@@ -8,14 +8,21 @@
 <meta name="referrer" content="no-referrer">
 <!-- The tenant this copy is for, its name and slug (build_pages.py sets both), and the
      welcome-zone service (services/welcome-zone: voice samples, access, sending; empty = none).
-     No slug = the mock-up: no access check, nothing sent. -->
+     No slug = the mock-up: no access check, nothing sent. rudi-lang: the language the zone opens
+     in (the request's, set by build_pages.py); the header's switcher changes it for this tab. -->
 <meta name="rudi-org" content="Healthiest">
 <meta name="rudi-slug" content="healthiest">
 <meta name="rudi-samples" content="https://sw4zdicudutyd2euxdj474r4ka0sgnem.lambda-url.eu-central-1.on.aws">
+<meta name="rudi-lang" content="en">
 <title>Welcome zone · Rudi</title>
 <link rel="icon" href="static/brand/assets/favicon.png">
 <link rel="stylesheet" href="static/brand/rudi-brand.css">
 <link rel="stylesheet" href="static/onboarding.css">
+<!-- The texts, one catalogue per language (i18n/en.js is the source); then the page's script. -->
+<script src="static/i18n/en.js" defer></script>
+<script src="static/i18n/nl.js" defer></script>
+<script src="static/i18n/fr.js" defer></script>
+<script src="static/i18n/de.js" defer></script>
 <script src="static/onboarding.js" defer></script>
 <!--
   The welcome zone: a tenant's onboarding, six short steps (docs/onboarding/welcome-zone.md).
@@ -23,6 +30,9 @@
   only the voice samples are fetched, from our EU service. A tenant's copy (build_pages.py, with
   rudi-slug) first asks for the e-mail address the clone was requested with, and the last step
   sends the answers to that service, which stores them with the tenant and tells the cockpit.
+  Texts: the English below is the fallback; data-i18n="key" (an element's text, its icons kept;
+  {0} in the text = its first child element) and data-i18n-attr="attr:key" take each text from
+  the catalogue of the chosen language (i18n/*.js) when onboarding.js starts.
 -->
 </head>
 <body>
@@ -102,14 +112,23 @@
   </symbol>
 </svg>
 
-<p class="ob-mock">Mock-up · nothing you choose is saved or sent</p>
+<p class="ob-mock" data-i18n="mock_up_nothing_you_choose_is">Mock-up · nothing you choose is saved or sent</p>
 
 <header class="ob-top">
   <div class="ob-wrap ob-top__bar">
     <a class="ob-logo" href="https://meetrudi.eu/en"><img src="static/brand/assets/rudi-logo.png" alt="Rudi" width="95" height="38"></a>
-    <span class="r-pill" data-org>Example Clinic</span>
+    <div class="ob-top__side">
+      <span class="r-pill ob-org" data-org>Example Clinic</span>
+      <label class="r-visually-hidden" for="ob-lang" data-i18n="language">Language</label>
+      <select class="r-pill ob-lang" id="ob-lang">
+        <option value="en" lang="en">English</option>
+        <option value="nl" lang="nl">Nederlands</option>
+        <option value="fr" lang="fr">Français</option>
+        <option value="de" lang="de">Deutsch</option>
+      </select>
+    </div>
   </div>
-  <nav class="ob-wrap ob-progress" aria-label="Your progress">
+  <nav class="ob-wrap ob-progress" aria-label="Your progress" data-i18n-attr="aria-label:your_progress">
     <ol class="ob-progress__track" id="ob-steps"></ol>
     <p class="ob-progress__label" id="ob-step-label">Step 1 of 6</p>
   </nav>
@@ -119,106 +138,106 @@
 
   <!-- 0 The way in (a tenant's copy only): the address the clone was requested with -->
   <form class="ob-gate" id="ob-gate" hidden>
-    <h1 class="ob-h1" id="h-gate" tabindex="-1">Hello, <span class="r-under" data-org>Example Clinic</span>.</h1>
-    <p class="ob-lead">Enter the e-mail address you requested Rudi with.</p>
+    <h1 class="ob-h1" id="h-gate" tabindex="-1" data-i18n="hello_0">Hello, <span class="r-under" data-org>Example Clinic</span>.</h1>
+    <p class="ob-lead" data-i18n="enter_the_e_mail_address_you">Enter the e-mail address you requested Rudi with.</p>
     <div class="r-field">
-      <label class="r-label" for="ob-gate-email">E-mail address</label>
+      <label class="r-label" for="ob-gate-email" data-i18n="e_mail_address">E-mail address</label>
       <input class="r-input" id="ob-gate-email" type="email" required maxlength="254" autocomplete="email" autocapitalize="off" spellcheck="false" aria-describedby="ob-gate-msg">
-      <p class="r-error">Fill in an e-mail address.</p>
+      <p class="r-error" data-i18n="fill_in_an_e_mail_address">Fill in an e-mail address.</p>
     </div>
-    <button class="r-btn" type="submit">Open the welcome zone <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+    <button class="r-btn" type="submit" data-i18n="open_the_welcome_zone">Open the welcome zone <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
     <p class="ob-msg" id="ob-gate-msg" role="status"></p>
   </form>
 
   <!-- 1 Welcome -->
   <form class="ob-step" id="step-welcome" data-step="welcome" novalidate>
-    <h1 class="ob-h1" id="h-welcome" tabindex="-1">Welcome, <span class="r-under" data-org>Example Clinic</span>.</h1>
-    <p class="ob-lead">Six short steps, about ten minutes. Everything is filled in already: check it, change what you like.</p>
+    <h1 class="ob-h1" id="h-welcome" tabindex="-1" data-i18n="welcome_0">Welcome, <span class="r-under" data-org>Example Clinic</span>.</h1>
+    <p class="ob-lead" data-i18n="six_short_steps_about_ten_minutes">Six short steps, about ten minutes. Everything is filled in already: check it, change what you like.</p>
     <figure class="ob-video">
-      <video id="ob-video" controls preload="metadata" playsinline width="1280" height="720" poster="static/media/welcome-poster.jpg" aria-label="How Rudi launches, in under a minute">
+      <video id="ob-video" controls preload="metadata" playsinline width="1280" height="720" poster="static/media/welcome-poster.jpg" aria-label="How Rudi launches, in under a minute" data-i18n-attr="aria-label:how_rudi_launches">
         <source src="static/media/welcome.mp4" type="video/mp4">
         <source src="static/media/welcome.webm" type="video/webm">
       </video>
     </figure>
     <div class="ob-actions">
       <span></span>
-      <button class="r-btn" type="submit">Let’s begin <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+      <button class="r-btn" type="submit" data-i18n="lets_begin">Let’s begin <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
     </div>
   </form>
 
   <!-- 2 Rudi, as agreed -->
   <form class="ob-step" id="step-character" data-step="character" hidden>
-    <h1 class="ob-h1" id="h-character" tabindex="-1">Meet your Rudi.</h1>
-    <p class="ob-lead">Agreed with our team. Want something different? Ask us.</p>
+    <h1 class="ob-h1" id="h-character" tabindex="-1" data-i18n="meet_your_rudi">Meet your Rudi.</h1>
+    <p class="ob-lead" data-i18n="agreed_with_our_team_want_something">Agreed with our team. Want something different? Ask us.</p>
 
-    <section class="ob-persona" aria-label="Rudi’s character">
+    <section class="ob-persona" aria-label="Rudi’s character" data-i18n-attr="aria-label:rudis_character">
       <div class="ob-persona__who">
         <img src="static/brand/assets/rudi-mascot.png" alt="" width="64" height="64">
-        <p><strong>Rudi</strong><span>AI coach · <span data-org>Example Clinic</span></span></p>
+        <p><strong>Rudi</strong><span data-i18n="ai_coach">AI coach · <span data-org>Example Clinic</span></span></p>
       </div>
       <ul class="ob-traits">
-        <li><svg class="ob-i"><use href="#i-search"/></svg><span>Curious</span><span class="ob-meter" style="--v:3" role="img" aria-label="3 of 5"></span></li>
-        <li><svg class="ob-i"><use href="#i-list"/></svg><span>Organised</span><span class="ob-meter" style="--v:4" role="img" aria-label="4 of 5"></span></li>
-        <li><svg class="ob-i"><use href="#i-smile"/></svg><span>Outgoing</span><span class="ob-meter" style="--v:3" role="img" aria-label="3 of 5"></span></li>
-        <li><svg class="ob-i"><use href="#i-heart"/></svg><span>Warm</span><span class="ob-meter" style="--v:3" role="img" aria-label="3 of 5"></span></li>
-        <li><svg class="ob-i"><use href="#i-leaf"/></svg><span>Calm</span><span class="ob-meter" style="--v:4" role="img" aria-label="4 of 5"></span></li>
+        <li><svg class="ob-i"><use href="#i-search"/></svg><span data-i18n="curious">Curious</span><span class="ob-meter" style="--v:3" role="img" aria-label="3 of 5" data-i18n-attr="aria-label:3_of_5"></span></li>
+        <li><svg class="ob-i"><use href="#i-list"/></svg><span data-i18n="organised">Organised</span><span class="ob-meter" style="--v:4" role="img" aria-label="4 of 5" data-i18n-attr="aria-label:4_of_5"></span></li>
+        <li><svg class="ob-i"><use href="#i-smile"/></svg><span data-i18n="outgoing">Outgoing</span><span class="ob-meter" style="--v:3" role="img" aria-label="3 of 5" data-i18n-attr="aria-label:3_of_5"></span></li>
+        <li><svg class="ob-i"><use href="#i-heart"/></svg><span data-i18n="warm">Warm</span><span class="ob-meter" style="--v:3" role="img" aria-label="3 of 5" data-i18n-attr="aria-label:3_of_5"></span></li>
+        <li><svg class="ob-i"><use href="#i-leaf"/></svg><span data-i18n="calm">Calm</span><span class="ob-meter" style="--v:4" role="img" aria-label="4 of 5" data-i18n-attr="aria-label:4_of_5"></span></li>
       </ul>
       <div class="ob-dos">
-        <ul aria-label="Rudi will">
-          <li><svg class="ob-i ob-i--ok"><use href="#i-check"/></svg>Help people keep to their plan</li>
-          <li><svg class="ob-i ob-i--ok"><use href="#i-check"/></svg>Check in, kindly and briefly</li>
-          <li><svg class="ob-i ob-i--ok"><use href="#i-check"/></svg>Say he is an AI</li>
+        <ul aria-label="Rudi will" data-i18n-attr="aria-label:rudi_will">
+          <li data-i18n="help_people_keep_to_their_plan"><svg class="ob-i ob-i--ok"><use href="#i-check"/></svg>Help people keep to their plan</li>
+          <li data-i18n="check_in_kindly_and_briefly"><svg class="ob-i ob-i--ok"><use href="#i-check"/></svg>Check in, kindly and briefly</li>
+          <li data-i18n="say_he_is_an_ai"><svg class="ob-i ob-i--ok"><use href="#i-check"/></svg>Say he is an AI</li>
         </ul>
-        <ul aria-label="Rudi won’t">
-          <li><svg class="ob-i ob-i--no"><use href="#i-x"/></svg>Give medical advice</li>
-          <li><svg class="ob-i ob-i--no"><use href="#i-x"/></svg>Change a care plan</li>
-          <li><svg class="ob-i ob-i--no"><use href="#i-x"/></svg>Push or judge</li>
+        <ul aria-label="Rudi won’t" data-i18n-attr="aria-label:rudi_wont">
+          <li data-i18n="give_medical_advice"><svg class="ob-i ob-i--no"><use href="#i-x"/></svg>Give medical advice</li>
+          <li data-i18n="change_a_care_plan"><svg class="ob-i ob-i--no"><use href="#i-x"/></svg>Change a care plan</li>
+          <li data-i18n="push_or_judge"><svg class="ob-i ob-i--no"><use href="#i-x"/></svg>Push or judge</li>
         </ul>
       </div>
     </section>
     <p class="ob-note" id="ob-change-note" hidden></p>
 
     <div class="ob-actions">
-      <button class="ob-link" type="button" data-open="dlg-change"><svg class="ob-i"><use href="#i-pencil"/></svg>Ask for a change</button>
-      <button class="r-btn" type="submit" id="ob-confirm-character">Looks right <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+      <button class="ob-link" type="button" data-open="dlg-change" data-i18n="ask_for_a_change"><svg class="ob-i"><use href="#i-pencil"/></svg>Ask for a change</button>
+      <button class="r-btn" type="submit" id="ob-confirm-character" data-i18n="looks_right">Looks right <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
     </div>
   </form>
 
   <!-- 3 Languages and first message -->
   <form class="ob-step" id="step-languages" data-step="languages" hidden>
-    <h1 class="ob-h1" id="h-languages" tabindex="-1">Languages and hello.</h1>
-    <p class="ob-lead">How Rudi talks, and his very first message.</p>
+    <h1 class="ob-h1" id="h-languages" tabindex="-1" data-i18n="languages_and_hello">Languages and hello.</h1>
+    <p class="ob-lead" data-i18n="how_rudi_talks_and_his_very">How Rudi talks, and his very first message.</p>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-globe"/></svg>Rudi speaks</legend>
+      <legend class="ob-h2" data-i18n="rudi_speaks"><svg class="ob-i"><use href="#i-globe"/></svg>Rudi speaks</legend>
       <div class="ob-tiles ob-tiles--4" id="ob-locales"></div>
     </fieldset>
 
     <fieldset class="ob-block" id="ob-primary-wrap">
-      <legend class="ob-h2">He starts in</legend>
+      <legend class="ob-h2" data-i18n="he_starts_in">He starts in</legend>
       <div class="ob-seg" id="ob-primary"></div>
     </fieldset>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2">Who writes first?</legend>
+      <legend class="ob-h2" data-i18n="who_writes_first">Who writes first?</legend>
       <div class="ob-tiles ob-tiles--2">
-        <label class="ob-tile"><input type="radio" name="first_contact" value="person_first"><svg class="ob-i ob-i--lg"><use href="#i-users"/></svg><strong>Participants</strong><small>Via your link or QR code</small></label>
-        <label class="ob-tile"><input type="radio" name="first_contact" value="rudi_first"><svg class="ob-i ob-i--lg"><use href="#i-chat-dots"/></svg><strong>Rudi</strong><small>Once their numbers are in, with consent</small></label>
+        <label class="ob-tile"><input type="radio" name="first_contact" value="person_first"><svg class="ob-i ob-i--lg"><use href="#i-users"/></svg><strong data-i18n="participants">Participants</strong><small data-i18n="via_your_link_or_qr_code">Via your link or QR code</small></label>
+        <label class="ob-tile"><input type="radio" name="first_contact" value="rudi_first"><svg class="ob-i ob-i--lg"><use href="#i-chat-dots"/></svg><strong>Rudi</strong><small data-i18n="once_their_numbers_are_in_with">Once their numbers are in, with consent</small></label>
       </div>
     </fieldset>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2">First message</legend>
-      <div class="ob-tabs" id="ob-hello-tabs" role="tablist" aria-label="Language of the first message"></div>
+      <legend class="ob-h2" data-i18n="first_message">First message</legend>
+      <div class="ob-tabs" id="ob-hello-tabs" role="tablist" aria-label="Language of the first message" data-i18n-attr="aria-label:language_of_the_first_message"></div>
       <div class="ob-hello">
         <div>
-          <div class="ob-options" id="ob-hello-choices" role="radiogroup" aria-label="First message"></div>
+          <div class="ob-options" id="ob-hello-choices" role="radiogroup" aria-label="First message" data-i18n-attr="aria-label:first_message"></div>
           <div class="r-field ob-own" id="ob-own-wrap" hidden>
-            <label class="r-visually-hidden" for="ob-own-greeting">Your first message</label>
-            <textarea class="r-textarea" id="ob-own-greeting" maxlength="400" rows="4" placeholder="Hi, I’m Rudi, an AI coach…"></textarea>
+            <label class="r-visually-hidden" for="ob-own-greeting" data-i18n="your_first_message">Your first message</label>
+            <textarea class="r-textarea" id="ob-own-greeting" maxlength="400" rows="4" placeholder="Hi, I’m Rudi, an AI coach…" data-i18n-attr="placeholder:hi_im_rudi_an_ai_coach"></textarea>
           </div>
         </div>
-        <div class="ob-phone" aria-label="Preview">
+        <div class="ob-phone" aria-label="Preview" data-i18n-attr="aria-label:preview">
           <p class="r-bubble" id="ob-hello-preview"></p>
           <ul class="ob-checks" id="ob-hello-checks"></ul>
         </div>
@@ -227,209 +246,209 @@
     </fieldset>
 
     <div class="ob-actions">
-      <button class="ob-link" type="button" data-back><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
-      <button class="r-btn" type="submit">Continue <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+      <button class="ob-link" type="button" data-back data-i18n="back"><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
+      <button class="r-btn" type="submit" data-i18n="continue">Continue <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
     </div>
   </form>
 
   <!-- 4 When Rudi reaches out -->
   <form class="ob-step" id="step-rhythm" data-step="rhythm" hidden>
-    <h1 class="ob-h1" id="h-rhythm" tabindex="-1">When Rudi reaches out.</h1>
-    <p class="ob-lead">Never at night. He always answers when someone writes.</p>
+    <h1 class="ob-h1" id="h-rhythm" tabindex="-1" data-i18n="when_rudi_reaches_out">When Rudi reaches out.</h1>
+    <p class="ob-lead" data-i18n="never_at_night_he_always_answers">Never at night. He always answers when someone writes.</p>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-calendar"/></svg>Days</legend>
+      <legend class="ob-h2" data-i18n="days"><svg class="ob-i"><use href="#i-calendar"/></svg>Days</legend>
       <div class="ob-days" id="ob-days"></div>
     </fieldset>
 
     <div class="ob-block">
-      <p class="ob-h2"><svg class="ob-i"><use href="#i-clock"/></svg>Hours</p>
+      <p class="ob-h2" data-i18n="hours"><svg class="ob-i"><use href="#i-clock"/></svg>Hours</p>
       <p class="ob-line">
-        <label for="ob-start">From</label><select class="r-select" id="ob-start"></select>
-        <label for="ob-end">to</label><select class="r-select" id="ob-end"></select>
+        <label for="ob-start" data-i18n="from">From</label><select class="r-select" id="ob-start"></select>
+        <label for="ob-end" data-i18n="to">to</label><select class="r-select" id="ob-end"></select>
       </p>
       <div class="ob-clock" aria-hidden="true">
         <div class="ob-clock__band" id="ob-clock"></div>
         <div class="ob-clock__hours"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
         <div class="ob-clock__keys">
-          <span><i class="ob-key ob-key--win"></i>Rudi may write</span>
-          <span><i class="ob-key ob-key--nudge"></i>Nudges</span>
-          <span><svg class="ob-i ob-i--sm"><use href="#i-moon"/></svg>Night</span>
+          <span data-i18n="rudi_may_write"><i class="ob-key ob-key--win"></i>Rudi may write</span>
+          <span data-i18n="nudges"><i class="ob-key ob-key--nudge"></i>Nudges</span>
+          <span data-i18n="night"><svg class="ob-i ob-i--sm"><use href="#i-moon"/></svg>Night</span>
         </div>
       </div>
     </div>
 
     <div class="ob-block">
-      <p class="ob-h2"><svg class="ob-i"><use href="#i-chat"/></svg>Check-ins</p>
+      <p class="ob-h2" data-i18n="check_ins"><svg class="ob-i"><use href="#i-chat"/></svg>Check-ins</p>
       <p class="ob-line">
-        <label class="r-visually-hidden" for="ob-week-min">At least</label><select class="r-select" id="ob-week-min"></select>
-        <span>to</span>
-        <label class="r-visually-hidden" for="ob-week-max">At most</label><select class="r-select" id="ob-week-max"></select>
-        <span>a week</span>
+        <label class="r-visually-hidden" for="ob-week-min" data-i18n="at_least">At least</label><select class="r-select" id="ob-week-min"></select>
+        <span data-i18n="to">to</span>
+        <label class="r-visually-hidden" for="ob-week-max" data-i18n="at_most">At most</label><select class="r-select" id="ob-week-max"></select>
+        <span data-i18n="a_week">a week</span>
       </p>
     </div>
 
     <div class="ob-block">
-      <p class="ob-h2"><svg class="ob-i"><use href="#i-bell"/></svg>When someone goes quiet</p>
+      <p class="ob-h2" data-i18n="when_someone_goes_quiet"><svg class="ob-i"><use href="#i-bell"/></svg>When someone goes quiet</p>
       <p class="ob-line">
-        <span>After</span>
-        <label class="r-visually-hidden" for="ob-quiet-after">How long</label>
+        <span data-i18n="after">After</span>
+        <label class="r-visually-hidden" for="ob-quiet-after" data-i18n="how_long">How long</label>
         <select class="r-select" id="ob-quiet-after">
-          <option value="24">a day</option><option value="48">2 days</option><option value="72">3 days</option><option value="120">5 days</option><option value="168">a week</option>
+          <option value="24" data-i18n="a_day">a day</option><option value="48" data-i18n="2_days">2 days</option><option value="72" data-i18n="3_days">3 days</option><option value="120" data-i18n="5_days">5 days</option><option value="168" data-i18n="quiet_a_week">a week</option>
         </select>
-        <label class="r-visually-hidden" for="ob-nudge-window">When in the day</label><select class="r-select" id="ob-nudge-window"></select>
-        <label class="r-visually-hidden" for="ob-nudge-max">How often</label>
+        <label class="r-visually-hidden" for="ob-nudge-window" data-i18n="when_in_the_day">When in the day</label><select class="r-select" id="ob-nudge-window"></select>
+        <label class="r-visually-hidden" for="ob-nudge-max" data-i18n="how_often">How often</label>
         <select class="r-select" id="ob-nudge-max">
-          <option value="1">once</option><option value="2">at most twice</option><option value="3">at most 3 times</option>
+          <option value="1" data-i18n="once">once</option><option value="2" data-i18n="at_most_twice">at most twice</option><option value="3" data-i18n="at_most_3_times">at most 3 times</option>
         </select>
       </p>
-      <div class="ob-tabs" id="ob-nudge-tabs" role="tablist" aria-label="Language of the nudges"></div>
+      <div class="ob-tabs" id="ob-nudge-tabs" role="tablist" aria-label="Language of the nudges" data-i18n-attr="aria-label:language_of_the_nudges"></div>
       <div id="ob-nudge-slots"></div>
-      <button class="ob-link" type="button" data-open="dlg-nudge"><svg class="ob-i"><use href="#i-plus"/></svg>Write a nudge of your own</button>
+      <button class="ob-link" type="button" data-open="dlg-nudge" data-i18n="write_a_nudge_of_your_own"><svg class="ob-i"><use href="#i-plus"/></svg>Write a nudge of your own</button>
     </div>
 
     <div class="ob-actions">
-      <button class="ob-link" type="button" data-back><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
-      <button class="r-btn" type="submit">Continue <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+      <button class="ob-link" type="button" data-back data-i18n="back"><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
+      <button class="r-btn" type="submit" data-i18n="continue">Continue <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
     </div>
   </form>
 
   <!-- 5 Getting to know and voice -->
   <form class="ob-step" id="step-voice" data-step="voice" hidden>
-    <h1 class="ob-h1" id="h-voice" tabindex="-1">Getting to know, and voice.</h1>
-    <p class="ob-lead">How Rudi meets each person, and how he sounds on a call.</p>
+    <h1 class="ob-h1" id="h-voice" tabindex="-1" data-i18n="getting_to_know_and_voice">Getting to know, and voice.</h1>
+    <p class="ob-lead" data-i18n="how_rudi_meets_each_person_and">How Rudi meets each person, and how he sounds on a call.</p>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2">Rudi gets to know someone by</legend>
+      <legend class="ob-h2" data-i18n="rudi_gets_to_know_someone_by">Rudi gets to know someone by</legend>
       <div class="ob-tiles ob-tiles--2">
-        <label class="ob-tile"><input type="radio" name="get_to_know" value="chat"><svg class="ob-i ob-i--lg"><use href="#i-chat"/></svg><strong>WhatsApp chat</strong><small>At their own pace</small></label>
-        <label class="ob-tile"><input type="radio" name="get_to_know" value="call"><svg class="ob-i ob-i--lg"><use href="#i-phone"/></svg><strong>5-minute call</strong><small>Personal, all at once</small></label>
+        <label class="ob-tile"><input type="radio" name="get_to_know" value="chat"><svg class="ob-i ob-i--lg"><use href="#i-chat"/></svg><strong data-i18n="whatsapp_chat">WhatsApp chat</strong><small data-i18n="at_their_own_pace">At their own pace</small></label>
+        <label class="ob-tile"><input type="radio" name="get_to_know" value="call"><svg class="ob-i ob-i--lg"><use href="#i-phone"/></svg><strong data-i18n="5_minute_call">5-minute call</strong><small data-i18n="personal_all_at_once">Personal, all at once</small></label>
       </div>
     </fieldset>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-wave"/></svg>Voice on calls</legend>
+      <legend class="ob-h2" data-i18n="voice_on_calls"><svg class="ob-i"><use href="#i-wave"/></svg>Voice on calls</legend>
       <div id="ob-voice-groups"></div>
     </fieldset>
 
     <div class="ob-actions">
-      <button class="ob-link" type="button" data-back><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
-      <button class="r-btn" type="submit">Continue <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+      <button class="ob-link" type="button" data-back data-i18n="back"><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
+      <button class="r-btn" type="submit" data-i18n="continue">Continue <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
     </div>
   </form>
 
   <!-- 6 Payment and agreements -->
   <form class="ob-step" id="step-agreements" data-step="agreements" hidden>
-    <h1 class="ob-h1" id="h-agreements" tabindex="-1">Payment and agreements.</h1>
-    <p class="ob-lead">Nothing is charged before launch.</p>
+    <h1 class="ob-h1" id="h-agreements" tabindex="-1" data-i18n="payment_and_agreements">Payment and agreements.</h1>
+    <p class="ob-lead" data-i18n="nothing_is_charged_before_launch">Nothing is charged before launch.</p>
 
-    <section class="ob-plan" aria-label="Your plan">
-      <p><strong>Starter</strong> · €390 a month</p>
-      <p>50 participants included · €4.90 each extra · messages and calls at cost + 10%</p>
+    <section class="ob-plan" aria-label="Your plan" data-i18n-attr="aria-label:your_plan">
+      <p data-i18n="390_a_month"><strong data-i18n="starter">Starter</strong> · €390 a month</p>
+      <p data-i18n="50_participants_included_4_90_each">50 participants included · €4.90 each extra · messages and calls at cost + 10%</p>
     </section>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-building"/></svg>Invoices</legend>
+      <legend class="ob-h2" data-i18n="invoices"><svg class="ob-i"><use href="#i-building"/></svg>Invoices</legend>
       <div class="ob-grid-2">
-        <div class="r-field"><label class="r-label" for="ob-legal-name">Organisation</label><input class="r-input" id="ob-legal-name" required autocomplete="organization"><p class="r-error">Fill in the organisation.</p></div>
-        <div class="r-field"><label class="r-label" for="ob-vat">VAT number <span class="r-optional">(optional)</span></label><input class="r-input" id="ob-vat" placeholder="BE0123456789" autocomplete="off"></div>
-        <div class="r-field"><label class="r-label" for="ob-billing-email">Invoices go to</label><input class="r-input" id="ob-billing-email" type="email" required value="billing@example.org" autocomplete="email"><p class="r-error">Fill in an e-mail address.</p></div>
-        <div class="r-field"><label class="r-label" for="ob-country">Country</label>
-          <select class="r-select" id="ob-country"><option value="BE" selected>Belgium</option><option value="NL">Netherlands</option><option value="LU">Luxembourg</option><option value="FR">France</option><option value="DE">Germany</option></select></div>
+        <div class="r-field"><label class="r-label" for="ob-legal-name" data-i18n="organisation">Organisation</label><input class="r-input" id="ob-legal-name" required autocomplete="organization"><p class="r-error" data-i18n="fill_in_the_organisation">Fill in the organisation.</p></div>
+        <div class="r-field"><label class="r-label" for="ob-vat" data-i18n="vat_number">VAT number <span class="r-optional" data-i18n="optional">(optional)</span></label><input class="r-input" id="ob-vat" placeholder="BE0123456789" autocomplete="off"></div>
+        <div class="r-field"><label class="r-label" for="ob-billing-email" data-i18n="invoices_go_to">Invoices go to</label><input class="r-input" id="ob-billing-email" type="email" required value="billing@example.org" autocomplete="email"><p class="r-error" data-i18n="fill_in_an_e_mail_address">Fill in an e-mail address.</p></div>
+        <div class="r-field"><label class="r-label" for="ob-country" data-i18n="country">Country</label>
+          <select class="r-select" id="ob-country"><option value="BE" selected data-i18n="belgium">Belgium</option><option value="NL" data-i18n="netherlands">Netherlands</option><option value="LU" data-i18n="luxembourg">Luxembourg</option><option value="FR" data-i18n="france">France</option><option value="DE" data-i18n="germany">Germany</option></select></div>
       </div>
     </fieldset>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-card"/></svg>Card <span class="ob-tag">Test mode</span></legend>
+      <legend class="ob-h2" data-i18n="card"><svg class="ob-i"><use href="#i-card"/></svg>Card <span class="ob-tag" data-i18n="test_mode">Test mode</span></legend>
       <div class="ob-card">
-        <div class="r-field"><label class="r-label" for="ob-card-number">Card number</label><input class="r-input" id="ob-card-number" value="4242 4242 4242 4242" readonly inputmode="numeric"></div>
-        <div class="r-field"><label class="r-label" for="ob-card-exp">Expiry</label><input class="r-input" id="ob-card-exp" value="12 / 29" readonly></div>
-        <div class="r-field"><label class="r-label" for="ob-card-cvc">CVC</label><input class="r-input" id="ob-card-cvc" value="123" readonly></div>
+        <div class="r-field"><label class="r-label" for="ob-card-number" data-i18n="card_number">Card number</label><input class="r-input" id="ob-card-number" value="4242 4242 4242 4242" readonly inputmode="numeric"></div>
+        <div class="r-field"><label class="r-label" for="ob-card-exp" data-i18n="expiry">Expiry</label><input class="r-input" id="ob-card-exp" value="12 / 29" readonly></div>
+        <div class="r-field"><label class="r-label" for="ob-card-cvc" data-i18n="cvc">CVC</label><input class="r-input" id="ob-card-cvc" value="123" readonly></div>
       </div>
-      <p class="ob-hint"><svg class="ob-i ob-i--sm"><use href="#i-lock"/></svg>Typed into our payment provider’s fields; we never see the number.</p>
+      <p class="ob-hint" data-i18n="typed_into_our_payment_providers_fields"><svg class="ob-i ob-i--sm"><use href="#i-lock"/></svg>Typed into our payment provider’s fields; we never see the number.</p>
     </fieldset>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
+      <legend class="ob-h2" data-i18n="spending_limit"><svg class="ob-i"><use href="#i-euro"/></svg>Spending limit</legend>
       <p class="ob-line">
-        <label class="r-visually-hidden" for="ob-limit">Monthly limit in euro</label>
+        <label class="r-visually-hidden" for="ob-limit" data-i18n="monthly_limit_in_euro">Monthly limit in euro</label>
         <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="ob-limit" type="number" min="50" max="100000" step="10" value="600" required inputmode="numeric"></span>
-        <span>a month · alert at</span>
-        <label class="r-visually-hidden" for="ob-alert">Alert at</label>
+        <span data-i18n="a_month_alert_at">a month · alert at</span>
+        <label class="r-visually-hidden" for="ob-alert" data-i18n="alert_at">Alert at</label>
         <select class="r-select" id="ob-alert"><option value="50">50%</option><option value="80" selected>80%</option><option value="90">90%</option></select>
       </p>
-      <div class="ob-tiles ob-tiles--2" role="radiogroup" aria-label="At the limit">
-        <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="alert" checked><svg class="ob-i ob-i--lg"><use href="#i-bell"/></svg><span><strong>Tell us, keep going</strong><small>Rudi keeps working</small></span></label>
-        <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="hold_proactive"><svg class="ob-i ob-i--lg"><use href="#i-pause"/></svg><span><strong>Pause check-ins</strong><small>Replies go on</small></span></label>
+      <div class="ob-tiles ob-tiles--2" role="radiogroup" aria-label="At the limit" data-i18n-attr="aria-label:at_the_limit">
+        <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="alert" checked><svg class="ob-i ob-i--lg"><use href="#i-bell"/></svg><span><strong data-i18n="tell_us_keep_going">Tell us, keep going</strong><small data-i18n="rudi_keeps_working">Rudi keeps working</small></span></label>
+        <label class="ob-tile ob-tile--row"><input type="radio" name="at_limit" value="hold_proactive"><svg class="ob-i ob-i--lg"><use href="#i-pause"/></svg><span><strong data-i18n="pause_check_ins">Pause check-ins</strong><small data-i18n="replies_go_on">Replies go on</small></span></label>
       </div>
       <details class="ob-more">
-        <summary>A limit per participant <span class="r-optional">(optional)</span></summary>
+        <summary data-i18n="a_limit_per_participant">A limit per participant <span class="r-optional" data-i18n="optional">(optional)</span></summary>
         <p class="ob-line">
-          <label for="ob-per-person">At most</label>
+          <label for="ob-per-person" data-i18n="at_most">At most</label>
           <span class="ob-money"><span aria-hidden="true">€</span><input class="r-input" id="ob-per-person" type="number" min="1" max="1000" step="1" inputmode="numeric"></span>
-          <span>per participant a month</span>
+          <span data-i18n="per_participant_a_month">per participant a month</span>
         </p>
       </details>
     </fieldset>
 
     <fieldset class="ob-block">
-      <legend class="ob-h2"><svg class="ob-i"><use href="#i-shield"/></svg>Agreements</legend>
+      <legend class="ob-h2" data-i18n="agreements"><svg class="ob-i"><use href="#i-shield"/></svg>Agreements</legend>
       <ul class="ob-docs">
-        <li><label class="r-check"><input type="checkbox" required data-doc-accept="terms"><span>Terms of service<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="terms"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
-        <li><label class="r-check"><input type="checkbox" required data-doc-accept="dpa"><span>Data processing agreement<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="dpa"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
-        <li><label class="r-check"><input type="checkbox" required data-doc-accept="acceptable-use"><span>Acceptable use policy<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="acceptable-use"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
-        <li><label class="r-check"><input type="checkbox" required data-doc-accept="sub-processors"><span>Sub-processors, read<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="sub-processors"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
+        <li><label class="r-check"><input type="checkbox" required data-doc-accept="terms"><span data-i18n="terms_of_service">Terms of service<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="terms" data-i18n="read"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
+        <li><label class="r-check"><input type="checkbox" required data-doc-accept="dpa"><span data-i18n="data_processing_agreement">Data processing agreement<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="dpa" data-i18n="read"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
+        <li><label class="r-check"><input type="checkbox" required data-doc-accept="acceptable-use"><span data-i18n="acceptable_use_policy">Acceptable use policy<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="acceptable-use" data-i18n="read"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
+        <li><label class="r-check"><input type="checkbox" required data-doc-accept="sub-processors"><span data-i18n="sub_processors_read">Sub-processors, read<small>2026-12</small></span></label><button class="ob-link ob-link--sm" type="button" data-doc="sub-processors" data-i18n="read"><svg class="ob-i ob-i--sm"><use href="#i-doc"/></svg>Read</button></li>
       </ul>
-      <p class="ob-hint" id="ob-dpa-copy">Need a signed DPA? <button class="ob-link ob-link--sm" type="button" data-open="dlg-signed">Ask for a copy to sign</button></p>
+      <p class="ob-hint" id="ob-dpa-copy" data-i18n="need_a_signed_dpa">Need a signed DPA? <button class="ob-link ob-link--sm" type="button" data-open="dlg-signed" data-i18n="ask_for_a_copy_to_sign">Ask for a copy to sign</button></p>
       <div class="ob-grid-2 ob-sign">
-        <div class="r-field"><label class="r-label" for="ob-role">Your role</label><input class="r-input" id="ob-role" value="Programme lead" required autocomplete="organization-title"><p class="r-error">Fill in your role.</p></div>
-        <label class="r-check"><input type="checkbox" required id="ob-authority"><span>I may accept these for <span data-org>Example Clinic</span></span></label>
+        <div class="r-field"><label class="r-label" for="ob-role" data-i18n="your_role">Your role</label><input class="r-input" id="ob-role" value="Programme lead" data-i18n-attr="value:programme_lead" required autocomplete="organization-title"><p class="r-error" data-i18n="fill_in_your_role">Fill in your role.</p></div>
+        <label class="r-check"><input type="checkbox" required id="ob-authority"><span data-i18n="i_may_accept_these_for">I may accept these for <span data-org>Example Clinic</span></span></label>
       </div>
-      <button class="ob-link ob-link--sm" type="button" data-open="dlg-invite"><svg class="ob-i ob-i--sm"><use href="#i-user-plus"/></svg>Someone else signs? Invite them</button>
+      <button class="ob-link ob-link--sm" type="button" data-open="dlg-invite" data-i18n="someone_else_signs_invite_them"><svg class="ob-i ob-i--sm"><use href="#i-user-plus"/></svg>Someone else signs? Invite them</button>
     </fieldset>
 
     <div class="ob-actions">
-      <button class="ob-link" type="button" data-back><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
-      <button class="r-btn" type="submit">Confirm and send <svg class="ob-i"><use href="#i-check"/></svg></button>
+      <button class="ob-link" type="button" data-back data-i18n="back"><svg class="ob-i"><use href="#i-arrow-left"/></svg>Back</button>
+      <button class="r-btn" type="submit" data-i18n="confirm_and_send">Confirm and send <svg class="ob-i"><use href="#i-check"/></svg></button>
     </div>
     <p class="ob-msg" id="ob-send-msg" role="status"></p>
   </form>
 
   <!-- Done -->
   <section class="ob-step" id="step-done" hidden>
-    <h1 class="ob-h1" id="h-done" tabindex="-1">All set. <span class="r-under">Over to us.</span></h1>
-    <p class="ob-sent"><span class="ob-tag ob-tag--ok" id="ob-sent-tag"><svg class="ob-i ob-i--sm"><use href="#i-check"/></svg>Sent</span><span id="ob-sent-text"></span></p>
+    <h1 class="ob-h1" id="h-done" tabindex="-1" data-i18n="all_set">All set. <span class="r-under" data-i18n="over_to_us">Over to us.</span></h1>
+    <p class="ob-sent"><span class="ob-tag ob-tag--ok" id="ob-sent-tag" data-i18n="sent"><svg class="ob-i ob-i--sm"><use href="#i-check"/></svg>Sent</span><span id="ob-sent-text"></span></p>
     <ol class="ob-next">
-      <li><svg class="ob-i ob-i--lg"><use href="#i-shield"/></svg><strong>We check</strong><small>2 working days</small></li>
-      <li><svg class="ob-i ob-i--lg"><use href="#i-spark"/></svg><strong>Rudi trains</strong><small>1–2 weeks</small></li>
-      <li><svg class="ob-i ob-i--lg"><use href="#i-users"/></svg><strong>You test</strong><small>1 week</small></li>
-      <li><svg class="ob-i ob-i--lg"><use href="#i-flag"/></svg><strong>Launch</strong><small>A day you pick</small></li>
+      <li><svg class="ob-i ob-i--lg"><use href="#i-shield"/></svg><strong data-i18n="we_check">We check</strong><small data-i18n="2_working_days">2 working days</small></li>
+      <li><svg class="ob-i ob-i--lg"><use href="#i-spark"/></svg><strong data-i18n="rudi_trains">Rudi trains</strong><small data-i18n="1_2_weeks">1–2 weeks</small></li>
+      <li><svg class="ob-i ob-i--lg"><use href="#i-users"/></svg><strong data-i18n="you_test">You test</strong><small data-i18n="1_week">1 week</small></li>
+      <li><svg class="ob-i ob-i--lg"><use href="#i-flag"/></svg><strong data-i18n="launch">Launch</strong><small data-i18n="a_day_you_pick">A day you pick</small></li>
     </ol>
-    <h2 class="ob-h2">Your choices</h2>
+    <h2 class="ob-h2" data-i18n="your_choices">Your choices</h2>
     <dl class="ob-summary" id="ob-summary"></dl>
-    <button class="ob-link" type="button" id="ob-print"><svg class="ob-i"><use href="#i-print"/></svg>Print or save as PDF</button>
+    <button class="ob-link" type="button" id="ob-print" data-i18n="print_or_save_as_pdf"><svg class="ob-i"><use href="#i-print"/></svg>Print or save as PDF</button>
   </section>
 
   <p class="ob-toast" id="ob-status" role="status" hidden></p>
 </main>
 
 <footer class="ob-foot">
-  <div class="ob-wrap">Questions? Reply to your invitation e-mail. · <a href="https://meetrudi.eu/en">meetrudi.eu</a></div>
+  <div class="ob-wrap" data-i18n="questions_reply_to_your_invitation_e">Questions? Reply to your invitation e-mail. · <a href="https://meetrudi.eu/en">meetrudi.eu</a></div>
 </footer>
 
 <!-- Ask for a change to the agreed character -->
 <dialog class="ob-dialog" id="dlg-change" aria-labelledby="dlg-change-h">
   <form method="dialog">
-    <h2 id="dlg-change-h">What should be different?</h2>
-    <p>Carry on with the other steps meanwhile. We reply within two working days; if it touches what your participants agree to, we pause the launch and work it out with you first.</p>
+    <h2 id="dlg-change-h" data-i18n="what_should_be_different">What should be different?</h2>
+    <p data-i18n="carry_on_with_the_other_steps">Carry on with the other steps meanwhile. We reply within two working days; if it touches what your participants agree to, we pause the launch and work it out with you first.</p>
     <div class="r-field">
-      <label class="r-visually-hidden" for="ob-change-text">Your request</label>
+      <label class="r-visually-hidden" for="ob-change-text" data-i18n="your_request">Your request</label>
       <textarea class="r-textarea" id="ob-change-text" required maxlength="2000" rows="4"></textarea>
-      <p class="r-error">Tell us in a few words.</p>
+      <p class="r-error" data-i18n="tell_us_in_a_few_words">Tell us in a few words.</p>
     </div>
     <div class="ob-actions">
-      <button class="ob-link" type="submit" value="cancel" formnovalidate>Cancel</button>
-      <button class="r-btn" type="submit" value="send">Send to the Rudi team</button>
+      <button class="ob-link" type="submit" value="cancel" formnovalidate data-i18n="cancel">Cancel</button>
+      <button class="r-btn" type="submit" value="send" data-i18n="send_to_the_rudi_team">Send to the Rudi team</button>
     </div>
   </form>
 </dialog>
@@ -440,24 +459,24 @@
     <h2 id="dlg-doc-h"></h2>
     <p class="ob-hint" id="dlg-doc-meta"></p>
     <ul class="r-leaf-list" id="dlg-doc-points"></ul>
-    <p class="ob-hint">Mock-up: a summary. The full text opens here in the live zone.</p>
-    <div class="ob-actions"><span></span><button class="r-btn" type="submit" value="close">Close</button></div>
+    <p class="ob-hint" data-i18n="mock_up_a_summary_the_full">Mock-up: a summary. The full text opens here in the live zone.</p>
+    <div class="ob-actions"><span></span><button class="r-btn" type="submit" value="close" data-i18n="close">Close</button></div>
   </form>
 </dialog>
 
 <!-- A nudge of their own -->
 <dialog class="ob-dialog" id="dlg-nudge" aria-labelledby="dlg-nudge-h">
   <form method="dialog">
-    <h2 id="dlg-nudge-h">Your own nudge <span id="ob-own-nudge-lang"></span></h2>
-    <p>Our team checks it, then Meta approves it, usually within a day.</p>
+    <h2 id="dlg-nudge-h" data-i18n="your_own_nudge">Your own nudge <span id="ob-own-nudge-lang"></span></h2>
+    <p data-i18n="our_team_checks_it_then_meta">Our team checks it, then Meta approves it, usually within a day.</p>
     <div class="r-field">
-      <label class="r-visually-hidden" for="ob-own-nudge-text">Your nudge</label>
+      <label class="r-visually-hidden" for="ob-own-nudge-text" data-i18n="your_nudge">Your nudge</label>
       <textarea class="r-textarea" id="ob-own-nudge-text" required maxlength="400" rows="3"></textarea>
-      <p class="r-error">Write the nudge first.</p>
+      <p class="r-error" data-i18n="write_the_nudge_first">Write the nudge first.</p>
     </div>
     <div class="ob-actions">
-      <button class="ob-link" type="submit" value="cancel" formnovalidate>Cancel</button>
-      <button class="r-btn" type="submit" value="add">Add</button>
+      <button class="ob-link" type="submit" value="cancel" formnovalidate data-i18n="cancel">Cancel</button>
+      <button class="r-btn" type="submit" value="add" data-i18n="add">Add</button>
     </div>
   </form>
 </dialog>
@@ -465,16 +484,16 @@
 <!-- Invite a colleague -->
 <dialog class="ob-dialog" id="dlg-invite" aria-labelledby="dlg-invite-h">
   <form method="dialog">
-    <h2 id="dlg-invite-h">Invite a colleague.</h2>
-    <p>They see your choices and can accept the agreements.</p>
+    <h2 id="dlg-invite-h" data-i18n="invite_a_colleague">Invite a colleague.</h2>
+    <p data-i18n="they_see_your_choices_and_can">They see your choices and can accept the agreements.</p>
     <div class="r-field">
-      <label class="r-label" for="ob-invite-email">Their e-mail address</label>
+      <label class="r-label" for="ob-invite-email" data-i18n="their_e_mail_address">Their e-mail address</label>
       <input class="r-input" id="ob-invite-email" type="email" required autocomplete="off">
-      <p class="r-error">Fill in an e-mail address.</p>
+      <p class="r-error" data-i18n="fill_in_an_e_mail_address">Fill in an e-mail address.</p>
     </div>
     <div class="ob-actions">
-      <button class="ob-link" type="submit" value="cancel" formnovalidate>Cancel</button>
-      <button class="r-btn" type="submit" value="send">Send the invitation</button>
+      <button class="ob-link" type="submit" value="cancel" formnovalidate data-i18n="cancel">Cancel</button>
+      <button class="r-btn" type="submit" value="send" data-i18n="send_the_invitation">Send the invitation</button>
     </div>
   </form>
 </dialog>
@@ -482,16 +501,16 @@
 <!-- A DPA to sign outside the zone -->
 <dialog class="ob-dialog" id="dlg-signed" aria-labelledby="dlg-signed-h">
   <form method="dialog">
-    <h2 id="dlg-signed-h">A DPA to sign.</h2>
-    <p>We e-mail it as a PDF to whoever signs. Finish the rest here; Rudi starts training once it is back.</p>
+    <h2 id="dlg-signed-h" data-i18n="a_dpa_to_sign">A DPA to sign.</h2>
+    <p data-i18n="we_e_mail_it_as_a">We e-mail it as a PDF to whoever signs. Finish the rest here; Rudi starts training once it is back.</p>
     <div class="r-field">
-      <label class="r-label" for="ob-signer-email">E-mail of the person who signs</label>
+      <label class="r-label" for="ob-signer-email" data-i18n="e_mail_of_the_person_who">E-mail of the person who signs</label>
       <input class="r-input" id="ob-signer-email" type="email" required autocomplete="off">
-      <p class="r-error">Fill in an e-mail address.</p>
+      <p class="r-error" data-i18n="fill_in_an_e_mail_address">Fill in an e-mail address.</p>
     </div>
     <div class="ob-actions">
-      <button class="ob-link" type="submit" value="cancel" formnovalidate>Cancel</button>
-      <button class="r-btn" type="submit" value="send">Send it to sign</button>
+      <button class="ob-link" type="submit" value="cancel" formnovalidate data-i18n="cancel">Cancel</button>
+      <button class="r-btn" type="submit" value="send" data-i18n="send_it_to_sign">Send it to sign</button>
     </div>
   </form>
 </dialog>

@@ -214,10 +214,27 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
   `meetrudi-internal-prod-welcome-zone`, its Function URL in the page's `rudi-samples` meta tag)
   for a sample when someone presses play, and plays it from memory; the bucket stays private.
   The line-up is `services/welcome-zone/src/voices.json`, the seed for `registry_voices`.
+- **Texts and languages** (2026-12-14). The zone is in English, Dutch, French and German. Its
+  texts are catalogues beside the page, `web/onboarding/i18n/{en,nl,fr,de}.js`, same-origin
+  files the CSP allows (`script-src 'self'`); `en.js` is the source, and the other three carry
+  its keys in the same order with the same `{placeholders}`
+  (`services/welcome-zone/tests/test_zone_texts.py` holds them alike and checks that every key the
+  page and its script use exists). The page marks its texts with `data-i18n` (an element's text;
+  `{0}`, `{1}` place its child elements, such as the tenant's name in a sentence) and
+  `data-i18n-attr` (an attribute); the script asks `tr(key, vars)`. Dates, times, weekday names,
+  language names in a sentence and lists come from the browser's `Intl` in the language's locale
+  (en-GB, nl-BE, fr-BE, de-DE). What stays in its own language: the language tiles, tabs and
+  voice groups (each language by its own name), and the phrase library's first messages and
+  nudges (they are the texts Rudi sends). The zone opens in the request's language (the
+  `rudi-lang` meta tag, set by `build_pages.py --lang`); `?lang=` in the address and the toggle
+  in the header change it, kept for the tab. What is sent (`answers()`) is the same in every
+  language. Dutch, French and German were translated without a native speaker's review
+  (published, review to follow: §8).
 - View the mock-up locally: `python -m http.server 8771 --bind 127.0.0.1 --directory web`, then
-  open `http://127.0.0.1:8771/onboarding/index.html`.
-- Pages copy: `python web/onboarding/build_pages.py --slug healthiest --name "Healthiest"` builds
-  `site/onboarding/healthiest/` (the default), with `rudi-org` and `rudi-slug` set. Its CSP
+  open `http://127.0.0.1:8771/onboarding/index.html` (`?lang=nl` for Dutch).
+- Pages copy: `python web/onboarding/build_pages.py --slug healthiest --name "Healthiest" --lang en`
+  builds `site/onboarding/healthiest/` (the default), with `rudi-org`, `rudi-slug` and
+  `rudi-lang` set and the catalogues in `static/i18n/`. Its CSP
   allows the page's own files, the zone's service origin (samples, the way in, sending) and
   `blob:` audio, nothing else; the build fails if the copy lacks its slug or the CSP that
   origin. It goes live when `site/` reaches main. A tenant's invitation links to its own copy,
@@ -246,8 +263,10 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
 6. **Video:** record the real launch video (with chapters and a text version) in place of the
    placeholder. Voice samples are done (§7); a new voice needs a row in `voices.json` and
    `python services/welcome-zone/record_voice_samples.py --only <voice_key>`.
-7. **The zone's own strings:** move into the i18n catalogue; the zone itself in Dutch, French and
-   German.
+7. **The zone's own strings:** done (§7, texts and languages). Still to do: a native speaker's
+   review of nl.js, fr.js and de.js (each file's header names its register and terms); the
+   launch video in each language (§8 item 6); the cockpit naming the request's language when it
+   builds a tenant's copy (`--lang`) once copies are built per tenant by a service.
 8. **The service behind it:** `services/welcome-zone` plays the samples, checks the way in,
    keeps the unsent answers per step ("Finish later", §3) and stores the sent answers in S3 (§7).
    The cockpit copies the case into `onboarding_cases` and `billing_accounts` through
