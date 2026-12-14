@@ -58,7 +58,7 @@ from rudi_platform.memory.escalation_index import (
     EscalationConflict,
     EscalationError,
 )
-from rudi_platform.naming import platform_s3_key
+from rudi_platform.naming import platform_s3_key, tenant_s3_key
 from s3docs import Conflict, Docs
 
 ALERTS_STATE_KEY = platform_s3_key("cockpit", "ops", "alerts.json")
@@ -142,6 +142,11 @@ LOCKED_NOTE = (
 )
 _UID = re.compile(r"[A-Za-z0-9_\-]{1,80}")
 # A welcome-zone submission's S3 key, kept in the audit trail (ids and paths only).
+def welcome_draft_key(slug: str) -> str:
+    """Where the welcome-zone service keeps a tenant's unsent answers ("Finish later")."""
+    return tenant_s3_key(slug, "onboarding", "draft.json")
+
+
 _SUBMISSION_KEY = re.compile(r"[A-Za-z0-9/_.=:+\-]{1,300}")
 
 
@@ -190,9 +195,13 @@ class Cockpit:
         notify_cc: str | list[str] = "",
         edge_invoke: Any = None,
         self_invoke: Any = None,
+        backbone: Any = None,
     ) -> None:
         self.docs = docs
         self.accounts = accounts
+        # The PlanetScale copy of the registry, the welcome zone's case and the libraries
+        # (backbone.py, migration 0005). None or off: S3 only, as before.
+        self.backbone = backbone
         # Onboarding invitations (onboarding.py): for now all to the team's own address.
         self.invite_to = invite_to
         self.onboarding_url = onboarding_url or ONBOARDING_URL
@@ -205,6 +214,8 @@ class Cockpit:
         self.release = release
         self.audit = Audit(docs, clock)
         self.registry = Registry(docs, clock)
+        if backbone is not None and backbone.enabled:
+            self.registry.on_stage = backbone.stage_moved
         self.money = Money(docs, clock)
         self.prospects = Prospects(docs, clock)
         # Escalations a tenant's Rudi recorded (escalations.py): counted, listed and moved on.
@@ -927,6 +938,23 @@ class Cockpit:
                 ),
                 None,
             )
+        # How far the tenant got in its welcome zone ("Finish later"): steps only, no answer.
+        draft = self.docs.read(welcome_draft_key(t["slug"])) if t.get("request_id") else None
+        out["welcome_draft"] = (
+            {
+                "saved_at": str(draft.get("saved_at") or ""),
+                "current": str(draft.get("current") or ""),
+                "saved": [str(s) for s in draft.get("saved") or []],
+            }
+            if isinstance(draft, dict)
+            else None
+        )
+        # What PlanetScale holds for this tenant (backbone.py): its row, case, billing account.
+        out["database"] = (
+            self.backbone.tenant_view(t, self._can(me, "money.read"))
+            if self.backbone is not None and self.backbone.enabled
+            else {"enabled": False}
+        )
         return out
 
     def _tenant(self, ref: str) -> dict[str, Any]:
@@ -1441,6 +1469,11 @@ class Cockpit:
             "quotas": self.aws.quotas(),
             "stacks": self.aws.stacks(),
             "release": self.release,
+            # The PlanetScale copy (backbone.py): what the last writes and syncs did.
+            "backbone": (
+                self.backbone.status() if self.backbone is not None else {"enabled": False}
+            ),
+            "can_sync": self._can(me, "platform.manage"),
         }
 
     # ================================================================== actions
@@ -1826,6 +1859,39 @@ class Cockpit:
         )
         return ok
 
+    def onboarding_progress(self, slug: str, email: str, draft_key: str) -> dict[str, Any]:
+        """The tenant saved a step of its welcome zone ({"onboarding_progress": ...}, sent
+        asynchronously by the welcome-zone service after it stored the draft in S3). With the
+        right address, the draft's progress goes to the case row. Answers ids and outcome only."""
+        found = self._welcome_tenant(slug, email)
+        if found is None:
+            print(f"onboarding.progress refused slug={_log_slug(slug)}")
+            return {"ok": False}
+        t, _r = found
+        key = str(draft_key or "").strip()
+        if key != welcome_draft_key(t["slug"]):
+            return {"ok": False, "why": "no_draft"}
+        draft = self.docs.read(key)
+        if not isinstance(draft, dict) or draft.get("slug") != t["slug"]:
+            return {"ok": False, "why": "no_draft"}
+        outcome = (
+            self.backbone.write_progress(t, draft)
+            if self.backbone is not None and self.backbone.enabled
+            else "off"
+        )
+        self.audit.add(
+            None,
+            "onboarding.progress",
+            tenant_id=t["id"],
+            target=t["id"],
+            decision={
+                "current": str(draft.get("current") or ""),
+                "saved": [str(s) for s in draft.get("saved") or []][:6],
+                "backbone": outcome,
+            },
+        )
+        return {"ok": True, "backbone": outcome}
+
     def onboarding_complete(
         self, slug: str, email: str, submission: str, submitted_at: str
     ) -> dict[str, Any]:
@@ -1885,6 +1951,7 @@ class Cockpit:
             link=cockpit_link(self.link, t["slug"]),
         )
         key = str(submission or "").strip()
+        case = self._case_to_backbone(t, key)
         self.audit.add(
             None,
             "onboarding.complete",
@@ -1894,6 +1961,7 @@ class Cockpit:
                 "slug": t["slug"],
                 "request": r["id"],
                 "submission": key if _SUBMISSION_KEY.fullmatch(key) else "",
+                "backbone": case,
                 "moved": moved,
                 "from": before,
                 "stage": stage,
@@ -1918,6 +1986,79 @@ class Cockpit:
         if auto is not None:
             out["enabling"] = auto
         return out
+
+    def _case_to_backbone(self, t: dict[str, Any], key: str) -> str:
+        """The sent welcome zone, read back from S3 (the record), into onboarding_cases and
+        billing_accounts. Answers the outcome word; never fails the send."""
+        if self.backbone is None or not self.backbone.enabled:
+            return "off"
+        folder = tenant_s3_key(t["slug"], "onboarding", "submissions") + "/"
+        if not _SUBMISSION_KEY.fullmatch(key) or not key.startswith(folder):
+            return "no_submission"
+        try:
+            envelope = self.docs.read(key)
+        except Exception as e:  # noqa: BLE001
+            print(f"backbone.case unreadable tenant={t['id']} error={type(e).__name__}")
+            return "unreadable"
+        if not isinstance(envelope, dict) or envelope.get("slug") != t["slug"]:
+            return "no_submission"
+        return str(self.backbone.write_case(t, envelope).get("case"))
+
+    def sync_backbone(self, actor: dict[str, Any] | None) -> dict[str, Any]:
+        """Every tenant's stage and the shared libraries into PlanetScale: after each deploy
+        ({"backbone_sync": true}) and from the Platform page. Counts and reasons only."""
+        if self.backbone is None or not self.backbone.enabled:
+            return {"ok": False, "why": "off"}
+        from backbone import library_sources
+        from catalogue import DATA_DIR
+
+        tenants = self.backbone.backfill(self.registry.tenants())
+        try:
+            voices, library = library_sources(DATA_DIR)
+        except (OSError, ValueError) as e:
+            libraries: dict[str, Any] = {"error": type(e).__name__}
+        else:
+            libraries = self.backbone.sync_libraries(voices, library)
+        check = self.backbone.check()
+        out = {
+            "ok": "error" not in tenants
+            and "error" not in libraries
+            and bool(check.get("ok")),
+            "tenants": tenants,
+            "voices": libraries.get("voices"),
+            "phrases": libraries.get("phrases"),
+            "check": check,
+            **({"error": libraries["error"]} if "error" in libraries else {}),
+        }
+        self.audit.add(
+            actor,
+            "backbone.sync",
+            decision={
+                "tenants": tenants.get("written", 0),
+                "tenants_skipped": len(tenants.get("skipped") or []),
+                "voices": (libraries.get("voices") or {}).get("written", 0),
+                "phrases": (libraries.get("phrases") or {}).get("written", 0),
+                "ok": out["ok"],
+            },
+        )
+        return out
+
+    def a_backbone_sync(self, me: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
+        self._need(me, "platform.manage")
+        out = self.sync_backbone(me)
+        if out.get("why") == "off":
+            raise BadRequest("The platform database is not configured for this cockpit.", 409)
+        t = out["tenants"]
+        return {
+            "ok": True,
+            "result": out,
+            "toast": "Platform database: {} tenants, {} voices, {} phrases written{}".format(
+                t.get("written", 0),
+                (out.get("voices") or {}).get("written", 0),
+                (out.get("phrases") or {}).get("written", 0),
+                "" if out["ok"] else "; some were skipped, see the Platform page",
+            ),
+        }
 
     def run_enable_auto(self, slug: str, submission: str) -> dict[str, Any]:
         """{"enable_auto": {"slug", "submission"}}: the automatic run this function started for

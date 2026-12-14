@@ -258,9 +258,10 @@ class Load(unittest.TestCase):
 
 
 class MemoryTransport(Transport):
-    """The scripted model, with the short-term memory's reflections (Healthiest composes the
-    Memory pack; they run beside the reply) answered apart: "nothing new", kept in
-    `reflections`, so `calls` and `replies` are the replies' alone."""
+    """The scripted model. Healthiest composes the Memory pack, whose reflection runs in the
+    background memory job (decision #56), never in a turn: one that reaches the model anyway is
+    answered "nothing new" and kept in `reflections` (the smoke turns expect none), so `calls`
+    and `replies` are the replies' alone."""
 
     def __init__(self):
         super().__init__()
@@ -357,6 +358,7 @@ class SmokeTurns(unittest.TestCase):
         self.assertIn(healthiest.CARE_TEAM, o.system)
         self.assertIn("between 20:00 and 09:00", o.system)
         self.assertNotIn("21:30", o.system)
+        self.assertEqual(self.transport.reflections, [])  # no memory work in a turn
 
     def test_a_dutch_turn(self):
         reply = "Goed bezig! Wat is een kleine stap die je deze week wil zetten?"

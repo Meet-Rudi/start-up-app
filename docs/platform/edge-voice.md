@@ -102,6 +102,13 @@ freeze.
   **The opening says that Rudi is an AI:** the catalogue's `call_disclosure` goes before the
   model's greeting unless the greeting already says it ("Even voor de duidelijkheid: ik ben Rudi,
   een AI-assistent, geen mens. Hallo, hoe gaat het?").
+- **Memory (decision #56):** setup reads the person's `memory.json` once (the short-term user
+  memory's record; without one, a version 1 record in the WhatsApp state), masks its facts and
+  hot lines again with the call's vault, and seeds the opening with it, so every turn has it
+  without a fetch. No memory work happens during the call. What the person and Rudi said is
+  gathered turn by turn (`extra["call"]["said"]`, de-identified) and handed to the memory job
+  once, when the call is over (edge.md §5, Memory jobs), on the WhatsApp edge's inbound queue
+  (`INBOUND_QUEUE_URL`). A call where the person said nothing hands nothing over.
 - **No second introduction** (checkpoint 3): once the opening was said, the call's memory says
   the disclosure was given (`disclosed`, the field of `call-opening-and-greeting`). Before, the
   edge left it unset, so on the first reply that skill still told the model "you have not yet

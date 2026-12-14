@@ -43,7 +43,12 @@ One call, as CM's (services/call/src/ws.py) with the tenant's clone:
       failure one failed turn: "say that again"; two in a row, or a failed opening: the
               operational-pause line and hang up (the attempt's outcome is "ours", not a check-in)
     end       the vault and the call brief are dropped; a connected call marks the WhatsApp
-              contact (extra["voice"]) so it counts as one of the week's check-ins
+              contact (extra["voice"]) so it counts as one of the week's check-ins; what was
+              said (de-identified, gathered turn by turn) goes to the memory job, once
+              (memory_jobs.py, decision #56)
+
+The person's hot memory (memory.json, the short-term user memory's record) is loaded once, when
+the call is set up, so every turn has it without a fetch; no memory work happens during the call.
 
 Logs are JSON lines with ids, labels, counts and timings; never a number, a name or anything
 said (CLAUDE.md §5). Handles given to the admin are never logged.
@@ -55,6 +60,7 @@ import copy
 import dataclasses
 import datetime
 import functools
+import hashlib
 import json
 import logging
 import re
@@ -70,7 +76,7 @@ from ..gateway import AIError, AllRateLimited
 from ..ids import Cat, is_id, new_id, pseudonym_id
 from ..memory.state import ConversationState, from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
-from . import escalation, forget, mirror_replay
+from . import escalation, forget, memory_jobs, mirror_replay
 from . import get_to_know as gtk
 from .contracts import (
     CHANNEL_WHATSAPP,
@@ -183,12 +189,10 @@ CALL_STAGES = ("goal", "commit", "committed")
 # The memory field of the short-term user memory skill (short-term-user-memory), read from the
 # WhatsApp conversation at call start.
 USER_MEMORY = "user_memory"
-# A call's end not yet handed to the chat this long after it ended is handed over by the placer
-# (finish hands it over at once; this is the catch-up when the queue refused the job).
+# A get-to-know call's end not yet handed to the chat this long after it ended is handed over by
+# the placer (finish hands it over at once; this is the catch-up when the queue refused the job).
 FOLLOW_UP_GRACE = datetime.timedelta(minutes=5)
-# The call's de-identified words kept for the chat (the transcript the memory reflects on).
-TRANSCRIPT_KEEP = 80
-HANDOFF = gtk.HANDOFF  # the voice contact's extra key the transcript waits in for the chat
+HANDOFF = gtk.HANDOFF  # the voice contact's extra key a get-to-know call's answers wait in
 
 # The opening says that Rudi is an AI. The call skill (call-opening-and-greeting) asks the model
 # to say it on its first reply unless the call's memory says it was given (DISCLOSED); without
@@ -321,18 +325,6 @@ def _drop_reintroduction_from_last_reply(state: Any, persona: str) -> None:
         history[-1]["content"] = drop_reintroduction(content, persona)
 
 
-def _heard(progress: dict[str, Any], entry: Mapping[str, Any]) -> None:
-    """Add one de-identified entry to the call's transcript (the last TRANSCRIPT_KEEP): what
-    the chat's memory reflects on once the call is over. Never the restored text."""
-    content = str(entry.get("content") or "").strip()
-    if not content or entry.get("role") not in ("user", "assistant"):
-        return
-    kept = [e for e in progress.get("transcript") or [] if isinstance(e, Mapping)]
-    kept.append({"role": str(entry["role"]), "content": content,
-                 "at": str(entry.get("at") or "")})  # fmt: skip
-    progress["transcript"] = kept[-TRANSCRIPT_KEEP:]
-
-
 def _ok(body: str = "") -> dict[str, Any]:
     return {"statusCode": 200, "body": body}
 
@@ -446,6 +438,7 @@ class VoiceService:
         twilio: Any,
         relay: Any,
         ses: Any = None,
+        sqs: Any = None,
         database: Callable[[], Any] | None = None,
         records_factory: Callable[[TenantRuntime], VoiceRecords] | None = None,
         engine_factory: Callable[[Any, Any, list[Any]], Any] | None = None,
@@ -454,13 +447,8 @@ class VoiceService:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         budget_s: float = PLACER_BUDGET_S,
-        sqs: Any = None,
-        queue_url: str = "",
     ) -> None:
         self.config = config
-        # The WhatsApp edge's FIFO queue: what a call means for the chat (call_event jobs).
-        self.sqs = sqs
-        self.queue_url = queue_url
         self.voice = voice
         self.routes = routes
         self.tenant_config = tenant_config
@@ -469,6 +457,9 @@ class VoiceService:
         self.twilio = twilio
         self.relay_out = relay
         self.ses = ses
+        # The WhatsApp edge's FIFO inbound queue (config.queue_url): the memory job, and what a
+        # get-to-know call means for the chat (call_event jobs).
+        self.sqs = sqs
         self.database = database
         self._make_records = records_factory or self._default_records
         self._make_engine = engine_factory
@@ -515,9 +506,8 @@ class VoiceService:
             ),
             relay=ApiGatewayRelay(relay_client) if relay_client is not None else None,
             ses=clients.ses,
-            database=database,
             sqs=clients.sqs,
-            queue_url=config.queue_url,  # INBOUND_QUEUE_URL, the edge stack's export
+            database=database,
         )
 
     # --------------------------------------------------------------------------- per tenant
@@ -853,10 +843,11 @@ class VoiceService:
     def _follow_up(
         self, rt: TenantRuntime, records: VoiceRecords, attempt: CallAttempt
     ) -> None:
-        """Tell the chat a call is over (call_event "ended"), once per attempt: a connected
-        call teaches the chat's memory; a get-to-know try moves the chat on. The attempt's
-        `followed_up` is claimed first and given back when the queue refuses the job."""
-        if attempt.synthetic or not (attempt.counts or attempt.kind == GET_TO_KNOW):
+        """Tell the chat a get-to-know try is over (call_event "ended"), once per attempt: its
+        answers, the next stage or a missed-call line. (What any call taught goes to the memory
+        job from finish: decision #56.) The attempt's `followed_up` is claimed first and given
+        back when the queue refuses the job."""
+        if attempt.synthetic or attempt.kind != GET_TO_KNOW:
             return
         stamp = iso(self.clock())
 
@@ -905,14 +896,14 @@ class VoiceService:
         never races their messages). Ids and labels only."""
         if gtk.synthetic(whatsapp.handle):
             return False
-        if self.sqs is None or not self.queue_url:
+        if self.sqs is None or not self.config.queue_url:
             log_event(log, "call_event_not_queued", level=logging.WARNING, tenant=rt.slug,
                       user=whatsapp.user_id, attempt=attempt.id, call_event=event)  # fmt: skip
             return False
         body = gtk.call_event(rt.slug, whatsapp.user_id, attempt.name, event)
         try:
             self.sqs.send_message(
-                QueueUrl=self.queue_url,
+                QueueUrl=self.config.queue_url,
                 MessageBody=json.dumps(body),
                 MessageGroupId=group_id(rt.settings.sender, whatsapp.handle),
                 MessageDeduplicationId=f"{attempt.id}-{event}",
@@ -1108,15 +1099,28 @@ class VoiceService:
         return {**config, "notes": " ".join(n for n in notes if n)}
 
     @staticmethod
+    def _memory_record(rt: TenantRuntime, user_id: str) -> dict[str, Any] | None:
+        """The person's memory record (memory.json), read once as the call is set up; None when
+        there is none or it cannot be read (the call goes on without it)."""
+        try:
+            return memory_jobs.load_record(rt, user_id)
+        except Exception as e:  # noqa: BLE001 - never hold up a ringing call for memory
+            log_event(log, "memory_unreadable", level=logging.WARNING, tenant=rt.slug,
+                      user=user_id, error=type(e).__name__)  # fmt: skip
+            return None
+
+    @staticmethod
     def _seed_memory(
         state: ConversationState,
         whatsapp: Contact | None,
         vault: AliasVault,
         detector: Any,
         language: str,
+        record: Mapping[str, Any] | None = None,
     ) -> None:
         """What the check-in follows up (goal, step, when agreed), from WhatsApp: restored with
-        WhatsApp's vault, masked again with the call's."""
+        WhatsApp's vault, masked again with the call's; and the person's hot memory (memory.json;
+        without one, a version 1 record in the WhatsApp state)."""
         if whatsapp is None:
             return
         flat = whatsapp.state if isinstance(whatsapp.state, Mapping) else {}
@@ -1133,15 +1137,19 @@ class VoiceService:
             if isinstance(value, str) and value:
                 state.memory[name] = value
         # The short-term user memory (skill short-term-user-memory): the call reads what the
-        # WhatsApp conversation learned about the person. Its facts carry no names, but each
+        # chats and earlier calls taught. Its facts and hot lines carry no names, but each
         # text goes through the same restore-and-mask as the goal, in case one slipped in.
-        sheet = flat.get(USER_MEMORY)
+        sheet = record if record is not None else flat.get(USER_MEMORY)
         if isinstance(sheet, Mapping) and isinstance(sheet.get("facts"), list):
             copied = copy.deepcopy(dict(sheet))
             for fact in copied["facts"]:
                 if isinstance(fact, dict) and isinstance(fact.get("text"), str):
                     restored = restore_outbound(wa_vault, fact["text"], fallback="")
                     fact["text"] = scrub_inbound(vault, restored, detector, language)[0]
+            for line in copied.get("hot") or []:
+                if isinstance(line, dict) and isinstance(line.get("line"), str):
+                    restored = restore_outbound(wa_vault, line["line"], fallback="")
+                    line["line"] = scrub_inbound(vault, restored, detector, language)[0]
             state.memory[USER_MEMORY] = copied
 
     @staticmethod
@@ -1295,7 +1303,16 @@ class VoiceService:
             for name in AliasVault.from_dict(whatsapp.vault).mapping:
                 vault.alias_for(name)
         # The person's language is known before anyone speaks: the opening is in it.
-        extra = {"greet_locale": locale} if accepts(engine.open, "greet_locale") else {}
+        extra: dict[str, Any] = (
+            {"greet_locale": locale} if accepts(engine.open, "greet_locale") else {}
+        )
+        # What the call knows from the start (the goal from WhatsApp, the hot memory), in the
+        # call's vault, so the opening already sees it.
+        record = self._memory_record(rt, call.user_id)
+        seeded = ConversationState()
+        self._seed_memory(seeded, whatsapp, vault, engine.detector, locale, record)
+        if accepts(engine.open, "memory"):
+            extra["memory"] = seeded.memory
         started = self.monotonic()
         try:
             o = engine.open(
@@ -1317,7 +1334,12 @@ class VoiceService:
             self._abandon(call, voice, locale, reason)
             return TurnReport("opening", "failed", ended=True, end_reason=reason)
         latency = int((self.monotonic() - started) * 1000)
-        self._seed_memory(o.state, whatsapp, o.vault, engine.detector, locale)
+        if "memory" not in extra:
+            self._seed_memory(
+                o.state, whatsapp, o.vault, engine.detector, locale, record
+            )
+        # A get-to-know call: what the chat already learned, after the opening (which only
+        # greets), so the first turn does not ask it again.
         if attempt.kind == GET_TO_KNOW:
             self._seed_get_to_know(o.state, whatsapp, o.vault, engine.detector, locale)
         # The opening is the first thing the person hears (no welcomeGreeting): it says that
@@ -1343,8 +1365,6 @@ class VoiceService:
             progress["opening"] = "done"
             # When the opening was not said, the first reply adds the disclosure instead.
             progress["disclosed"] = bool(sent)
-            if sent and o.state.history:
-                _heard(progress, o.state.history[-1])
             contact.extra["call"] = progress
             contact.state = to_flat(o.state, schema)
             contact.vault = o.vault.to_dict()
@@ -1525,16 +1545,23 @@ class VoiceService:
             sent = False
         if ending:
             call.relay.send(call.connection_id, hang_up(ending))
+        said: list[dict[str, Any]] = []
+        if USER_MEMORY in schema:
+            stamp = timeline.stamp(now)
+            said.append({"role": "user", "content": o.masked_inbound, "at": stamp})
+            if o.reply_masked:
+                said.append(
+                    {"role": "assistant", "content": o.reply_masked, "at": stamp}
+                )
 
         def after(contact: Contact) -> None:
             progress = dict(contact.extra.get("call") or {})
             if progress.get("attempt") != call.name:
                 return
             progress.update(turns=seq, failures=0)
-            _heard(progress, {"role": "user", "content": masked, "at": timeline.stamp(now)})
-            if spoken:
-                _heard(progress, {"role": "assistant", "content": o.reply_masked,
-                                  "at": timeline.stamp(now)})  # fmt: skip
+            if said:  # for the memory job when the call is over (de-identified)
+                gathered = [*(progress.get("said") or []), *said]
+                progress["said"] = gathered[-memory_jobs.MAX_ENTRIES :]
             contact.extra["call"] = progress
             contact.state = to_flat(o.state, schema)
             contact.vault = o.vault.to_dict()
@@ -2062,9 +2089,10 @@ class VoiceService:
         rt: TenantRuntime | None = None,
         vs: VoiceSettings | None = None,
     ) -> CallAttempt | None:
-        """The attempt's end. The call's transcript (de-identified) and a get-to-know call's
-        answers wait on the voice contact (extra["handoff"]) for the chat; with the tenant's
-        runtime, a get-to-know try moves its booking on and the chat hears of the end."""
+        """The attempt's end. With the tenant's runtime: what the person said goes to the
+        memory job (_remember_call, decision #56); a get-to-know try moves its booking on, its
+        answers wait on the voice contact (extra["handoff"]) and the chat hears of the end (a
+        call_event job in their conversation's group, which writes the WhatsApp state)."""
         now = iso(self.clock())
 
         def close(data: dict[str, Any]) -> bool | None:
@@ -2086,29 +2114,41 @@ class VoiceService:
             user_id, name
         )
 
+        heard: dict[str, Any] = {}
+        get_to_know = attempt is not None and attempt.kind == GET_TO_KNOW
+
         def drop(contact: Contact) -> bool | None:
             progress = contact.extra.get("call")
             if not isinstance(progress, Mapping) or progress.get("attempt") != name:
                 return False
-            # What the chat takes over: the call's words and a get-to-know call's answers, both
-            # de-identified with the call's aliases (which end here), for the WhatsApp edge's
-            # call_event job; replaced by the next call's.
-            learned = gtk.field_of(contact.state)
-            contact.extra[HANDOFF] = {
-                "attempt": name,
-                "transcript": list(progress.get("transcript") or []),
-                gtk.FIELD: {
-                    "answers": gtk.clip_answers(learned.get("answers")),
-                    "skipped": [
-                        k for k in learned.get("skipped") or [] if isinstance(k, str)
-                    ],
-                },
-            }
+            # Only the finish that drops the call hands its words to the memory job: once.
+            heard.update(
+                said=list(progress.get("said") or []),
+                locale=contact.locale,
+                tz=contact.timezone,
+                persona_key=contact.persona_key,
+            )
+            if get_to_know:
+                # What the chat takes over from a get-to-know call: its answers, de-identified
+                # with the call's aliases (which end here), for the WhatsApp edge's call_event
+                # job; replaced by the next get-to-know call's.
+                learned = gtk.field_of(contact.state)
+                contact.extra[HANDOFF] = {
+                    "attempt": name,
+                    gtk.FIELD: {
+                        "answers": gtk.clip_answers(learned.get("answers")),
+                        "skipped": [
+                            k for k in learned.get("skipped") or [] if isinstance(k, str)
+                        ],
+                    },
+                }
             contact.extra.pop("call", None)
             contact.vault = {}  # nothing that maps an alias to a name outlives the call
             return None
 
         records.update_contact(user_id, drop)
+        if rt is not None and heard.get("said"):
+            self._remember_call(rt, user_id, name, heard)
         if attempt is not None and attempt.counts and attempt.answered_at:
             records.mark_call(user_id, attempt.answered_at)
         if attempt is not None:
@@ -2125,6 +2165,31 @@ class VoiceService:
                 log_event(log, "call_follow_up_failed", level=logging.ERROR,
                           user=user_id, error=type(e).__name__)  # fmt: skip
         return attempt
+
+    def _remember_call(
+        self, rt: TenantRuntime, user_id: str, name: str, heard: Mapping[str, Any]
+    ) -> None:
+        """The call's words to the memory job, now that it is over (fire and forget)."""
+        said = heard.get("said") or []
+        if not any(isinstance(e, Mapping) and e.get("role") == "user" for e in said):
+            return
+        body = memory_jobs.job_body(
+            rt.slug,
+            user_id,
+            CHANNEL_VOICE,
+            said,
+            locale=str(heard.get("locale") or ""),
+            tz=str(heard.get("tz") or ""),
+            persona_key=str(heard.get("persona_key") or ""),
+        )
+        dedup = "call-" + hashlib.sha256(name.encode("utf-8")).hexdigest()[:40]
+        try:
+            memory_jobs.enqueue(self.sqs, self.config.queue_url, body, dedup)
+            log_event(log, "memory_queued", tenant=rt.slug, user=user_id,
+                      channel=CHANNEL_VOICE, entries=len(body["entries"]))  # fmt: skip
+        except Exception as e:  # noqa: BLE001 - the call is over either way
+            log_event(log, "memory_enqueue_failed", level=logging.WARNING,
+                      tenant=rt.slug, user=user_id, error=type(e).__name__)  # fmt: skip
 
     # ------------------------------------------------------------------------- the socket
     def relay(self, event: Mapping[str, Any]) -> dict[str, Any]:

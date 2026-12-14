@@ -68,6 +68,8 @@ PERMISSIONS: dict[str, str] = {
     "accounts.manage": "Invite, lock and remove platform accounts",
     "audit.read": "Read and export the audit trail",
     "platform.read": "See the platform page",
+    "platform.manage": "Write the cockpit's records and the shared libraries to the platform "
+    "database",
     "enable.read": "See a tenant's Enable checklist",
     "enable.manage": "Apply a tenant's choices, submit its templates, issue test codes, run "
     "the smoke test",

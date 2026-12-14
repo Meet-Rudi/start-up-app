@@ -10,6 +10,9 @@ One public Function URL, no sign-in:
     GET  /voice-sample?voice=<key>  the voice's recorded sample, audio/wav
     POST /access  {"slug", "email"}             may this address open the tenant's zone?
     POST /submit  {"slug", "email", "answers"}  store the answers, then tell the cockpit
+    POST /save    {"slug", "email", "step", "current", "saved", "draft"}
+                                                "Finish later": keep the unsent answers
+    POST /draft   {"slug", "email"}             the unsent answers back, to carry on
 
 The line-up is voices.json, beside this file. A sample is a recorded call, stored in the EU data
 bucket under platform/voices/samples/{voice_key}.wav (an object of no tenant, conventions §2) by
@@ -73,6 +76,12 @@ CARD_NUMBER = re.compile(r"(?<!\w)(?:\d[ -]?){12,18}\d(?!\w)")
 CARD_REMOVED = "[card number removed]"
 LAST4 = re.compile(r"^\d{4}$")
 
+# The zone's six steps (web/onboarding/onboarding.js STEPS; onboarding_cases.current_step).
+STEP_KEYS = ("welcome", "character", "languages", "rhythm", "voice", "agreements")
+# Never kept in a draft: other people's addresses (the DPA signer, invited colleagues) and the
+# agreements' ticks, which are given fresh when the tenant sends (consent is never pre-ticked).
+DRAFT_DROPPED = frozenset({"dpaSigner", "invites", "docsAccepted", "authority"})
+
 _s3 = boto3.client("s3")
 _lambda: Any = None
 
@@ -91,6 +100,12 @@ def _load_voices() -> dict[str, dict[str, Any]]:
 def sample_key(voice_key: str) -> str:
     """Where a voice's sample lives in the data bucket."""
     return platform_s3_key("voices", "samples", f"{voice_key}.wav")
+
+
+def draft_key(slug: str) -> str:
+    """The tenant's unsent answers ("Finish later"): one draft per tenant, overwritten at each
+    saved step. The cockpit reads the same key (services/cockpit, welcome_draft_key)."""
+    return tenant_s3_key(slug, "onboarding", "draft.json")
 
 
 def submission_key(slug: str, stamp: str, submission_id: str) -> str:
@@ -223,6 +238,36 @@ def has_access(slug: str, email: str) -> bool:
     requested with (the cockpit knows). The one check every route uses; swap it here for a
     verified secret or a one-time code. Raises CockpitUnavailable when it cannot tell."""
     return _ask_cockpit("onboarding_access", {"slug": slug, "email": email})["ok"]
+
+
+def _lambda_notify(payload: dict[str, Any]) -> None:
+    """Tell the cockpit without waiting (InvocationType Event): a saved step must not wait for
+    the database copy."""
+    if _lambda is None:
+        _lambda_invoke_client()
+    _lambda.invoke(
+        FunctionName=COCKPIT_FUNCTION,
+        InvocationType="Event",
+        Payload=json.dumps(payload).encode("utf-8"),
+    )
+
+
+def _lambda_invoke_client() -> None:
+    global _lambda
+    from botocore.config import Config  # in Lambda's runtime; tests never get here
+
+    _lambda = boto3.client(
+        "lambda",
+        config=Config(
+            connect_timeout=5,
+            read_timeout=20,
+            retries={"total_max_attempts": 1, "mode": "standard"},
+        ),
+    )
+
+
+# Replaced in tests: takes the invoke payload; returns nothing (fire and forget).
+cockpit_notify: Callable[[dict[str, Any]], None] = _lambda_notify
 
 
 # ------------------------------------------------------------------------------- card data
@@ -399,6 +444,13 @@ def submit(event: dict[str, Any]) -> dict[str, Any]:
     if not done["ok"]:
         _log("submit.refused", slug=slug, stage="complete", id=submission_id)
         return _json(403, REFUSED)
+    try:  # the draft (if any) now says it was sent, so a return visit shows the summary
+        record = _read_draft(slug)
+        if record is not None:
+            record["sent_at"] = submitted_at
+            _put_draft(slug, record)
+    except Exception as e:  # noqa: BLE001 - the submission stands
+        _log("submit.draft_mark_failed", slug=slug, code=_error_code(e) or type(e).__name__)
     stage = done.get("stage")
     moved = done.get("moved") is True
     _log(
@@ -415,6 +467,118 @@ def submit(event: dict[str, Any]) -> dict[str, Any]:
             "ok": True,
             "stage": stage if isinstance(stage, int) else None,
             "moved": moved,
+        },
+    )
+
+
+def _read_draft(slug: str) -> dict[str, Any] | None:
+    try:
+        obj = _s3.get_object(Bucket=BUCKET, Key=draft_key(slug))
+    except Exception as e:
+        if "NoSuchKey" in type(e).__name__ or _error_code(e) in ("NoSuchKey", "404"):
+            return None
+        raise
+    data = json.loads(obj["Body"].read() or b"null")
+    return data if isinstance(data, dict) else None
+
+
+def _put_draft(slug: str, record: dict[str, Any]) -> None:
+    _s3.put_object(
+        Bucket=BUCKET,
+        Key=draft_key(slug),
+        ContentType="application/json",
+        Body=json.dumps(record, ensure_ascii=False).encode("utf-8"),
+    )
+
+
+def _clean_draft(draft: dict[str, Any]) -> tuple[dict[str, Any], int]:
+    kept = {k: v for k, v in draft.items() if k not in DRAFT_DROPPED}
+    return scrub_card_data(kept)
+
+
+def save(event: dict[str, Any]) -> dict[str, Any]:
+    """A step the tenant finished ("Save and continue" or "Finish later"). The draft is kept in
+    the tenant's folder; the cockpit then copies the progress to the case row, asynchronously."""
+    payload = _payload(event)
+    slug, email = _who(payload)
+    step, current = payload.get("step"), payload.get("current")
+    saved, draft = payload.get("saved"), payload.get("draft")
+    if step not in STEP_KEYS or current not in STEP_KEYS:
+        raise BadRequest()
+    if not isinstance(saved, list) or not all(s in STEP_KEYS for s in saved):
+        raise BadRequest()
+    if not isinstance(draft, dict):
+        raise BadRequest()
+    clean, removed = _clean_draft(draft)
+    try:
+        allowed = has_access(slug, email)
+    except CockpitUnavailable as e:
+        _log("save.unavailable", slug=slug, code=str(e))
+        return _json(502, UNAVAILABLE)
+    if not allowed:
+        _log("save.refused", slug=slug)
+        return _json(403, REFUSED)
+    if removed:
+        _log("save.card_data_removed", slug=slug, count=removed)
+    try:
+        before = _read_draft(slug) or {}
+        draft_id = before.get("id")
+        if not (isinstance(draft_id, str) and draft_id.startswith("onb_")):
+            draft_id = new_id(Cat.ONBOARDING)
+        saved_at = _now().strftime("%Y-%m-%dT%H:%M:%SZ")
+        _put_draft(
+            slug,
+            {
+                "id": draft_id,
+                "slug": slug,
+                "saved_at": saved_at,
+                "step": step,
+                "current": current,
+                "saved": [s for s in STEP_KEYS if s in set(saved)],
+                "draft": clean,
+            },
+        )
+    except Exception as e:  # noqa: BLE001
+        _log("save.store_failed", slug=slug, code=_error_code(e) or type(e).__name__)
+        return _json(502, {"ok": False, "error": "storage_error"})
+    _log("save.stored", slug=slug, step=step, current=current)
+    try:
+        cockpit_notify(
+            {"onboarding_progress": {"slug": slug, "email": email, "draft": draft_key(slug)}}
+        )
+    except Exception as e:  # noqa: BLE001 - the draft is stored; the copy catches up
+        _log("save.notify_failed", slug=slug, code=_error_code(e) or type(e).__name__)
+    return _json(200, {"ok": True, "saved_at": saved_at})
+
+
+def load_draft(event: dict[str, Any]) -> dict[str, Any]:
+    """The unsent answers back, after the same check as every route."""
+    slug, email = _who(_payload(event))
+    try:
+        allowed = has_access(slug, email)
+    except CockpitUnavailable as e:
+        _log("draft.unavailable", slug=slug, code=str(e))
+        return _json(502, UNAVAILABLE)
+    if not allowed:
+        _log("draft.refused", slug=slug)
+        return _json(403, REFUSED)
+    try:
+        record = _read_draft(slug)
+    except Exception as e:  # noqa: BLE001
+        _log("draft.read_failed", slug=slug, code=_error_code(e) or type(e).__name__)
+        return _json(502, {"ok": False, "error": "storage_error"})
+    _log("draft.read", slug=slug, found=record is not None)
+    if record is None:
+        return _json(200, {"ok": True, "draft": None})
+    return _json(
+        200,
+        {
+            "ok": True,
+            "draft": record.get("draft") if isinstance(record.get("draft"), dict) else {},
+            "saved_at": record.get("saved_at", ""),
+            "current": record.get("current", ""),
+            "saved": record.get("saved", []),
+            "sent_at": record.get("sent_at", ""),
         },
     )
 
@@ -439,6 +603,8 @@ ROUTES: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     ),
     "/access": ("POST", access),
     "/submit": ("POST", submit),
+    "/save": ("POST", save),
+    "/draft": ("POST", load_draft),
 }
 
 

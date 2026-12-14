@@ -79,9 +79,10 @@ from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
 from . import (
     admission,
     cadence,
-    call_memory,
     escalation,
     forget,
+    latency_probe,
+    memory_jobs,
     mirror_replay,
     outreach,
 )
@@ -103,6 +104,7 @@ from .contracts import (
     parse_iso,
 )
 from .language import guess_locale
+from .memory_jobs import MEMORY_CONTEXT, MEMORY_JOB, USER_MEMORY
 from .routing import RouteTable, normalize_address
 from .runtime import (
     LIVE,
@@ -171,7 +173,7 @@ NO_REPLY_STATUSES = ("frozen", "stopped", "blocked")
 OUTREACH_PURPOSE = {cadence.NUDGE: RE_ENGAGEMENT, cadence.FIRST_TOUCH: FIRST_TOUCH}
 # The WhatsApp contact's extra key naming the calls whose end the chat followed up (call_event).
 FOLLOWED = "calls_followed"
-HANDOFF = gtk.HANDOFF  # the voice contact's extra key a call's transcript waits in
+HANDOFF = gtk.HANDOFF  # the voice contact's extra key a get-to-know call's answers wait in
 # Who raised an `unreached` escalation: the edge itself, recorded as "operator" (the column
 # allows lexicon, model or operator; db/migrations/0003).
 UNREACHED_DETECTOR = "operator"
@@ -438,10 +440,12 @@ class TurnResult:
     model: str = ""
     latency_ms: int | None = None
     escalation: str = ""  # the escalation kind, when the message raised one
-    # The short-term user memory's reflection on this message (TurnOutcome.reflection):
-    # updated | unchanged | skipped | failed | timeout; and the error type when it failed.
+    # The short-term user memory after this message (decision #56): "queued" (the memory job
+    # will reflect on it), "enqueue_failed"; a synthetic run reflects inline and reports the
+    # job's own status (updated | unchanged | skipped | failed) and how long it took.
     memory: str = ""
     memory_error: str = ""
+    memory_ms: int | None = None
     # The turn's signals as the model gave them (masked text): simulate returns them; never
     # logged, like the reply.
     signals: dict[str, Any] = dataclasses.field(default_factory=dict)
@@ -457,6 +461,7 @@ class TurnResult:
 class _Job:
     sent: bool = False  # something reached the provider: from here on, never retry
     result: TurnResult | None = None
+    synthetic: bool = False  # a simulated conversation: the memory job runs inline
     message_id: str = ""  # msg_… of the inbound message this job records (a consent's source)
     offer_call: bool = False  # simulate's override of the skill's offer_call (synthetic only)
 
@@ -535,6 +540,7 @@ class EdgeService:
         clock: Clock = timeline.now_utc,
         alerts: bool = True,
         detector: escalation.Detector | None = None,
+        remember: bool = True,
         voice_records: Callable[[TenantRuntime], Any] | None = None,
     ) -> None:
         self.config = config
@@ -545,6 +551,8 @@ class EdgeService:
         self.ses = ses
         self.clock = clock
         self.alerts = alerts
+        # False: no memory job at all (the latency probe's turn).
+        self.remember = remember
         self.detector: escalation.Detector = detector or escalation.LexiconDetector()
         # The get-to-know call (get_to_know.py): the tenant's call channel (voice.json) and the
         # person's call records (voice_store.VoiceRecords: the booking, the call's handoff).
@@ -667,7 +675,9 @@ class EdgeService:
             return self.check_in(
                 str(body.get("tenant") or ""), str(body.get("user_id") or "")
             )
-        if kind == gtk.CALL_EVENT:  # from edge-voice: a call was placed or is over
+        if kind == MEMORY_JOB:
+            return self.memory_job(body)
+        if kind == gtk.CALL_EVENT:  # from edge-voice: a get-to-know call placed or over
             return self.call_event(
                 str(body.get("tenant") or ""),
                 str(body.get("user_id") or ""),
@@ -695,7 +705,7 @@ class EdgeService:
         (the get-to-know call offered whatever the skill's offer_call and voice.json say)."""
         if (version != LIVE or offer_call) and not synthetic:
             raise SimulationRefused("staging and offer_call are for synthetic runs only")
-        job = _Job(offer_call=offer_call)
+        job = _Job(synthetic=synthetic, offer_call=offer_call)
         try:
             result = self._inbound(
                 job, inbound, received_at, tenant_slug, synthetic, locale, version
@@ -935,6 +945,10 @@ class EdgeService:
     ) -> TurnResult:
         schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
         state = from_flat(contact.state, schema)
+        hot = self._load_memory(rt, contact.user_id, schema)
+        if hot is not None:
+            state.memory[USER_MEMORY] = hot
+        context = [dict(e) for e in state.history[-MEMORY_CONTEXT:]]
         turn_id = new_id(Cat.TURN)
         started = time.monotonic()
         extra: dict[str, Any] = {}
@@ -982,8 +996,6 @@ class EdgeService:
         gen = o.generation
         result.model = gen.endpoint if gen else ""
         result.latency_ms = latency
-        result.memory = str(getattr(o, "reflection", "") or "")
-        result.memory_error = str(getattr(o, "reflection_error", "") or "")
         guard = {
             k: v
             for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
@@ -1033,6 +1045,8 @@ class EdgeService:
             ),
         )  # fmt: skip
         contact.state = to_flat(o.state, schema)
+        if hot is not None:  # memory.json holds the record: no copy in the contact
+            contact.state.pop(USER_MEMORY, None)
         contact.vault = o.vault.to_dict()
         contact.locale = lang or locale
         contact.stage = o.stage or ""
@@ -1053,7 +1067,100 @@ class EdgeService:
         result.outcome, result.stage, result.reply = outcome, contact.stage, reply
         result.reason = "greeted" if o.greeted else ""
         self._alert(rt, contact, record, told, now)
+        if USER_MEMORY in schema:
+            stamp = timeline.stamp(now)
+            said = [
+                *context,
+                {"role": "user", "content": o.masked_inbound, "at": stamp},
+            ]
+            if o.reply_masked:
+                said.append(
+                    {"role": "assistant", "content": o.reply_masked, "at": stamp}
+                )
+            self._remember_later(
+                job, rt, contact, said, CHANNEL_WHATSAPP, turn_id, result
+            )
         return result
+
+    # --------------------------------------------------------------------------------- memory
+    @staticmethod
+    def _load_memory(
+        rt: TenantRuntime, user_id: str, schema: Mapping[str, str]
+    ) -> dict[str, Any] | None:
+        """The person's hot memory for this turn (memory.json), when the clone keeps one; None
+        leaves the conversation's own copy (a version 1 record) as it is. A store that cannot
+        be read costs the turn nothing but the memory."""
+        if USER_MEMORY not in schema:
+            return None
+        try:
+            return memory_jobs.load_record(rt, user_id)
+        except Exception as e:  # noqa: BLE001 - answer without the memory rather than not at all
+            log_event(log, "memory_unreadable", level=logging.WARNING, tenant=rt.slug,
+                      user=user_id, error=type(e).__name__)  # fmt: skip
+            return None
+
+    def _remember_later(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        said: list[dict[str, Any]],
+        channel: str,
+        dedup: str,
+        result: TurnResult,
+    ) -> None:
+        """Hand what was said to the memory job, after the reply: queued, fire and forget. A
+        synthetic run reflects inline instead, so the operator sees what the memory kept."""
+        if not self.remember:
+            result.memory = "off"
+            return
+        body = memory_jobs.job_body(
+            rt.slug,
+            contact.user_id,
+            channel,
+            said,
+            locale=contact.locale,
+            tz=contact.timezone or rt.settings.timezone,
+            persona_key=contact.persona_key,
+        )
+        if job.synthetic:
+            done = memory_jobs.run(rt, body, clock=self.clock)
+            memory_jobs.log_result(rt.slug, contact.user_id, channel, done)
+            result.memory, result.memory_error, result.memory_ms = (
+                done.status,
+                done.error,
+                done.ms,
+            )
+            return
+        try:
+            memory_jobs.enqueue(self.sqs, self.config.queue_url, body, dedup)
+            result.memory = "queued"
+        except Exception as e:  # noqa: BLE001 - the reply is out; the memory catches up later
+            result.memory, result.memory_error = "enqueue_failed", type(e).__name__
+            log_event(log, "memory_enqueue_failed", level=logging.WARNING,
+                      tenant=rt.slug, user=contact.user_id, error=type(e).__name__)  # fmt: skip
+
+    def memory_job(self, body: Mapping[str, Any]) -> TurnResult:
+        """A memory job from the queue (kind "memory"): reflect, write memory.json."""
+        slug = str(body.get("tenant") or "")
+        user_id = str(body.get("user_id") or "")
+        channel = str(body.get("channel") or "")
+        if slug not in self.routes.tenants():
+            log_event(log, "memory_job_unknown_tenant", level=logging.WARNING)
+            return TurnResult("skipped", reason="unknown_tenant")
+        rt = self.runtimes.get(slug)
+        done = memory_jobs.run(rt, body, clock=self.clock)
+        memory_jobs.log_result(slug, user_id, channel, done)
+        return TurnResult(
+            "memory",
+            reason=done.status,
+            tenant=slug,
+            user_id=user_id,
+            model=done.model,
+            latency_ms=done.ms,
+            memory=done.status,
+            memory_error=done.error,
+        )
 
     @staticmethod
     def _first_message(rt: TenantRuntime, state: Any, locale: str) -> str:
@@ -1625,8 +1732,9 @@ class EdgeService:
         self, tenant_slug: str, user_id: str, name: str, event: str
     ) -> TurnResult:
         """A call_event job from edge-voice (get_to_know.call_event): "placed" (a get-to-know
-        try is ringing) or "ended" (any call is over: memory, then a get-to-know try's
-        follow-up). In the person's FIFO group, so it never races their messages."""
+        try is ringing) or "ended" (a get-to-know try is over: its answers, the next stage, a
+        follow-up or a missed-call line). In the person's conversation group, so it never races
+        their messages (it writes the WhatsApp state, which their turns write too)."""
         job = _Job()
         try:
             result = self._call_event(job, tenant_slug, user_id, name, event)
@@ -1690,34 +1798,27 @@ class EdgeService:
         handoff = voice.extra.get(HANDOFF) if voice is not None else None
         handoff = handoff if isinstance(handoff, Mapping) and handoff.get(
             "attempt") == name else {}  # fmt: skip
-        locale = contact.locale or rt.settings.default_locale
-        tz = contact.timezone or rt.settings.timezone
-        if attempt.outcome == "connected":
-            outcome, error = call_memory.reflect_call(
-                clone=rt.clone,
-                gateway=getattr(rt.engine, "gateway", None),
-                cascade=getattr(rt.engine, "cascade", ()),
-                memory=state.memory, transcript=call_memory.transcript_of(
-                    handoff.get("transcript")),
-                end_user=user_id, locale=locale, tz=tz, stage=state.stage,
-                persona_key=contact.persona_key, now=now,
-            )  # fmt: skip
-            result.memory, result.memory_error = outcome, error
-            log_event(log, "call_memory", tenant=slug, user=user_id, attempt=attempt.id,
-                      outcome=outcome, error=error or None)  # fmt: skip
-        record = None
-        if attempt.kind == GET_TO_KNOW and policy.present:
-            state, record = self._after_get_to_know(
-                job, rt, contact, state, voice, attempt, handoff, policy, now, result
-            )
+        # What the call taught about the person is the memory job's (finish queued it,
+        # decision #56); this job is the get-to-know try's follow-up only.
+        if attempt.kind != GET_TO_KNOW or not policy.present:
+            result.reason = "nothing_to_do"
+            return result
+        hot = self._load_memory(rt, user_id, schema)  # for the thank-you, as a turn reads it
+        if hot is not None:
+            state.memory[USER_MEMORY] = hot
+        state, record = self._after_get_to_know(
+            job, rt, contact, state, voice, attempt, handoff, policy, now, result
+        )
         gtk.mark_handled(marker, name)
         contact.extra[FOLLOWED] = marker
         contact.state = to_flat(state, schema)
+        if hot is not None:  # memory.json holds the record: no copy in the contact
+            contact.state.pop(USER_MEMORY, None)
         contact.stage = state.stage or ""
         contact.session_number = state.session
         self._schedule(rt, contact, now)
         rt.records.put_contact(contact)
-        if handoff:  # the call's words served their purpose: not kept beside the record
+        if handoff:  # the answers are the chat's now: not kept beside the call record
 
             def clear(c: Contact) -> bool | None:
                 held = c.extra.get(HANDOFF)
@@ -2509,6 +2610,7 @@ class AdminService:
         "check_tenant",
         "index_escalations",
         "simulate",
+        "latency_probe",
         "forget",
         "replay_mirror",
     )
@@ -2855,11 +2957,7 @@ class AdminService:
         """The real inbound or check-in path for a made-up number, with a channel that sends
         nothing. Returns the reply: a synthetic conversation, shown to the operator only."""
         slug = _arg(event, "tenant")
-        handle = str(event.get("handle") or SIMULATED_HANDLE).strip()
-        if not handle.startswith(SIMULATED_PREFIXES) or not E164_RE.match(handle):
-            raise AdminError(
-                "handle_refused", "simulate only uses numbers starting +1000 or +999"
-            )
+        handle = _synthetic_handle(event)
         kind = str(event.get("kind") or "inbound")
         if kind not in ("inbound", "check_in"):
             raise AdminError("bad_kind", "kind is inbound or check_in")
@@ -2883,23 +2981,13 @@ class AdminService:
             alerts=False,
         )
         if kind == "inbound":
-            text = str(event.get("text") or "")
-            inbound = Inbound(
-                provider_ref="SIM" + secrets.token_hex(16),
-                channel=CHANNEL_WHATSAPP,
-                from_handle=handle,
-                to_address=rt.settings.sender,
-                kind="text" if text.strip() else "other",
-                text=text,
-                received_at=iso(self.clock()),
-            )
             extra: dict[str, Any] = {}
             if version != LIVE:
                 extra["version"] = version
             if offer_call:
                 extra["offer_call"] = True
             result = edge.inbound(
-                inbound,
+                self._synthetic_inbound(rt, handle, str(event.get("text") or "")),
                 tenant_slug=slug,
                 synthetic=True,
                 locale=str(event.get("locale") or ""),
@@ -2921,7 +3009,9 @@ class AdminService:
             contact = rt.records.get_contact(result.user_id)
             if contact is not None and contact.extra.get("synthetic") is True:
                 state = contact.state if isinstance(contact.state, Mapping) else {}
-                sheet = state.get("user_memory")
+                sheet = memory_jobs.load_record(rt, result.user_id)
+                if sheet is None:
+                    sheet = state.get(USER_MEMORY)
                 get_to_know = state.get(gtk.FIELD)  # call_options, status, the booking
         return {
             "user_id": result.user_id,
@@ -2937,11 +3027,92 @@ class AdminService:
             "sends": len(channel.sent),
             "memory": result.memory,
             "memory_error": result.memory_error,
+            "memory_ms": result.memory_ms,
             "user_memory": sheet,
             "get_to_know": get_to_know,
             "signals": result.signals,  # the model's (masked); a synthetic conversation's only
             "version": version,
         }
+
+    def _synthetic_inbound(self, rt: TenantRuntime, handle: str, text: str) -> Inbound:
+        return Inbound(
+            provider_ref="SIM" + secrets.token_hex(16),
+            channel=CHANNEL_WHATSAPP,
+            from_handle=handle,
+            to_address=rt.settings.sender,
+            kind="text" if text.strip() else "other",
+            text=text,
+            received_at=iso(self.clock()),
+        )
+
+    def _latency_probe(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """How long the tenant's allowed models take to write a reply (latency_probe.py):
+        one synthetic turn captures the real reply prompt, then every variant answers it over
+        each history window. Measures only; changes no configuration."""
+        slug = _arg(event, "tenant")
+        handle = _synthetic_handle(event)
+        try:
+            options = latency_probe.Options.from_event(event)
+        except ValueError as e:
+            raise AdminError("bad_probe", str(e)) from None
+        text = str(event.get("text") or latency_probe.DEFAULT_TEXT)
+        # A runtime of its own whose gateway records the calls; the same endpoints catalogue.
+        recorder = latency_probe.RecordingGateway(self.runtimes.gateway)
+        runtimes = self.runtimes.with_gateway(recorder)
+        rt = runtimes.get(slug)
+        cascade = runtimes.endpoints.cascade(rt.settings.model_endpoints)
+        try:
+            endpoints = latency_probe.variants(
+                cascade, options.endpoints, options.params
+            )
+        except ValueError as e:
+            raise AdminError("bad_probe", str(e)) from None
+        edge = EdgeService(
+            config=self.config,
+            routes=self.routes,
+            runtimes=runtimes,
+            channel=CapturingChannel(),
+            clock=self.clock,
+            alerts=False,
+            remember=False,
+        )
+        result = None
+        # A first message may get the tenant's fixed greeting, not a reply: up to two.
+        for _ in range(2):
+            result = edge.inbound(
+                self._synthetic_inbound(rt, handle, text),
+                tenant_slug=slug,
+                synthetic=True,
+                locale=str(event.get("locale") or ""),
+            )
+            if latency_probe.reply_call(recorder.calls) is not None:
+                break
+        captured = latency_probe.reply_call(recorder.calls)
+        if captured is None or result is None:
+            raise AdminError(
+                "no_reply_prompt",
+                f"the synthetic turn wrote no reply ({getattr(result, 'outcome', '')}"
+                f"/{getattr(result, 'reason', '')})",
+            )
+        out = latency_probe.measure(
+            self.runtimes.gateway,
+            captured,
+            endpoints,
+            options,
+            text=text,
+            now=self.clock(),
+            tz=rt.settings.timezone,
+        )
+        generation = captured.generation
+        out["turn"] = {
+            "outcome": result.outcome,
+            "turn_ms": result.latency_ms,
+            "endpoint": getattr(generation, "endpoint", ""),
+            "generation_ms": getattr(generation, "latency_ms", None),
+            "error": captured.error,
+            "history_entries": len(captured.messages) - 1,
+        }
+        return {"tenant": slug, "user_id": result.user_id, **out}
 
     def _forget(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """Remove a synthetic conversation from S3 and PlanetScale. Refuses anything else."""
@@ -3006,6 +3177,16 @@ class AdminService:
             clock=self.clock,
         )  # fmt: skip
         return replayer.on_demand(_arg(event, "tenant"), user_id)
+
+
+def _synthetic_handle(event: Mapping[str, Any]) -> str:
+    """The made-up number of a synthetic run (simulate, latency_probe); refuses any other."""
+    handle = str(event.get("handle") or SIMULATED_HANDLE).strip()
+    if not handle.startswith(SIMULATED_PREFIXES) or not E164_RE.match(handle):
+        raise AdminError(
+            "handle_refused", "synthetic runs only use numbers starting +1000 or +999"
+        )
+    return handle
 
 
 def _arg(event: Mapping[str, Any], name: str) -> str:

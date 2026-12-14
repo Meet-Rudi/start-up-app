@@ -47,11 +47,9 @@ from rudi_platform.edge.voice_settings import (
 from rudi_platform.engine.turn import TurnOutcome
 from rudi_platform.ids import Cat, new_id
 from rudi_platform.journey import Transition
-from rudi_platform.memory.state import from_flat
 from rudi_platform.privacy.deid import HeuristicDetector
 from test_edge_voice import ALICE, BUCKET, NOW, SIM, SLUG, Harness, settings, uid
 
-QUEUE_URL = "https://sqs.eu-central-1.amazonaws.com/000000000000/meetrudi-edge.fifo"
 UTC = datetime.UTC
 
 
@@ -134,15 +132,26 @@ class FakeEngine:
 
 
 class FakeQueue:
+    """The WhatsApp edge's inbound queue: call_event jobs (drained by the tests) and memory
+    jobs (kept apart: decision #56's, tested in test_edge_memory_jobs)."""
+
     def __init__(self) -> None:
         self.sent: list[dict[str, Any]] = []
+        self.memory: list[dict[str, Any]] = []
 
     def send_message(self, **kw: Any) -> dict[str, str]:
-        self.sent.append(kw)
-        return {"MessageId": f"m{len(self.sent)}"}
+        body = json.loads(kw["MessageBody"])
+        if body.get("kind") == gtk.CALL_EVENT:
+            self.sent.append(kw)
+        else:
+            self.memory.append({**body, "group": kw.get("MessageGroupId")})
+        return {"MessageId": f"m{len(self.sent) + len(self.memory)}"}
 
     def events(self) -> list[str]:
         return [json.loads(m["MessageBody"])["event"] for m in self.sent]
+
+    def calls_remembered(self) -> list[dict[str, Any]]:
+        return [b for b in self.memory if b.get("channel") == "voice"]
 
 
 # -------------------------------------------------------------------------------------- harness
@@ -161,7 +170,7 @@ class Flow(Harness):
         self.runtimes._make_engine = FakeEngine
         self.runtimes._built.clear()
         self.queue = FakeQueue()
-        self.service.sqs, self.service.queue_url = self.queue, QUEUE_URL
+        self.service.sqs = self.queue  # the harness's config names the queue (queue_url)
         self.channel = CapturingChannel()
         self.edge = EdgeService(
             config=self.config, routes=RouteTable(self.s3, BUCKET), runtimes=self.runtimes,
@@ -438,15 +447,6 @@ class Tries(Flow):
 
 # -------------------------------------------------------------------- after the call (C5)
 class AfterTheCall(Flow):
-    LEARNED = json.dumps({"new_information": True, "add": [
-        {"kind": "routine", "topic": "work_shifts", "text": "Works night shifts", "until": None}
-    ], "update": [], "remove": []})  # fmt: skip
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.addCleanup(setattr, tv, "NOTHING_NEW", tv.NOTHING_NEW)
-        tv.NOTHING_NEW = self.LEARNED  # the scripted model's answer to a reflection
-
     def talk(self, name: str) -> None:
         """The call connected and said something; its memory holds answers."""
 
@@ -456,7 +456,7 @@ class AfterTheCall(Flow):
         self.records.update_attempt(uid(), name, answered)
 
         def during(c: Contact) -> None:
-            c.extra["call"] = {"attempt": name, "transcript": [
+            c.extra["call"] = {"attempt": name, "said": [
                 {"role": "assistant", "content": "Hoi, met Rudi!", "at": iso(self.now)},
                 {"role": "user", "content": "Ik werk nachtdiensten met <| Person_A |>",
                  "at": iso(self.now)},
@@ -483,10 +483,13 @@ class AfterTheCall(Flow):
         self.assertEqual(self.booking()["status"], "done")
         handoff = self.records.get_contact(uid()).extra[gtk.HANDOFF]
         self.assertEqual(handoff["attempt"], name)
-        self.assertEqual(len(handoff["transcript"]), 2)
+        self.assertNotIn("transcript", handoff)  # the call's words went to the memory job
+        [remembered] = self.queue.calls_remembered()
+        self.assertEqual(len(remembered["entries"]), 2)
+        self.assertTrue(remembered["group"].startswith("mem-"))
         [result] = self.drain()
-        self.assertEqual((result.outcome, result.reason, result.memory),
-                         ("replied", "after_call:generated", "updated"))  # fmt: skip
+        self.assertEqual((result.outcome, result.reason),
+                         ("replied", "after_call:generated"))  # fmt: skip
         self.assertEqual(self.engine.resumed, [("goal", gtk.AFTER_CALL_CUE)])
         self.assertEqual(self.sent_texts()[-1],
                          "Dank je voor het gesprek! Waar wil je mee beginnen?")  # fmt: skip
@@ -497,9 +500,7 @@ class AfterTheCall(Flow):
         self.assertEqual(field["answers"], {"work": "Nachtdiensten met someone"})
         self.assertEqual(field["skipped"], ["sleep"])
         self.assertNotIn("call", field)
-        facts = contact.state["user_memory"]["facts"]
-        self.assertEqual([f["text"] for f in facts], ["Works night shifts"])
-        # The connected call is the day's proactive contact; its words are not kept.
+        # The connected call is the day's proactive contact; its answers are the chat's now.
         self.assertTrue(contact.extra["voice"]["call_times"])
         self.assertNotIn(gtk.HANDOFF, self.records.get_contact(uid()).extra)
         # Once only.
@@ -539,7 +540,7 @@ class AfterTheCall(Flow):
         self.assertEqual(len(self.channel.sent), sent)
         self.assertEqual(self.field()["status"], "done")
 
-    def test_memory_from_a_check_in_call(self):
+    def test_a_check_in_call_goes_to_the_memory_job_only(self):
         self.newcomer()
         self.enable()
         self.now = NOW
@@ -548,13 +549,10 @@ class AfterTheCall(Flow):
         self.assertEqual(self.records.get_attempt(uid(), name).kind, "scheduled")
         self.talk(name)
         self.end(name, "connected")
-        self.assertEqual(self.queue.events(), ["ended"])
-        [result] = self.drain()
-        self.assertEqual(result.memory, "updated")
-        state = from_flat(self.contact().state, self.rt.clone.memory_schema("whatsapp"))
-        self.assertEqual([f["text"] for f in state.memory["user_memory"]["facts"]],
-                         ["Works night shifts"])  # fmt: skip
-        self.assertEqual(self.engine.resumed, [])  # a check-in has no get-to-know follow-up
+        self.assertEqual(self.queue.events(), [])  # no call_event: nothing for the chat
+        self.assertEqual(len(self.queue.calls_remembered()), 1)
+        self.assertNotIn(gtk.HANDOFF, self.records.get_contact(uid()).extra)
+        self.assertEqual(self.engine.resumed, [])
 
     def test_a_refused_job_is_handed_over_later(self):
         self.book()

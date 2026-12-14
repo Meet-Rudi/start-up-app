@@ -154,10 +154,8 @@ only what they wrote since is mirrored.
 6. Record the inbound message; window = last inbound + 24 h. Frozen/stopped/paused → no AI reply.
    Non-text → a fixed "text only" reply.
 7. De-identify and run the turn exactly as CM's platform path does (`chat_engine._on_platform`).
-   With the Memory pack (Healthiest, 2026-12-10) the short-term user memory reflects on the
-   message beside the reply; the log's `memory` field says what came of it (updated, unchanged,
-   skipped, failed, timeout; never content), and `simulate` returns the synthetic person's
-   fact sheet (`user_memory`). A call starts with the WhatsApp sheet (`_seed_memory`).
+   With the Memory pack (Healthiest) the turn reads the person's hot memory from `memory.json`
+   (decision #56) and makes no memory call; see **Memory jobs** below.
    `halt` (objection gate) → freeze, fixed acknowledgement, e-mail Rudi support (tenant slug and
    pseudonym only, never text). Rate-limited → fixed "tired" reply; other error → fixed "error".
    An escalation (§6) is detected after admission, once the objection gate has had its say
@@ -167,6 +165,42 @@ only what they wrote since is mirrored.
    reply is the tenant's `first_message` for their language (`{org}` filled in) when it has
    one, in place of the clone's canned greeting, and it is also what Rudi said in the model's
    copy of the conversation; a language without one keeps the clone's greeting.
+
+**Memory jobs** (decision #56; `edge/memory_jobs.py`). For a clone with the Memory pack:
+
+- **Hot path.** Each turn reads `memory.json` (beside the contact, tenant KMS key) and shows its
+  pre-made hot summary as it is; the reply's history is capped at the skill's `window_chars`
+  (default 2000 characters, newest entries, both sides as chat roles). A memory.json that cannot
+  be read costs the turn only the memory (`memory_unreadable`). Once memory.json exists the
+  contact keeps no copy of the record.
+- **After each reply** the processor enqueues `{"kind": "memory", "tenant", "user_id",
+  "channel", "locale", "tz", "persona_key", "entries"}` on the same FIFO queue, fire and forget:
+  the masked message, the masked reply and up to 8 earlier entries as context. Group `mem-` +
+  the first 40 hex characters of sha256(slug | usr_), apart from the conversation's group, so no turn waits for it and one
+  person's jobs run one at a time (memory.json has one writer); dedupe id = the turn's `trn_`.
+  `TurnResult.memory` is `queued`, or `enqueue_failed` (the reply has gone out anyway).
+- **A call** gathers what was said turn by turn (`contact.extra["call"]["said"]`, de-identified)
+  and enqueues one job when it ends, by whichever finish drops the call (engine end, hang-up,
+  Twilio's status), dedupe `call-` + sha256(attempt). A call where the person said nothing
+  queues none. Calls read memory.json once, as they are set up, and seed the opening with it.
+- **The job** (processor, `kind` "memory"): refused for a malformed id or channel; skipped for an
+  unknown tenant; `no_contact` for a person erased since (nothing written back). Otherwise
+  `TurnEngine.reflect()` (one call, the tenant's cascade, budget 40 s) and memory.json is written
+  when the record changed. A delivered-twice job finds nothing new (`skipped`, no call). A
+  version 1 record in the WhatsApp state carries over on the first job. The log line
+  `memory_job` has status, ms and model, never content.
+- **Synthetic runs** (`simulate`) reflect inline instead of queueing, and return `memory`,
+  `memory_ms` and the synthetic person's record (`user_memory`).
+
+**Latency probe** (admin action `latency_probe`, `edge/latency_probe.py`): measures how long the
+tenant's allowed models take to write a reply, and changes nothing. One synthetic turn (a +1000 /
++999 number, a channel that sends nothing, no memory job) captures the real reply prompt; then
+every variant (each allowed endpoint, `endpoints` to narrow, × each `params` overlay, default
+`[{}, {"reasoning_effort": "low"}]`) answers that system prompt over a made-up chat cut to each
+`windows` size (default 0, 1000, 2000, 4000 characters), `runs` times (default 3), round-robin
+within `budget_s` (default 200, at most 260; the admin Lambda's timeout is 300 s). The answer
+lists per variant and window: min / median / max ms, runs within 1.5 s, tokens, retries, errors
+and one sample reply. Invoke with the CLI's `--cli-read-timeout 300`.
 
 **Check-ins** (scheduler → queue → processor): every 30 minutes the scheduler reads each tenant's
 contacts and enqueues `{"kind": "check_in", "tenant": slug, "user_id": usr_…}` for those due,

@@ -1,10 +1,10 @@
 {
   "format": "rudi-skill@1",
   "slug": "short-term-user-memory",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "real_time",
   "name": "Short-term user memory",
-  "summary": "Reconsiders every message for new facts about the person and keeps a short coaching fact sheet that every reply sees.",
+  "summary": "Keeps a hot summary of what matters about the person in every reply's prompt, with the newest conversation capped by characters; a background step updates the long-term fact sheet after each chat message or call.",
   "channels": [
     "whatsapp",
     "api",
@@ -54,6 +54,13 @@
       "max": 60,
       "overridable": true
     },
+    "window_chars": {
+      "type": "int",
+      "default": 2000,
+      "min": 0,
+      "max": 20000,
+      "overridable": true
+    },
     "window": {
       "type": "int",
       "default": 8,
@@ -86,7 +93,8 @@
         "whatsapp",
         "api",
         "widget",
-        "telegram"
+        "telegram",
+        "voice"
       ],
       "overridable": true
     },

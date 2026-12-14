@@ -515,7 +515,20 @@ class Registry:
             t["stage"] = move["to"]
             t["stage_since"] = _iso(self.clock())
 
-        self._change_tenant(move["tenant_id"], fn)
+        self._landed(self._change_tenant(move["tenant_id"], fn), move)
+
+    # Called with (tenant, move) after a move is in S3: the cockpit sets it to the PlanetScale
+    # mirror (backbone.Backbone.stage_moved). S3 stays the record, so a failing hook is logged
+    # and never undoes or blocks the move.
+    on_stage: Any = None
+
+    def _landed(self, t: dict[str, Any], move: dict[str, Any]) -> None:
+        if self.on_stage is None:
+            return
+        try:
+            self.on_stage(dict(t), dict(move))
+        except Exception as e:  # noqa: BLE001 - see above
+            print(f"registry.on_stage failed tenant={t.get('id')} error={type(e).__name__}")
 
     def create_from_request(
         self,
@@ -590,6 +603,7 @@ class Registry:
         self.docs.update(
             MOVES_KEY, lambda d: d["moves"].append(move), lambda: {"moves": []}
         )
+        self._landed(new, move)
         return new
 
     # ------------------------------------------------------------------ request reviews

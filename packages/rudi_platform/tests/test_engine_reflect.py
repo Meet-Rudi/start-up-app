@@ -1,10 +1,16 @@
 """
-The Turn Engine's reflect step: a reflector (a skill with reflect / on_reflection, such as the
-short-term user memory) reconsiders every inbound message with one model call of its own and
-writes memory, "before" the reply's prompt or "parallel" to the reply's model call.
+The Turn Engine's memory paths (decision #56):
 
-CM's clone runs the turns, with a tiny synthetic reflector bound into it and a scripted gateway.
-That no reflector leaves every existing prompt and state alone is held by the parity tests.
+  reflect()   the background step: a reflector (a skill with reflect / on_reflection, such as the
+              short-term user memory) reconsiders what was said with one model call of its own
+              and writes memory. Never part of a turn; the channel runs it after a chat message
+              was answered, or after a call.
+  a turn      reads what memory holds (contribute), never reflects; a contribute may cap the
+              history the reply sees ({"history_chars": n}).
+  open()      may start the conversation knowing the person's memory (a call).
+
+CM's clone runs the turns, with tiny synthetic skills bound into it and a scripted gateway. That
+no reflector leaves every existing prompt and state alone is held by the parity tests.
 
 Run:  python -m unittest discover -s packages/rudi_platform/tests -v
 """
@@ -16,8 +22,6 @@ import datetime
 import json
 import os
 import sys
-import threading
-import time
 import unittest
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -30,6 +34,7 @@ import rudi_skills
 from rudi_platform import timeline
 from rudi_platform.engine import (
     DictAssetStore,
+    EngineError,
     LoadedClone,
     RealTimeSkill,
     SkillLoadError,
@@ -39,7 +44,7 @@ from rudi_platform.engine import (
     load_clone,
 )
 from rudi_platform.engine.clone import BoundSkill
-from rudi_platform.engine.turn import REFLECT_HISTORY
+from rudi_platform.engine.turn import REFLECT_BUDGET_S, REFLECT_HISTORY, window
 from rudi_platform.gateway import AIError, AllRateLimited, ModelEndpoint
 from rudi_platform.gateway.core import Generation
 from rudi_platform.memory import ConversationState
@@ -82,26 +87,29 @@ def facts(*known: str) -> Callable[[], str]:
     return lambda: json.dumps({"facts": list(known)})
 
 
+def said(*texts: str) -> list[dict[str, Any]]:
+    """What was said, as a memory job hands it over: the person first, then turn about."""
+    return [
+        {"role": "user" if i % 2 == 0 else "assistant", "content": t, "at": AT}
+        for i, t in enumerate(texts)
+    ]
+
+
 class Gateway:
     """A scripted gateway: the reply from `replies` (an exception is raised), a reflection from
-    `reflect_with` (which may block or raise). Thread-safe: a "parallel" reflection calls it
-    from a worker."""
+    `reflect_with` (which may raise)."""
 
     def __init__(self) -> None:
         self.replies: list[str | Exception] = []
         self.calls: list[tuple[str, list[dict[str, Any]], dict[str, Any]]] = []
         self.reflect_with: Callable[[], str] = facts("walks the dog")
-        self.reply_started = threading.Event()
-        self._lock = threading.Lock()
 
     def generate(
         self, messages: Sequence[dict[str, Any]], cascade: Any, **kw: Any
     ) -> Generation:
         kind = "reflect" if messages[0]["content"] == REFLECT_MARK else "reply"
-        with self._lock:
-            self.calls.append((kind, [dict(m) for m in messages], kw))
+        self.calls.append((kind, [dict(m) for m in messages], kw))
         if kind == "reply":
-            self.reply_started.set()
             scripted = self.replies.pop(0)
             if isinstance(scripted, Exception):
                 raise scripted
@@ -137,9 +145,7 @@ class Reflector(RealTimeSkill):
 
     def __init__(
         self,
-        timing: str = "parallel",
         plan: dict[str, Any] | None = None,
-        budget_s: float | None = None,
         writes: Sequence[str] = ("facts",),
         slug: str = "fake-memory",
         **manifest: Any,
@@ -147,28 +153,21 @@ class Reflector(RealTimeSkill):
         self.directory = ""
         self.manifest = parse_manifest(raw(slug, **{**REFLECTOR, **manifest}))
         self._prompts = {}
-        self.timing, self.plan, self.budget_s, self.writes = (
-            timing,
-            plan,
-            budget_s,
-            writes,
-        )
+        self.plan, self.writes = plan, writes
         self.seen: list[tuple[str, dict[str, Any]]] = []
 
     def reflect(self, req: SkillRequest) -> SkillResult:
         self.seen.append(("reflect", req.input))
         if self.plan is not None:
             return SkillResult(output=self.plan)
-        out: dict[str, Any] = {
-            "messages": [
-                {"role": "system", "content": REFLECT_MARK},
-                {"role": "user", "content": req.input["history"][-1]["content"]},
-            ],
-            "timing": self.timing,
-        }
-        if self.budget_s is not None:
-            out["budget_s"] = self.budget_s
-        return SkillResult(output=out)
+        return SkillResult(
+            output={
+                "messages": [
+                    {"role": "system", "content": REFLECT_MARK},
+                    {"role": "user", "content": req.input["history"][-1]["content"]},
+                ]
+            }
+        )
 
     def on_reflection(self, req: SkillRequest) -> SkillResult:
         self.seen.append(("on_reflection", req.input))
@@ -190,6 +189,19 @@ class Reflector(RealTimeSkill):
 
     def hooks_seen(self) -> list[str]:
         return [hook for hook, _ in self.seen]
+
+
+class Capper(RealTimeSkill):
+    """A skill that only caps the history the reply sees."""
+
+    def __init__(self, cap: object, slug: str = "fake-cap") -> None:
+        self.directory = ""
+        self.manifest = parse_manifest(raw(slug))
+        self._prompts = {}
+        self.cap = cap
+
+    def contribute(self, req: SkillRequest) -> SkillResult:
+        return SkillResult(output={"prompt": [], "history_chars": self.cap})
 
 
 def cm_clone() -> LoadedClone:
@@ -221,14 +233,13 @@ def in_stage(stage: str, **memory: Any) -> ConversationState:
     return ConversationState(stage=stage, session=1, memory=memory)
 
 
-class Reflect(unittest.TestCase):
+class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.gateway = Gateway()
-        self.addCleanup(self.gateway.reply_started.set)
 
-    def engine(self, skill: RealTimeSkill | None = None) -> TurnEngine:
+    def engine(self, *skills: RealTimeSkill) -> TurnEngine:
         clone = cm_clone()
-        if skill is not None:
+        for skill in skills:
             clone = with_skill(clone, skill)
         return TurnEngine(clone, self.gateway, [ENDPOINT])
 
@@ -237,104 +248,144 @@ class Reflect(unittest.TestCase):
     ) -> TurnOutcome:
         return engine.turn(state, text, vault=AliasVault(), now=NOW, **kw)
 
-    # ------------------------------------------------------------------------------ parallel
-    def test_parallel_writes_the_new_state_and_the_next_turn_sees_it(self) -> None:
-        skill = Reflector("parallel")
-        engine = self.engine(skill)
+    def reflect(self, engine: TurnEngine, memory: dict, history: list, **kw: Any):
+        return engine.reflect(memory, history, now=NOW, **kw)
+
+
+# ---------------------------------------------------------------------------------- a turn
+class ATurn(Base):
+    def test_a_turn_never_reflects(self) -> None:
+        skill = Reflector()
         self.gateway.replies.append(env("Nice!", want_to_try=False, lang="en"))
-        o = self.turn(engine, in_stage("learn"), "every morning i walk my dog")
-        self.assertEqual(o.reflection, "updated")
-        self.assertEqual(o.reflection_error, "")
-        self.assertEqual(o.state.memory["facts"], ["walks the dog"])
-        self.assertIn("Nice!", o.reply)
-        # This turn's reply was written without the update, so its prompt is CM's own.
-        self.gateway.replies.append(env("Nice!", want_to_try=False, lang="en"))
-        plain = self.turn(
-            self.engine(), in_stage("learn"), "every morning i walk my dog"
-        )
-        self.assertEqual(o.system, plain.system)
+        o = self.turn(self.engine(skill), in_stage("learn", facts=["a"]), "i walk my dog")
+        self.assertEqual(self.gateway.kinds(), ["reply"])
+        self.assertEqual(skill.hooks_seen(), [])
+        self.assertEqual(o.state.memory["facts"], ["a"])
+        self.assertIn("What you remember: a", o.system)
+        # The memory slot renders after the stage's text and before the channel's brief.
+        self.assertLess(o.system.index("What you remember"), o.system.index("[Channel:"))
+
+    def test_the_first_greeting_and_welcome_back_make_no_model_call(self) -> None:
+        skill = Reflector()
+        o = self.turn(self.engine(skill), ConversationState(), "hi, i work nights")
+        self.assertTrue(o.greeted and o.new_contact)
+        self.assertEqual((self.gateway.calls, skill.seen), ([], []))
+        back = ConversationState(
+            stage="concluded", session=3,
+            history=[{"role": "assistant", "content": "Bye", "at": AT}],
+            memory={"facts": ["works nights"], "goal": "Walk", "commit_attempts": 7},
+        )  # fmt: skip
+        o = self.turn(self.engine(skill), back, "hoi", locale="nl")
+        self.assertTrue(o.greeted)
+        self.assertEqual(o.state.memory, {"goal": "Walk", "facts": ["works nights"]})
+        self.assertEqual(self.gateway.calls, [])
+
+    def test_a_reply_error_still_propagates(self) -> None:
+        """The channel decides what to say when the reply fails, reflector or not."""
+        self.gateway.replies.append(AllRateLimited("429"))
+        with self.assertRaises(AllRateLimited):
+            self.turn(self.engine(Reflector()), in_stage("learn"), "hey")
+
+    def test_no_reflector_and_no_cap_leave_the_turn_as_it_was(self) -> None:
+        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
+        o = self.turn(self.engine(), in_stage("learn"), "hey")
+        self.assertEqual(self.gateway.kinds(), ["reply"])
         self.assertNotIn("What you remember", o.system)
 
-        self.gateway.replies.append(env("Hello again", want_to_try=False, lang="en"))
-        again = self.turn(engine, o.state, "hi")
-        self.assertIn("What you remember: walks the dog", again.system)
-        self.assertEqual(again.reflection, "unchanged")
 
-    def test_parallel_overlaps_the_reply(self) -> None:
-        """The reflection answers only once the reply's model call has begun: run one after the
-        other, it could not finish within its budget."""
+# ----------------------------------------------------------------------------- the history cap
+class HistoryCap(Base):
+    def history(self, n: int = 12, size: int = 100) -> list[dict[str, Any]]:
+        return [
+            {"role": "user" if i % 2 else "assistant",
+             "content": f"{i:02d}" + "x" * (size - 2), "at": AT}
+            for i in range(n)
+        ]  # fmt: skip
 
-        def after_the_reply() -> str:
-            self.assertTrue(self.gateway.reply_started.wait(5))
-            return json.dumps({"facts": ["works nights"]})
-
-        self.gateway.reflect_with = after_the_reply
+    def shown(self, *skills: RealTimeSkill) -> list[dict[str, Any]]:
+        self.gateway = Gateway()
         self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        o = self.turn(self.engine(Reflector("parallel")), in_stage("learn"), "hey")
-        self.assertEqual(o.reflection, "updated")
-        self.assertEqual(o.state.memory["facts"], ["works nights"])
+        state = in_stage("learn")
+        state.history = self.history()
+        self.turn(self.engine(*skills), state, "hey")
+        return self.gateway.call("reply")[0][1:]
 
-    def test_parallel_writes_land_after_the_stage_skills(self) -> None:
-        """A field both the stage skill (goal setting counts a clarifier) and the reflector
-        write ends with the reflector's value: its writes are applied last."""
-        skill = Reflector(
-            "parallel",
-            writes=("facts", "clarifiers_used"),
-            memory={"writes": {"facts": "str_list", "clarifiers_used": "str_list"}},
-        )
-        self.gateway.replies.append(env("Ok", goal_status="unclear", lang="en"))
-        o = self.turn(self.engine(skill), in_stage("goal"), "hey")
-        self.assertEqual(o.state.memory["clarifiers_used"], ["walks the dog"])
-        self.gateway.replies.append(env("Ok", goal_status="unclear", lang="en"))
-        plain = self.turn(self.engine(), in_stage("goal"), "hey")
-        self.assertEqual(plain.state.memory["clarifiers_used"], 1)
+    def test_the_newest_that_fit(self) -> None:
+        self.assertEqual(len(self.shown()), 13)  # no cap: all 12 and this message
+        shown = self.shown(Capper(350))
+        # "hey" (3) and three of 100 fit in 350; a fourth would not.
+        self.assertEqual(len(shown), 4)
+        self.assertTrue(shown[0]["content"].startswith("09"))
+        self.assertTrue(shown[-1]["content"].endswith("hey"))
 
-    # -------------------------------------------------------------------------------- before
-    def test_before_lets_this_replys_prompt_see_the_update(self) -> None:
-        skill = Reflector("before")
-        self.gateway.replies.append(env("Nice!", want_to_try=False, lang="en"))
-        o = self.turn(
-            self.engine(skill), in_stage("learn"), "every morning i walk my dog"
-        )
-        self.assertEqual(self.gateway.kinds(), ["reflect", "reply"])
-        self.assertIn("What you remember: walks the dog", o.system)
-        self.assertEqual(o.state.memory["facts"], ["walks the dog"])
-        self.assertEqual(o.reflection, "updated")
-        # The memory slot renders after the stage's text and before the channel's brief.
-        self.assertLess(
-            o.system.index("What you remember"), o.system.index("[Channel:")
-        )
+    def test_the_smallest_cap_wins_and_this_message_always_shows(self) -> None:
+        shown = self.shown(Capper(950), Capper(250, slug="fake-cap-two"))
+        self.assertEqual(len(shown), 3)
+        only = self.shown(Capper(0))
+        self.assertEqual(len(only), 1)
+        self.assertTrue(only[0]["content"].endswith("hey"))
 
-    # ------------------------------------------------------------------------------- outcomes
+    def test_a_bad_cap_is_an_engine_error(self) -> None:
+        for bad in (-1, "2000", 1.5, True):
+            with self.subTest(cap=bad), self.assertRaises(EngineError):
+                self.shown(Capper(bad))
+
+    def test_window(self) -> None:
+        h = self.history(6, 10)
+        self.assertEqual(window(h, 4, None), h[-4:])
+        self.assertEqual(window(h, 20, 25), h[-2:])
+        self.assertEqual(window(h, 20, 0), h[-1:])
+        self.assertEqual(window(h, 0, None), h[-1:])
+        long = [*h, {"role": "user", "content": "y" * 500}]
+        self.assertEqual(window(long, 20, 100), long[-1:])  # kept, whatever its length
+        self.assertEqual(window([], 20, 100), [])
+
+
+# ---------------------------------------------------------------------------------- reflect()
+class Reflect(Base):
+    def test_it_writes_and_the_next_turn_sees_it(self) -> None:
+        skill = Reflector()
+        engine = self.engine(skill)
+        done = self.reflect(engine, {}, said("every morning i walk my dog", "Nice!"))
+        self.assertEqual((done.status, done.error, done.changed), ("updated", "", True))
+        self.assertEqual(done.memory, {"facts": ["walks the dog"]})
+        self.assertEqual([g.endpoint for g in done.generations], ["fake"])
+        self.assertEqual(skill.hooks_seen(), ["reflect", "on_reflection"])
+
+        self.gateway.replies.append(env("Hello again", want_to_try=False, lang="en"))
+        again = self.turn(engine, in_stage("learn", **done.memory), "hi")
+        self.assertIn("What you remember: walks the dog", again.system)
+
+    def test_unchanged_keeps_the_memory_given(self) -> None:
+        given = {"facts": ["walks the dog"], "goal": "Walk"}
+        out = self.reflect(self.engine(Reflector()), given, said("hey"))
+        self.assertEqual((out.status, out.changed), ("unchanged", False))
+        self.assertEqual(out.memory, given)
+        self.assertIsNot(out.memory, given)  # a copy: the caller's dict is left alone
+
     def test_nothing_to_reflect_on_is_skipped(self) -> None:
         skill = Reflector(plan={})
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        o = self.turn(self.engine(skill), in_stage("learn", facts=["x"]), "ok")
-        self.assertEqual((o.reflection, o.reflection_error), ("skipped", ""))
-        self.assertEqual(self.gateway.kinds(), ["reply"])
-        self.assertEqual(skill.hooks_seen(), ["reflect"])
-        self.assertEqual(o.state.memory["facts"], ["x"])
+        out = self.reflect(self.engine(skill), {"facts": ["x"]}, said("ok"))
+        self.assertEqual((out.status, out.error, out.generations), ("skipped", "", []))
+        self.assertEqual((self.gateway.calls, skill.hooks_seen()), ([], ["reflect"]))
+        self.assertEqual(out.memory, {"facts": ["x"]})
 
-    def test_a_failed_reflection_never_costs_the_reply(self) -> None:
-        for timing in ("parallel", "before"):
-            for error in (AIError("down"), AllRateLimited("429")):
-                with self.subTest(timing=timing, error=type(error).__name__):
-                    self.gateway = Gateway()
+    def test_a_failed_model_call_changes_nothing(self) -> None:
+        for error in (AIError("down"), AllRateLimited("429")):
+            with self.subTest(error=type(error).__name__):
+                self.gateway = Gateway()
 
-                    def fail(e: Exception = error) -> str:
-                        raise e
+                def fail(e: Exception = error) -> str:
+                    raise e
 
-                    self.gateway.reflect_with = fail
-                    self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-                    skill = Reflector(timing)
-                    o = self.turn(self.engine(skill), in_stage("learn"), "hey")
-                    self.assertIn("Ok", o.reply)
-                    self.assertEqual(o.reflection, "failed")
-                    self.assertEqual(o.reflection_error, type(error).__name__)
-                    self.assertNotIn("facts", o.state.memory)
-                    self.assertEqual(skill.hooks_seen(), ["reflect"])
+                self.gateway.reflect_with = fail
+                skill = Reflector()
+                out = self.reflect(self.engine(skill), {}, said("hey"))
+                self.assertEqual((out.status, out.error), ("failed", type(error).__name__))
+                self.assertEqual(out.memory, {})
+                self.assertEqual(skill.hooks_seen(), ["reflect"])
 
-    def test_bad_hook_output_fails_the_reflection_not_the_turn(self) -> None:
+    def test_bad_hook_output_fails_the_reflection(self) -> None:
         plans: list[dict[str, Any]] = [
             {"messages": "think about it"},
             {"messages": [{"role": "user"}]},
@@ -344,185 +395,94 @@ class Reflect(unittest.TestCase):
         for plan in plans:
             with self.subTest(plan=plan):
                 self.gateway = Gateway()
-                self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-                o = self.turn(
-                    self.engine(Reflector(plan=plan)), in_stage("learn"), "hey"
-                )
-                self.assertEqual(
-                    (o.reflection, o.reflection_error), ("failed", "EngineError")
-                )
-                self.assertEqual(self.gateway.kinds(), ["reply"])
+                out = self.reflect(self.engine(Reflector(plan=plan)), {}, said("hey"))
+                self.assertEqual((out.status, out.error), ("failed", "EngineError"))
+                self.assertEqual(self.gateway.calls, [])
 
     def test_writes_land_whole_or_not_at_all(self) -> None:
         """A write the manifest does not declare fails the reflection; the declared write before
         it is not applied either."""
-        skill = Reflector(writes=("facts", "goal"))
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        o = self.turn(self.engine(skill), in_stage("learn"), "hey")
-        self.assertEqual((o.reflection, o.reflection_error), ("failed", "EngineError"))
-        self.assertNotIn("facts", o.state.memory)
+        out = self.reflect(self.engine(Reflector(writes=("facts", "goal"))), {}, said("hey"))
+        self.assertEqual((out.status, out.error), ("failed", "EngineError"))
+        self.assertEqual(out.memory, {})
 
-    def test_a_late_reflection_times_out_without_holding_the_turn(self) -> None:
-        release = threading.Event()
-        self.addCleanup(release.set)
-
-        def late() -> str:
-            release.wait(10)
-            return json.dumps({"facts": ["too late"]})
-
-        self.gateway.reflect_with = late
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        started = time.monotonic()
-        o = self.turn(self.engine(Reflector(budget_s=0.2)), in_stage("learn"), "hey")
-        self.assertLess(time.monotonic() - started, 2.0)
-        self.assertEqual((o.reflection, o.reflection_error), ("timeout", ""))
-        self.assertIn("Ok", o.reply)
-        self.assertNotIn("facts", o.state.memory)
-
-    def test_a_reply_error_still_propagates(self) -> None:
-        """The channel decides what to say when the reply fails, reflector or not."""
-        for timing in ("parallel", "before"):
-            with self.subTest(timing=timing):
-                self.gateway.replies.append(AllRateLimited("429"))
-                with self.assertRaises(AllRateLimited):
-                    self.turn(self.engine(Reflector(timing)), in_stage("learn"), "hey")
-
-    # ---------------------------------------------------------------------------- the input
-    def test_reflect_sees_the_history_and_this_message(self) -> None:
+    def test_it_sees_what_was_said(self) -> None:
         skill = Reflector()
-        history = [
-            {"role": "user" if i % 2 else "assistant", "content": f"m{i}", "at": AT}
-            for i in range(50)
-        ]
-        state = in_stage("learn", facts=["a"])
-        state.history = history
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        o = self.turn(self.engine(skill), state, "new here")
+        history = said(*(f"m{i}" for i in range(REFLECT_HISTORY + 20)))
+        out = self.reflect(self.engine(skill), {"facts": ["a"]}, history,
+                           channel="voice", tz="Europe/Brussels")  # fmt: skip
         given = skill.seen[0][1]
-        self.assertEqual(len(given["history"]), REFLECT_HISTORY)
-        self.assertEqual(given["history"][:-1], history[-(REFLECT_HISTORY - 1) :])
-        self.assertEqual(given["history"][-1]["role"], "user")
-        self.assertEqual(given["history"][-1]["content"], o.masked_inbound)
+        self.assertEqual(given["history"], history[-REFLECT_HISTORY:])
         self.assertEqual(given["memory"], {"facts": ["a"]})
-        self.assertEqual((given["hook"], given["stage"]), ("reflect", "learn"))
+        self.assertEqual(
+            (given["hook"], given["channel"], given["tz"]),
+            ("reflect", "voice", "Europe/Brussels"),
+        )
         read = skill.seen[1][1]
         self.assertEqual(read["hook"], "on_reflection")
         self.assertEqual(read["history"], given["history"])
         self.assertEqual(json.loads(read["reflection"]), {"facts": ["walks the dog"]})
-        self.assertEqual(o.state.memory["facts"], ["a", "walks the dog"])
+        self.assertEqual(out.memory["facts"], ["a", "walks the dog"])
 
     def test_usage_is_tagged_with_the_reflector(self) -> None:
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        self.turn(self.engine(Reflector("parallel")), in_stage("learn"), "hey")
-        _, reflect_kw = self.gateway.call("reflect")
-        _, reply_kw = self.gateway.call("reply")
-        self.assertEqual(reflect_kw["tags"].skill, REFLECTOR_REF)
-        self.assertTrue(reply_kw["tags"].skill.startswith("learn-about-rudi@"))
+        self.reflect(self.engine(Reflector()), {}, said("hey"))
+        _, kw = self.gateway.call("reflect")
+        self.assertEqual(kw["tags"].skill, REFLECTOR_REF)
         self.assertEqual(
-            dataclasses.replace(reflect_kw["tags"], skill=None),
-            dataclasses.replace(reply_kw["tags"], skill=None),
-        )
-        self.assertEqual(
-            {k: reflect_kw[k] for k in ("json_mode", "require_reply", "budget_s")},
-            {"json_mode": True, "require_reply": False, "budget_s": 20.0},
-        )
-        self.assertIsNone(reflect_kw["max_tokens"])
-        self.assertEqual(reflect_kw["attempt_timeout_s"], reply_kw["attempt_timeout_s"])
-
+            {k: kw[k] for k in ("json_mode", "require_reply", "budget_s",
+                                "attempt_timeout_s", "max_tokens")},
+            {"json_mode": True, "require_reply": False, "budget_s": REFLECT_BUDGET_S,
+             "attempt_timeout_s": None, "max_tokens": None},
+        )  # fmt: skip
         self.gateway = Gateway()
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
         plan = {
             "messages": [{"role": "system", "content": REFLECT_MARK}],
-            "timing": "sideways",  # unknown: parallel
+            "timing": "before",  # the first release's field: ignored
             "max_tokens": 300,
             "budget_s": 9,
         }
-        o = self.turn(self.engine(Reflector(plan=plan)), in_stage("learn"), "hey")
-        _, reflect_kw = self.gateway.call("reflect")
-        self.assertEqual((reflect_kw["max_tokens"], reflect_kw["budget_s"]), (300, 9.0))
-        self.assertEqual(o.reflection, "updated")
-
-    # ------------------------------------------------------------------------ where it runs
-    def test_a_halt_stops_before_any_reflection(self) -> None:
-        skill = Reflector()
-        o = self.turn(
-            self.engine(skill), in_stage("goal"), "Wrong number, who is this?"
-        )
-        self.assertEqual(o.halt["kind"], "wrong_number")
-        self.assertEqual((skill.seen, self.gateway.calls), ([], []))
-        self.assertEqual(o.reflection, "")
-
-    def test_no_reflection_without_a_message(self) -> None:
-        """open(): nobody has spoken; a call that is over: nothing more is said."""
-        skill = Reflector()
-        engine = self.engine(skill)
-        engine.open(now=NOW)
-        over = ConversationState(stage="concluded", session=1)
-        o = self.turn(engine, over, "hello?", channel="voice")
-        self.assertEqual(o.reply, "")
-        self.assertEqual((skill.seen, self.gateway.calls), ([], []))
-
-    def test_the_first_greeting_reflects_into_the_new_state(self) -> None:
-        skill = Reflector("parallel")  # a greeting has no reply call: run at once
-        o = self.turn(self.engine(skill), ConversationState(), "hi, i work nights")
-        self.assertTrue(o.greeted and o.new_contact)
-        self.assertEqual(self.gateway.kinds(), ["reflect"])
-        self.assertEqual(o.state.memory["facts"], ["walks the dog"])
-        self.assertEqual(o.reflection, "updated")
-        given = skill.seen[0][1]
-        self.assertEqual([h["role"] for h in given["history"]], ["user"])
-        self.assertEqual(given["memory"], {})
-
-    def test_welcome_back_keeps_the_memory_and_adds_to_it(self) -> None:
-        skill = Reflector("before")
-        state = ConversationState(
-            stage="concluded",
-            session=3,
-            history=[{"role": "assistant", "content": "Bye", "at": AT}],
-            memory={"facts": ["works nights"], "goal": "Walk", "commit_attempts": 7},
-        )
-        o = self.turn(self.engine(skill), state, "hoi", locale="nl")
-        self.assertTrue(o.greeted)
-        self.assertEqual(o.state.session, 4)
-        self.assertEqual(
-            o.state.memory,
-            {"goal": "Walk", "facts": ["works nights", "walks the dog"]},
-        )
-        self.assertEqual(
-            [h["content"] for h in skill.seen[0][1]["history"]], ["Bye", "hoi"]
-        )
-
-    def test_a_cleared_history_keeps_the_memory(self) -> None:
-        skill = Reflector("parallel")
-        self.gateway.replies.append(env("Let's go", want_to_try=True, lang="en"))
-        o = self.turn(self.engine(skill), in_stage("learn", facts=["a"]), "yes!")
-        self.assertEqual(o.state.stage, "goal")
-        self.assertEqual(o.state.history, [])
-        self.assertEqual(o.state.memory["facts"], ["a", "walks the dog"])
+        out = self.reflect(self.engine(Reflector(plan=plan)), {}, said("hey"))
+        _, kw = self.gateway.call("reflect")
+        self.assertEqual((kw["max_tokens"], kw["budget_s"]), (300, 9.0))
+        self.assertEqual(out.status, "updated")
 
     def test_two_reflectors_both_run(self) -> None:
-        first = Reflector("before")
         second = Reflector(
-            "parallel",
             slug="fake-notes",
             writes=("notes",),
             memory={"writes": {"notes": "str_list"}},
         )
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        clone = with_skill(with_skill(cm_clone(), first), second)
-        o = self.turn(
-            TurnEngine(clone, self.gateway, [ENDPOINT]), in_stage("learn"), "hey"
-        )
-        self.assertEqual(sorted(self.gateway.kinds()), ["reflect", "reflect", "reply"])
-        self.assertEqual(o.state.memory["facts"], ["walks the dog"])
-        self.assertEqual(o.state.memory["notes"], ["walks the dog"])
-        self.assertEqual(o.reflection, "updated")
+        out = self.reflect(self.engine(Reflector(), second), {}, said("hey"))
+        self.assertEqual(self.gateway.kinds(), ["reflect", "reflect"])
+        self.assertEqual(out.memory, {"facts": ["walks the dog"], "notes": ["walks the dog"]})
+        self.assertEqual(out.status, "updated")
+
+    def test_the_most_notable_status_is_reported(self) -> None:
+        failing = Reflector(slug="fake-broken", plan={"messages": "x"})
+        out = self.reflect(self.engine(Reflector(), failing), {}, said("hey"))
+        self.assertEqual((out.status, out.error), ("failed", "EngineError"))
+        self.assertEqual(out.memory, {"facts": ["walks the dog"]})  # the other one landed
 
     def test_no_reflector_reports_nothing(self) -> None:
-        self.gateway.replies.append(env("Ok", want_to_try=False, lang="en"))
-        o = self.turn(self.engine(), in_stage("learn"), "hey")
-        self.assertEqual((o.reflection, o.reflection_error), ("", ""))
+        out = self.reflect(self.engine(), {"goal": "Walk"}, said("hey"))
+        self.assertEqual((out.status, out.error, out.memory), ("", "", {"goal": "Walk"}))
+        self.assertEqual(self.gateway.calls, [])
+
+
+# ------------------------------------------------------------------------------------ open()
+class Open(Base):
+    def test_a_call_opens_knowing_the_memory(self) -> None:
+        self.gateway.replies.append(env("Hi again!", lang="en"))
+        o = self.engine(Reflector()).open(channel="voice", now=NOW,
+                                          memory={"facts": ["works nights"]})  # fmt: skip
         self.assertEqual(self.gateway.kinds(), ["reply"])
+        self.assertIn("What you remember: works nights", o.system)
+        self.assertEqual(o.state.memory["facts"], ["works nights"])
+
+    def test_without_memory_as_before(self) -> None:
+        self.gateway.replies.append(env("Hi!", lang="en"))
+        o = self.engine(Reflector()).open(channel="voice", now=NOW)
+        self.assertNotIn("What you remember", o.system)
 
 
 class Contract(unittest.TestCase):

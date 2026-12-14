@@ -1,23 +1,36 @@
-"""short-term-user-memory: what the clone remembers about the person between messages.
+"""short-term-user-memory: what the clone remembers about the person, hot for every turn.
 
-Every inbound message is reconsidered right after it arrives: `reflect` asks the engine for one
-JSON-mode model call (alongside the reply by default, `timing` "parallel"; or ahead of it,
-"before"), `on_reflection` merges the answer into a short fact sheet about the person, and
-`contribute` shows the sheet to every reply (prompt slot `memory`). General: a clone switches it
-on with the Memory pack and tunes it with settings; nothing in it is tenant-specific.
+Two paths (decision #56), so a turn never waits for memory work:
 
-The record, memory field `user_memory` (JSON, de-identified, English, kept across sessions and
-journey stages, so the introductory talk survives the history being cleared):
+  hot (every turn)   `contribute` puts the pre-made hot summary in the prompt (slot `memory`):
+                     ready-made lines, no model call, nothing to fetch beyond the record the
+                     channel loaded with the conversation. It also caps the conversation history
+                     the reply sees to the newest `window_chars` characters, both sides as chat
+                     turns: the summary carries what is older.
+  long-term (after)  the channel hands what was said to TurnEngine.reflect() in the background:
+                     a chat message right after it was answered, a call when it is over. `reflect`
+                     asks for one JSON-mode model call, `on_reflection` merges the answer into
+                     the fact sheet and writes the new hot summary with it.
 
-    {"v": 1,
+General: a clone switches it on with the Memory pack and tunes it with settings; nothing in it is
+tenant-specific. The setting `timing` (parallel | before) is still accepted, so clones that set it
+keep composing, and changes nothing: no turn waits for a reflection any more.
+
+The record, memory field `user_memory` (JSON, de-identified, English; the edge keeps it per
+person at tenants/{slug}/conversations/{usr}/memory.json, one writer, and loads it into each turn):
+
+    {"v": 2,
      "facts": [{"id": "f1", "kind": "routine", "topic": "work_shifts",
                 "text": "Works night shifts three nights a week",
                 "noted": "2026-12-10", "until": null}],
      "next": 2,                                  # the number of the next fact id
-     "through": "2026-12-10T08:12:00+00:00"}     # the last person's message reflected on
+     "through": "2026-12-10T08:12:00+00:00",     # the last person's message reflected on
+     "hot": [{"line": "- [routine] \"Works night shifts three nights a week\" (noted 10 Dec 2026)",
+              "until": null}]}                   # the summary every turn shows, pre-made
 
 `noted` is the day (in the person's time zone) a fact was added or last changed; `until` the last
-day a temporary fact holds.
+day a temporary fact holds; a hot line past its `until` is left out without remaking anything. A
+version 1 record (no "hot") is read as is and rendered from its facts.
 
 Coaching facts only. With `exclude_medical` (the default) the model is told to keep no medical
 details, and MEDICAL, a conservative English and Dutch backstop, drops a fact that still names
@@ -30,14 +43,7 @@ out.
 
 `through` moves past every message reflected on, also when the model found nothing new, so each
 message is reflected on once. An answer that cannot be read changes nothing and moves nothing:
-those messages are reflected on again with the next one. Voice renders the sheet (the call reads
-what the chat learned) but, by default (`reflect_channels`), does not write it.
-
-A whole conversation from elsewhere, once (`input["transcript"]`: de-identified history entries,
-a finished phone call): `reflect` and `on_reflection` read it instead of the history, all of the
-person's words in it (the newest MAX_TRANSCRIPT entries), whatever `reflect_channels` says, and
-`through` stays where it is: it counts this channel's messages only. The caller runs it outside a
-turn (edge/call_memory.py, after every call) with the conversation's own memory.
+those messages are reflected on again with the next batch.
 """
 
 from __future__ import annotations
@@ -53,20 +59,20 @@ from rudi_platform.engine.prompt import fill
 from rudi_platform.engine.skill import RealTimeSkill
 from rudi_platform.privacy.deid import PLACEHOLDER_RE, TIER1_LABELS
 from rudi_platform.skills.contract import MemoryWrite, SkillRequest, SkillResult
-from rudi_platform.skills.manifest import CHANNEL_LATENCY
 
 FIELD = "user_memory"
-RECORD_VERSION = 1
-MAX_NEW = 6  # the person's unreflected messages one reflection reads, newest kept
-MAX_TRANSCRIPT = 80  # entries of a transcript one reflection reads, newest kept
+RECORD_VERSION = 2
+# The person's unreflected messages one reflection reads (a call's), newest kept.
+MAX_NEW = 40
+NEW_TOTAL_CHARS = 16000  # of those, the newest that fit in this many characters
 CONTEXT_CHARS = 600  # per earlier message shown as context
 NEW_CHARS = 2000  # per new message
 TOPIC_CHARS = 40
 # The answer is a small JSON object; the rest is room for a reasoning model's thinking, which
-# counts against the cap (channels.py, voice).
-MAX_TOKENS = 1200
-# How long the engine waits for a reflection, by the channel's latency class.
-BUDGET_S = {"voice": 6.0, "interactive": 8.0, "messaging": 15.0}
+# counts against the cap.
+MAX_TOKENS = 1600
+# In the background (no one waits for it), inside the edge processor's 60 s.
+BUDGET_S = 40.0
 
 # What each default kind holds, for the reflection prompt. A clone's own kind is listed by name;
 # it can describe it in an appended `reflect` text.
@@ -129,7 +135,7 @@ MEDICAL = re.compile(
 
 # ---------------------------------------------------------------------------------- the record
 def empty_record() -> dict[str, Any]:
-    return {"v": RECORD_VERSION, "facts": [], "next": 1, "through": None}
+    return {"v": RECORD_VERSION, "facts": [], "next": 1, "through": None, "hot": None}
 
 
 def _date(value: object) -> datetime.date | None:
@@ -179,6 +185,21 @@ def _stored_fact(item: object) -> dict[str, Any] | None:
     }
 
 
+def _hot_lines(value: object) -> list[dict[str, Any]] | None:
+    """The stored hot summary's lines, malformed ones left out; None when there is none (a
+    version 1 record), so it is rendered from the facts."""
+    if not isinstance(value, list):
+        return None
+    out = []
+    for item in value:
+        if isinstance(item, Mapping) and isinstance(item.get("line"), str):
+            until = _date(item.get("until"))
+            out.append(
+                {"line": item["line"], "until": until.isoformat() if until else None}
+            )
+    return out
+
+
 def load_record(value: object) -> dict[str, Any]:
     """The stored record, repaired: malformed facts left out, `next` past every id on file."""
     if isinstance(value, str):
@@ -204,6 +225,7 @@ def load_record(value: object) -> dict[str, Any]:
         "facts": facts,
         "next": following,
         "through": timeline.to_iso(moment) if moment else None,
+        "hot": _hot_lines(value.get("hot")),
     }
 
 
@@ -260,16 +282,9 @@ def _clip(text: str, limit: int) -> str:
     return cut.rstrip(" ,;:-") + "…"
 
 
-def _day_label(day: datetime.date, today: datetime.date) -> str:
-    delta = (day - today).days
-    if delta == 0:
-        return "today"
-    if delta == -1:
-        return "yesterday"
-    if delta == 1:
-        return "tomorrow"
-    label = f"{day.day} {_MONTHS[day.month - 1][:3]}"
-    return label if day.year == today.year else f"{label} {day.year}"
+def _day_label(day: datetime.date) -> str:
+    """An absolute day ("10 Dec 2026"): the hot summary is made ahead and read on later days."""
+    return f"{day.day} {_MONTHS[day.month - 1][:3]} {day.year}"
 
 
 def is_medical(text: str) -> bool:
@@ -300,34 +315,27 @@ def _entries(req: SkillRequest) -> list[Mapping[str, Any]]:
     return entries
 
 
-def _transcript(req: SkillRequest) -> list[Mapping[str, Any]] | None:
-    """A whole conversation to reflect on once (input["transcript"]), the newest
-    MAX_TRANSCRIPT entries; None when the request has none (a turn)."""
-    raw = req.input.get("transcript")
-    if not isinstance(raw, list):
-        return None
-    entries = [
-        e
-        for e in raw
-        if isinstance(e, Mapping) and e.get("role") in ("user", "assistant")
-    ]
-    return entries[-MAX_TRANSCRIPT:]
-
-
 def _unreflected(
     entries: Sequence[Mapping[str, Any]], through: datetime.datetime | None
 ) -> list[int]:
-    """Positions of the person's messages not yet reflected on (the newest MAX_NEW): those sent
-    after `through`, all of them when nothing was reflected on yet, and always this turn's."""
-    last = len(entries) - 1
+    """Positions of the person's messages not yet reflected on: those sent after `through` (all
+    of them when nothing was reflected on yet; one without a time, too), the newest MAX_NEW that
+    fit in NEW_TOTAL_CHARS."""
     out: list[int] = []
     for i, entry in enumerate(entries):
         if entry.get("role") != "user":
             continue
         at = timeline.parse(entry.get("at")) if entry.get("at") else None
-        if i == last or through is None or (at is not None and at > through):
+        if through is None or at is None or at > through:
             out.append(i)
-    return out[-MAX_NEW:]
+    out = out[-MAX_NEW:]
+    used, kept = 0, []
+    for i in reversed(out):
+        used += min(len(str(entries[i].get("content") or "")), NEW_CHARS)
+        if kept and used > NEW_TOTAL_CHARS:
+            break
+        kept.append(i)
+    return sorted(kept)
 
 
 def _has_words(entry: Mapping[str, Any]) -> bool:
@@ -407,42 +415,55 @@ class Skill(RealTimeSkill):
         ]
         return _keep_newest(live, int(self._setting(req, "max_facts")))
 
-    def contribute(self, req: SkillRequest) -> SkillResult:
-        record = load_record((req.input.get("memory") or {}).get(FIELD))
-        facts = self._live(req, record["facts"])
-        if not facts:
-            return SkillResult(output={"prompt": []})
-        today = self._today(req)
+    def hot(
+        self, req: SkillRequest, facts: Sequence[Mapping[str, Any]]
+    ) -> list[dict[str, Any]]:
+        """The hot summary made from `facts`: one ready line per live fact, by kind, then age.
+        Quoted, so the leak guard's copy check lets the reply say a fact back (it cuts quoted
+        spans, as it does for the person's goal)."""
+        live = self._live(req, facts)
         rank = {k: i for i, k in enumerate(self._categories(req))}
-        facts.sort(
+        live.sort(
             key=lambda f: (rank.get(f["kind"], len(rank)), f["noted"], _number(f["id"]))
         )
         lines = []
-        for f in facts:
-            # Quoted, so the leak guard's copy check lets the reply say a fact back (it cuts
-            # quoted spans, as it does for the person's goal).
+        for f in live:
             quoted = f["text"].replace('"', "'")
-            when = f"noted {_day_label(datetime.date.fromisoformat(f['noted']), today)}"
+            when = f"noted {_day_label(datetime.date.fromisoformat(f['noted']))}"
             until = _date(f.get("until"))
             if until is not None:
-                when += f", until {_day_label(until, today)}"
-            lines.append(f'- [{f["kind"]}] "{quoted}" ({when})')
-        text = self.section(req, "memory") + "\n" + "\n".join(lines)
-        return SkillResult(output={"prompt": [self.part("memory", text)]})
+                when += f", until {_day_label(until)}"
+            lines.append(
+                {
+                    "line": f'- [{f["kind"]}] "{quoted}" ({when})',
+                    "until": until.isoformat() if until else None,
+                }
+            )
+        return lines
+
+    def contribute(self, req: SkillRequest) -> SkillResult:
+        """Every turn: the pre-made hot summary (lines past their `until` left out) and the
+        history cap. No model call; a version 1 record is rendered from its facts."""
+        out: dict[str, Any] = {"prompt": []}
+        cap = int(self._setting(req, "window_chars"))
+        if cap > 0:
+            out["history_chars"] = cap
+        record = load_record((req.input.get("memory") or {}).get(FIELD))
+        lines = record["hot"]
+        if lines is None:
+            lines = self.hot(req, record["facts"])
+        today = self._today(req)
+        shown = [h["line"] for h in lines if not _expired(h, today)]
+        if shown:
+            text = self.section(req, "memory") + "\n" + "\n".join(shown)
+            out["prompt"] = [self.part("memory", text)]
+        return SkillResult(output=out)
 
     # ---------------------------------------------------------------------------- reflection
     def _pending(
         self, req: SkillRequest, record: Mapping[str, Any]
     ) -> tuple[list[Mapping[str, Any]], list[int]]:
         """(history, positions of the messages to reflect on); no positions: nothing to do."""
-        transcript = _transcript(req)
-        if transcript is not None:  # all of the person's words, once, on any channel
-            said = [
-                i
-                for i, e in enumerate(transcript)
-                if e.get("role") == "user" and _has_words(e)
-            ]
-            return transcript, said
         channel = str(req.input.get("channel") or req.channel)
         if channel not in (self._setting(req, "reflect_channels") or []):
             return [], []
@@ -461,8 +482,6 @@ class Skill(RealTimeSkill):
             return SkillResult(output={})
         medical = self.section(req, "medical") if self._medical(req) else ""
         system = fill(self.section(req, "reflect"), {"medical_rule": medical})
-        channel = str(req.input.get("channel") or req.channel)
-        timing = self._setting(req, "timing")
         return SkillResult(
             output={
                 "messages": [
@@ -472,9 +491,8 @@ class Skill(RealTimeSkill):
                         "content": self._material(req, record, entries, fresh),
                     },
                 ],
-                "timing": timing if timing in ("parallel", "before") else "parallel",
                 "max_tokens": MAX_TOKENS,
-                "budget_s": BUDGET_S[CHANNEL_LATENCY.get(channel, "messaging")],
+                "budget_s": BUDGET_S,
             }
         )
 
@@ -486,11 +504,9 @@ class Skill(RealTimeSkill):
         fresh: Sequence[int],
     ) -> str:
         """The reflection's user message: the facts on file, up to `window` earlier messages as
-        context, and the new messages (from the first unreflected one to this turn's). A
-        transcript is shown whole instead."""
-        whole = _transcript(req) is not None
-        start = 0 if whole else fresh[0]
-        window = 0 if whole else max(int(self._setting(req, "window")), 0)
+        context, and the new messages (from the first unreflected one on)."""
+        start = fresh[0]
+        window = max(int(self._setting(req, "window")), 0)
         context = list(entries[max(0, start - window) : start]) if window else []
         recent = list(entries[start:])
         shown = timeline.render(
@@ -518,16 +534,10 @@ class Skill(RealTimeSkill):
                 "Earlier in the conversation (context only):\n"
                 + lines(context, 0, CONTEXT_CHARS)
             )
-        if whole:
-            blocks.append(
-                f"A phone call they have just had with {coach}, the whole of it as it was "
-                "said (reflect on what the person says here):\n"
-                + lines(recent, 0, CONTEXT_CHARS)
-            )
-            return "\n\n".join(blocks)
+        via = "call" if str(req.input.get("channel") or "") == "voice" else "chat"
         blocks.append(
-            "New messages (reflect on what the person says here; the last one has just "
-            "arrived):\n" + lines(recent, len(context), NEW_CHARS)
+            f"New in the {via} (reflect on what the person says here, oldest first):\n"
+            + lines(recent, len(context), NEW_CHARS)
         )
         return "\n\n".join(blocks)
 
@@ -542,24 +552,21 @@ class Skill(RealTimeSkill):
         before = [dict(f) for f in record["facts"]]
         facts, following = self._merge(req, before, record["next"], answer, today)
 
-        if _transcript(req) is not None:
-            moved = record["through"]  # a transcript is not this channel's messages
-        else:
-            newest = [
-                moment
-                for moment in (timeline.parse(entries[i].get("at")) for i in fresh)
-                if moment is not None
-            ] or [self._now(req)]
-            through = max(newest)
-            previous = timeline.parse(record["through"])
-            if previous is not None and previous > through:
-                through = previous
-            moved = timeline.to_iso(through)
+        newest = [
+            moment
+            for moment in (timeline.parse(entries[i].get("at")) for i in fresh)
+            if moment is not None
+        ] or [self._now(req)]
+        through = max(newest)
+        previous = timeline.parse(record["through"])
+        if previous is not None and previous > through:
+            through = previous
         updated = {
             "v": RECORD_VERSION,
             "facts": facts,
             "next": following,
-            "through": moved,
+            "through": timeline.to_iso(through),
+            "hot": self.hot(req, facts),
         }
         changed = facts != before
         if updated == stored:
