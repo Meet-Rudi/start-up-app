@@ -8,9 +8,14 @@
  *   (POST /access; the cockpit decides). It is kept for this tab only (sessionStorage).
  * - "Confirm and send" posts every choice as one JSON summary (answers(), POST /submit); the
  *   service stores it with the tenant and the cockpit moves the tenant to Onboarded.
+ * - "Finish later": every step the tenant finishes is saved on the service (POST /save) as a
+ *   draft in the tenant's own folder, and the case row in PlanetScale gets the progress. Back
+ *   through the way in, on any device, the draft is loaded (POST /draft) and the zone opens at
+ *   the step to do next. Nothing is kept in the browser but the address, for this tab only. A
+ *   draft never holds the agreements' ticks (consent is given fresh when sending) or other
+ *   people's addresses (the DPA signer, invited colleagues): those are asked again.
  * - Without a slug (web/onboarding/index.html as it is) this is the MOCK-UP: no way in, nothing
- *   sent. Later: each step saved to the onboarding case (db/migrations/0005), strings from the
- *   i18n catalogue. Design: docs/onboarding/welcome-zone.md.
+ *   sent or saved. Later: strings from the i18n catalogue. Design: docs/onboarding/welcome-zone.md.
  */
 (() => {
   "use strict";
@@ -31,6 +36,10 @@
     sendRefused: "That address no longer matches the request. Reply to your invitation e-mail and we’ll help.",
     sendStored: "Your answers reached us, but the last part didn’t finish. Press “Confirm and send” again in a moment.",
     sendFailed: "That didn’t go through. Everything you entered is still here: try again in a moment.",
+    saveFailed: "We couldn’t save that step just now. Your answers are still on this page; we’ll save them with the next step.",
+    savedForLater: "Saved. Close this page whenever you like: come back with the same address and you’ll carry on here.",
+    restored: (when) => `Welcome back. Your answers from ${when} are here: carry on where you stopped.`,
+    restoredSent: (when) => `You sent your answers on ${when}. Change anything and send again from the last step.`,
   };
 
   // The offer shown in step 6 (index.html, .ob-plan): keep the two alike.
@@ -213,9 +222,11 @@
     playing: null,
     dpaSigner: "",
     changeRequest: "", // what should be different about the character, in their words
+    changeAskedAt: "", // when they asked for it
     invites: [], // colleagues to invite, e-mail addresses
     account: "", // the address that opened this copy (a tenant's copy only)
     sentAt: "", // when the answers last reached the service
+    savedAt: "", // when the service last kept a draft ("Finish later")
   };
 
   const $ = (sel, root = document) => root.querySelector(sel);
@@ -756,6 +767,114 @@
     };
   }
 
+  // ------------------------------------------------- "Finish later": the draft on the service
+  // The choices as they stand, to carry on later. Not the agreements' ticks (consent is given
+  // fresh when sending) and not other people's addresses (the DPA signer, invited colleagues).
+  const DRAFT_KEYS = [
+    "persona", "changeRequest", "changeAskedAt", "locales", "primary", "firstContact", "greeting",
+    "ownGreeting", "days", "start", "end", "weekMin", "weekMax", "quietAfter", "nudgeWindow",
+    "nudgeMax", "nudges", "ownNudges", "getToKnow", "voices",
+  ];
+  const DRAFT_FIELDS = ["ob-legal-name", "ob-vat", "ob-billing-email", "ob-country", "ob-limit", "ob-alert", "ob-per-person", "ob-role"];
+
+  function snapshot() {
+    const out = { v: 1, fields: {} };
+    for (const k of DRAFT_KEYS) out[k] = state[k];
+    for (const id of DRAFT_FIELDS) out.fields[id] = $("#" + id).value;
+    const atLimit = $('input[name="at_limit"]:checked');
+    out.fields.at_limit = atLimit ? atLimit.value : "";
+    return out;
+  }
+
+  const same = (a, b) => typeof a === typeof b && Array.isArray(a) === Array.isArray(b);
+  function restore(d) {
+    if (!d || d.v !== 1) return false;
+    for (const k of DRAFT_KEYS) if (k in d && same(d[k], state[k]) && d[k] !== null) state[k] = d[k];
+    state.locales = state.locales.filter((l) => LANG_ORDER.includes(l));
+    if (!state.locales.length) state.locales = ["en"];
+    if (!state.locales.includes(state.primary)) state.primary = state.locales[0];
+    state.locales.forEach(ensureLocale);
+    const f = d.fields || {};
+    for (const id of DRAFT_FIELDS) if (typeof f[id] === "string") $("#" + id).value = f[id];
+    const radio = f.at_limit && $(`input[name="at_limit"][value="${CSS.escape(f.at_limit)}"]`);
+    if (radio) radio.checked = true;
+    state.helloTab = state.primary;
+    state.nudgeTab = state.primary;
+    renderLocales();
+    renderCharacter();
+    renderLanguages();
+    renderRhythm();
+    renderVoices();
+    return true;
+  }
+
+  // Keep the draft on the service; true when it was kept.
+  async function saveDraft(step, current) {
+    if (!LIVE || !state.account) return false;
+    try {
+      const res = await post("/save", {
+        slug: SLUG,
+        email: state.account,
+        step,
+        current,
+        saved: STEPS.map((s) => s.key).filter((k) => state.saved.has(k)),
+        draft: snapshot(),
+      });
+      const body = await res.json().catch(() => ({}));
+      if (res.ok && body.ok) {
+        state.savedAt = body.saved_at || "";
+        return true;
+      }
+    } catch {
+      /* the answers stay on the page; the next step saves again */
+    }
+    return false;
+  }
+
+  async function loadDraft() {
+    if (!LIVE || !state.account) return null;
+    try {
+      const res = await post("/draft", { slug: SLUG, email: state.account });
+      const body = await res.json().catch(() => ({}));
+      return res.ok && body.ok && body.draft ? body : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const when = (iso) => {
+    const d = new Date(iso);
+    return isNaN(d) ? iso : d.toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+  };
+
+  // Back through the way in: the draft, if there is one, and the step to do next.
+  async function enterZone(focus) {
+    const found = await loadDraft();
+    if (found && restore(found.draft)) {
+      (found.saved || []).forEach((k) => STEPS.some((s) => s.key === k) && state.saved.add(k));
+      if (found.sent_at) {
+        state.sentAt = found.sent_at;
+        state.saved.add("agreements"); // sending is the last step's save
+        openZone(focus, DONE);
+        say(TEXT.restoredSent(when(found.sent_at)));
+        return;
+      }
+      const at = STEPS.findIndex((s) => s.key === found.current);
+      openZone(focus, at === -1 ? furthest() : Math.min(at, furthest()));
+      say(TEXT.restored(when(found.saved_at)));
+      return;
+    }
+    openZone(focus);
+  }
+
+  async function finishLater(button) {
+    const key = STEPS[state.current] ? STEPS[state.current].key : "welcome";
+    button.disabled = true;
+    const ok = await saveDraft(key, key);
+    button.disabled = false;
+    say(ok ? TEXT.savedForLater : TEXT.saveFailed);
+  }
+
   // ------------------------------------------------- the service: way in and sending
   function post(path, body) {
     const stop = new AbortController();
@@ -796,10 +915,10 @@
     return Math.max(STEPS.findIndex((s) => s.key === key), 0);
   }
 
-  function openZone(focus) {
+  function openZone(focus, index) {
     $("#ob-gate").hidden = true;
     document.documentElement.classList.add("is-open");
-    show(startIndex(), focus);
+    show(index === undefined ? startIndex() : index, focus);
   }
 
   async function checkAccess(form) {
@@ -824,7 +943,7 @@
       state.account = input.value;
       remember(state.account);
       message(box, "");
-      openZone(true);
+      await enterZone(true);
       return;
     }
     if (outcome === "refused") input.setAttribute("aria-invalid", "true");
@@ -910,11 +1029,23 @@
       return;
     }
     state.saved.add(key);
-    show(Math.min(STEPS.findIndex((s) => s.key === key) + 1, DONE));
+    const next = Math.min(STEPS.findIndex((s) => s.key === key) + 1, DONE);
+    show(next);
+    // "Finish later": kept on the service as they go; the page does not wait for it.
+    if (LIVE) {
+      saveDraft(key, next >= DONE ? STEPS[STEPS.length - 1].key : STEPS[next].key).then((ok) => {
+        if (!ok) say(TEXT.saveFailed);
+      });
+    }
   });
 
   document.addEventListener("click", (e) => {
     const t = e.target;
+    const later = t.closest("[data-finish-later]");
+    if (later) {
+      finishLater(later);
+      return;
+    }
     const go = t.closest("[data-goto]");
     if (go) {
       show(Number(go.dataset.goto));
@@ -1102,9 +1233,17 @@
   } else {
     // A tenant's copy: the address of the request opens it, once per tab.
     $(".ob-mock").textContent = "Test copy · nothing is charged";
+    // "Finish later" beside every step's buttons from step 2 on (a tenant's copy only).
+    $$(".ob-step .ob-actions").forEach((row) => {
+      const form = row.closest(".ob-step");
+      if (!form || form.dataset.step === "welcome") return;
+      const submit = row.querySelector('button[type="submit"]');
+      const later = el("button", { class: "ob-link", type: "button", "data-finish-later": "" }, icon("i-clock"), document.createTextNode("Finish later"));
+      row.insertBefore(later, submit);
+    });
     state.account = remembered();
     if (state.account) {
-      openZone(false);
+      enterZone(false);
     } else {
       $("#ob-gate").hidden = false;
       $("#ob-gate-email").focus({ preventScroll: true });

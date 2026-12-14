@@ -527,7 +527,8 @@ class Packages(unittest.TestCase):
         brief = {s.slug: s for s in rudi_skills.load_all()}[
             "call-goals-and-whatsapp-handoff"
         ]
-        self.assertEqual(brief.manifest.version, (1, 1, 0))  # the name-placeholder note
+        # 1.1.0 the name-placeholder note; 1.2.0 the handoff_goals setting (default: as before)
+        self.assertEqual(brief.manifest.version, (1, 2, 0))
 
 
 if __name__ == "__main__":

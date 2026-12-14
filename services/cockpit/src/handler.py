@@ -57,6 +57,7 @@ import boto3
 from app import BadRequest, Cockpit, Forbidden
 from auth import ACCOUNTS_KEY, Accounts, AuthError, SesMailer, admins_from_env
 from awsreads import AwsReads
+from backbone import from_env as backbone_from_env
 from enable import lambda_invoker
 from rudi_platform.naming import tenant_name
 from s3docs import Conflict, Docs
@@ -304,6 +305,8 @@ def build(event: dict[str, Any]) -> tuple[Accounts, Cockpit]:
         notify_cc=os.environ.get("ONBOARDING_NOTIFY_CC", ""),
         edge_invoke=edge_invoke,
         self_invoke=self_invoke,
+        # PlanetScale (migration 0005): on when DB_HOST is set; connects on first use only.
+        backbone=backbone_from_env(lambda: client("secretsmanager"), docs),
     )
 
 
@@ -360,6 +363,22 @@ def onboarding_complete(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": type(e).__name__}
 
 
+def onboarding_progress(params: dict[str, Any]) -> dict[str, Any]:
+    """{"onboarding_progress": {"slug", "email", "draft"}} from the welcome zone's Lambda after a
+    saved step (app.Cockpit.onboarding_progress). Direct invoke only, sent asynchronously, like
+    onboarding_complete. Answers ids and outcome only; the address is never logged."""
+    try:
+        _accounts, cockpit = build({})
+        return cockpit.onboarding_progress(
+            str(params.get("slug", "")),
+            str(params.get("email", "")),
+            str(params.get("draft", "")),
+        )
+    except Exception as e:  # noqa: BLE001 - an async save: the S3 draft stands
+        print(f"onboarding.progress_invoke failed error={type(e).__name__}")
+        return {"ok": False, "error": type(e).__name__}
+
+
 def enable_auto(params: dict[str, Any]) -> dict[str, Any]:
     """{"enable_auto": {"slug", "submission"}}: the Enable step's automatic run, started by this
     function for itself after a welcome-zone send with Automate on (app.Cockpit.onboarding_
@@ -372,6 +391,19 @@ def enable_auto(params: dict[str, Any]) -> dict[str, Any]:
     except Exception as e:  # noqa: BLE001 - an async run: no retry storm, the page shows it
         print(f"enable.auto_invoke failed error={type(e).__name__}")
         return {"ok": False, "error": type(e).__name__}
+
+
+def backbone_sync() -> dict[str, Any]:
+    """{"backbone_sync": true}: every tenant's stage and the shared libraries into PlanetScale
+    (app.Cockpit.sync_backbone). deploy.py sends it after each cockpit deploy; the Function URL
+    cannot (it always carries requestContext). Answers counts and reasons only."""
+    try:
+        _accounts, cockpit = build({})
+        out = cockpit.sync_backbone(None)
+    except Exception as e:  # noqa: BLE001 - the caller prints the outcome
+        print(f"backbone.sync_invoke failed error={type(e).__name__}")
+        return {"release": RELEASE, "ok": False, "error": type(e).__name__}
+    return {"release": RELEASE, **out}
 
 
 def limits_check() -> dict[str, Any]:
@@ -438,6 +470,8 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         return selfcheck()
     if "requestContext" not in event and event.get("limits_check") is True:
         return limits_check()
+    if "requestContext" not in event and event.get("backbone_sync") is True:
+        return backbone_sync()
     if "requestContext" not in event and isinstance(
         event.get("onboarding_invite"), dict
     ):
@@ -450,6 +484,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         event.get("onboarding_complete"), dict
     ):
         return onboarding_complete(event["onboarding_complete"])
+    if "requestContext" not in event and isinstance(
+        event.get("onboarding_progress"), dict
+    ):
+        return onboarding_progress(event["onboarding_progress"])
     if "requestContext" not in event and isinstance(event.get("enable_auto"), dict):
         return enable_auto(event["enable_auto"])
     out = _route(event)

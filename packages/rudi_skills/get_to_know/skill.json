@@ -1,0 +1,212 @@
+{
+  "format": "rudi-skill@1",
+  "slug": "get-to-know",
+  "version": "1.0.0",
+  "kind": "real_time",
+  "name": "Get to know",
+  "summary": "Journey stage: gets to know a new person with a few basic questions before any coaching, one question per reply and something given back in every reply; with offer_call, offers a short get-to-know call when the edge can place one, else asks in the chat.",
+  "channels": [
+    "whatsapp",
+    "api",
+    "widget",
+    "telegram",
+    "voice"
+  ],
+  "hooks": [
+    "on_enter",
+    "contribute",
+    "on_signals"
+  ],
+  "outcomes": [
+    "done"
+  ],
+  "prompt_sections": {
+    "body": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    },
+    "body_voice": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    },
+    "offer": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    },
+    "offered": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "call_time": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "arranged": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "unreached": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    },
+    "wrap_up": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    }
+  },
+  "settings": {
+    "questions": {
+      "type": "str_list",
+      "default": [
+        "tone",
+        "contact_times",
+        "focus",
+        "why",
+        "obstacles",
+        "setback_help"
+      ],
+      "overridable": true,
+      "description": "The questions to ask, in order: keys of the library in questions.json. A key the library does not have is ignored."
+    },
+    "max_questions": {
+      "type": "int",
+      "default": 6,
+      "min": 1,
+      "max": 15,
+      "overridable": true,
+      "description": "At most this many of `questions` are asked (the first ones)."
+    },
+    "offer_call": {
+      "type": "bool",
+      "default": false,
+      "overridable": true,
+      "description": "Offer a short get-to-know call first. The call is offered only when this is true and the edge says a call is possible (get_to_know.call_options is present); otherwise the questions are asked in the chat."
+    },
+    "call_minutes": {
+      "type": "int",
+      "default": 10,
+      "min": 3,
+      "max": 15,
+      "overridable": true,
+      "description": "How long a get-to-know call may last. The edge places the call with this as max_minutes; the call's own max_minutes wins when given."
+    },
+    "call_tries": {
+      "type": "int",
+      "default": 2,
+      "min": 1,
+      "max": 3,
+      "overridable": true,
+      "description": "Edge: how many times the edge tries the agreed call before the person counts as unreached."
+    },
+    "retry_after_minutes": {
+      "type": "int",
+      "default": 30,
+      "min": 15,
+      "max": 240,
+      "overridable": true,
+      "description": "Edge: minutes between an unanswered call and the next try."
+    },
+    "prefer_within_window": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "Edge: suggest call times inside the 24-hour messaging window that the person's message opened, so a free-form follow-up can be sent after the call."
+    },
+    "alert_when_unreached": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "Edge: alert the tenant's team when every try went unanswered."
+    },
+    "chat_when_declined": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "When the person declines the call or cannot be reached: true asks the questions in the chat; false records what is known and moves on."
+    },
+    "allow_skip": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "true: a question the person would rather not answer is recorded as skipped and never asked again. false: nothing is skipped; such a question is asked once more later, in other words (max_chat_turns still ends the stage)."
+    },
+    "move_on_when_insisting": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "true: a person who wants to start on their goal right away moves on at once with what is known. false: Rudi first says briefly why a few questions help and asks to go on; if they insist again, they move on."
+    },
+    "max_chat_turns": {
+      "type": "int",
+      "default": 12,
+      "min": 2,
+      "max": 30,
+      "overridable": true,
+      "description": "In the chat, the stage ends after this many question turns, whatever is still open, so nobody is held up."
+    },
+    "care_owner": {
+      "type": "str",
+      "default": "their doctor or care team",
+      "overridable": true,
+      "description": "Who looks after medical matters, as the prompt names them (\"their care team\")."
+    },
+    "chat_channel_name": {
+      "type": "str",
+      "default": "WhatsApp",
+      "overridable": true,
+      "description": "The chat channel a call says Rudi continues on afterwards."
+    }
+  },
+  "memory": {
+    "reads": {
+      "get_to_know": "json"
+    },
+    "writes": {
+      "get_to_know": "json",
+      "get_to_know_turns": "int"
+    },
+    "session": [
+      "get_to_know_turns"
+    ]
+  },
+  "signals": [
+    "answers",
+    "skipped",
+    "call_offered",
+    "call_at",
+    "call_declined",
+    "get_to_know_done"
+  ],
+  "markers": [
+    "get_to_know",
+    "call_offered",
+    "call_declined",
+    "call_at",
+    "# getting to know them",
+    "# a short call to get to know them",
+    "# the call you offered",
+    "# your call is arranged",
+    "# you could not reach them by phone",
+    "[runtime:"
+  ],
+  "data_classes": [
+    "personal",
+    "health"
+  ]
+}

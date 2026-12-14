@@ -15,9 +15,19 @@ What the edge uses from here:
                              in TenantIdentity when the clone version id is minted, so a changed
                              definition is noticed and gets a new version id. Line endings in
                              content files do not count (a Windows checkout hashes the same).
-    load(slug, identity, assets, *, manifests=None, runtime=None)
+    load(slug, identity, assets, *, manifests=None, runtime=None, version="live")
                              the tenant's clone, seeded into a fresh in-memory registry with the
                              ids in `identity`, then loaded for the Turn Engine
+    VERSIONS                 what `version` may be: "live" (the default) or "staging"
+
+Staging. A tenant module may define `STAGING`: the next clone version, tried on synthetic
+conversations before it goes live. It holds replacements for any of COMPOSITION, JOURNEY,
+SETTINGS and PERSONAS (STAGING_NAMES), each a whole value. load(…, version="staging") seeds the
+live version as usual, then a draft from it with STAGING applied, published to staging, and
+loads that: the same tenant and clone ids, its own clone version id (minted once per process,
+for this live version and this STAGING) and version number 2. Without STAGING, staging is live.
+STAGING is not part of content_hash(slug): changing it leaves the live clone's identity alone
+(content_hash(slug, "staging") covers it).
 
 CM is parked (edge.md §1): its clone keeps loading through services/whatsapp and services/call,
 so load("cm", …) raises NotImplementedError. Importing this package loads no tenant and nothing
@@ -31,9 +41,9 @@ import importlib
 import json
 import logging
 import os
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from types import ModuleType
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from rudi_platform.edge.contracts import TenantIdentity
@@ -63,6 +73,17 @@ DEFINITION = (
     "ASSETS",
     "SETTINGS",
 )
+LIVE, STAGING = "live", "staging"
+VERSIONS = (LIVE, STAGING)
+# What a module's STAGING may replace, and the registry draft field each one is.
+STAGING_NAMES = {
+    "COMPOSITION": "composition",
+    "JOURNEY": "journey",
+    "SETTINGS": "settings",
+    "PERSONAS": None,  # personas are their own records
+}
+# (slug, live version id, staging content hash) -> the staging clone version id of this process
+_STAGING_IDS: dict[tuple[str, str, str], str] = {}
 
 
 def _known(slug: str) -> str:
@@ -106,14 +127,41 @@ def _content_files(slug: str) -> list[tuple[str, bytes]]:
     return sorted(found)
 
 
-def content_hash(slug: str) -> str:
+def _version(version: str) -> str:
+    if version not in VERSIONS:
+        raise ValueError(
+            f"version must be one of {', '.join(VERSIONS)}, got {version!r}"
+        )
+    return version
+
+
+def staging(slug: str) -> dict[str, Any]:
+    """Tenant `slug`'s STAGING replacements ({} when it has none); ValueError for a name it may
+    not replace (STAGING_NAMES)."""
+    raw = getattr(module(slug), "STAGING", None)
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise TypeError(f"tenant {slug!r}: STAGING must be a dict")
+    unknown = sorted(set(raw) - set(STAGING_NAMES))
+    if unknown:
+        raise ValueError(
+            f"tenant {slug!r}: STAGING may replace {', '.join(STAGING_NAMES)}, not {unknown}"
+        )
+    return dict(raw)
+
+
+def content_hash(slug: str, version: str = LIVE) -> str:
     """sha256 hex over everything that defines tenant `slug`'s clone (see the module docstring).
 
     Stable across runs, machines and dict ordering; any change to a defining value or a content
-    file changes it.
+    file changes it. `version="staging"` also covers the module's STAGING (the live hash never
+    does), so a changed staging definition is told apart.
     """
     mod = module(slug)
     definition = {name: getattr(mod, name, None) for name in DEFINITION}
+    if _version(version) == STAGING and staging(slug):
+        definition["STAGING"] = staging(slug)
     digest = hashlib.sha256()
     digest.update(f"{HASH_FORMAT}\n".encode())
     digest.update(
@@ -138,6 +186,7 @@ def load(
     *,
     manifests: Iterable[SkillManifest] | None = None,
     runtime: SkillRuntime | None = None,
+    version: str = LIVE,
 ) -> LoadedClone:
     """Tenant `slug`'s clone, ready for the Turn Engine, with the ids in `identity`.
 
@@ -145,8 +194,10 @@ def load(
     version ids, then `load_clone` (the publish checks, the skills bound to this build's code,
     the assets read from `assets`). `manifests` defaults to rudi_skills.manifests() and `runtime`
     to rudi_skills.runtime() (one load of the skill packages serves both), as CM's chat engine
-    does. CloneLoadError when the clone does not load.
+    does. `version="staging"` loads the module's STAGING version instead (see the module
+    docstring). CloneLoadError when the clone does not load; ValueError for another version.
     """
+    _version(version)
     mod = module(slug)
     if slug in PARKED:
         raise NotImplementedError(
@@ -171,4 +222,56 @@ def load(
         )
     store = InMemoryRegistryStore()
     mod.seed(store, manifests, identity)
-    return load_clone(store, PLATFORM, identity.version_id, runtime, assets)
+    version_id = identity.version_id
+    staged = staging(slug) if version == STAGING else {}
+    if staged:
+        version_id = _seed_staging(store, mod, slug, identity, staged)
+    return load_clone(store, PLATFORM, version_id, runtime, assets)
+
+
+def staging_version_id(slug: str, identity: TenantIdentity) -> str:
+    """The clone version id tenant `slug`'s staging version is served under in this process:
+    minted once (rudi_platform.ids) per live version and STAGING definition."""
+    from rudi_platform.ids import Cat, new_id
+
+    key = (slug, identity.version_id, content_hash(slug, STAGING))
+    if key not in _STAGING_IDS:
+        _STAGING_IDS[key] = new_id(Cat.CLONE_VERSION)
+    return _STAGING_IDS[key]
+
+
+def _seed_staging(
+    store: Any,
+    mod: ModuleType,
+    slug: str,
+    identity: TenantIdentity,
+    staged: Mapping[str, Any],
+) -> str:
+    """A draft from the live version with `staged` applied, published to staging: its id."""
+    from rudi_platform.registry import TenantContext, publish_to_staging
+
+    ctx = TenantContext(identity.tenant_id)
+    draft = store.create_draft(
+        ctx,
+        identity.clone_id,
+        identity.version_id,
+        version_id=staging_version_id(slug, identity),
+    )
+    changes = {
+        field: staged[name]
+        for name, field in STAGING_NAMES.items()
+        if field is not None and name in staged
+    }
+    if changes:
+        store.update_draft(ctx, draft.id, **changes)
+    if "PERSONAS" in staged:
+        composition = staged.get("COMPOSITION") or mod.COMPOSITION
+        name = getattr(mod, "PERSONA_NAME", None) or mod.CLONE_NAME
+        for persona in store.personas(ctx, draft.id):
+            store.remove_persona(ctx, draft.id, persona.key)
+        for key, ocean in staged["PERSONAS"].items():
+            store.put_persona(
+                ctx, draft.id, key, name, ocean, languages=composition["locales"]
+            )
+    publish_to_staging(store, ctx, draft.id)
+    return draft.id

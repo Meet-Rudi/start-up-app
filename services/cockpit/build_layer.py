@@ -3,6 +3,10 @@
 Build the meetrudi-internal-prod-cockpit-deps Lambda layer (mounted at /opt):
 
     python/rudi_platform, rudi_tenants, rudi_skills   the platform core and CM's clone
+    python/pymysql, certifi                           the PlanetScale driver (backbone.py), as
+                                                      services/db-migrate ships it
+    cockpit_data/voices.json                          the voice line-up (welcome zone), for the
+                                                      registry_voices sync
     cockpit_data/skills/*.json                        released skill manifests (catalogue)
     cockpit_data/questionnaire.json                   the request form's labels (prospect-intake)
     cockpit_data/user_todo.json                       console-only to-dos from USER-TODO.md
@@ -36,6 +40,9 @@ LAYER = os.path.join(HERE, "layer")
 PY = os.path.join(LAYER, "python")
 DATA = os.path.join(LAYER, "cockpit_data")
 STATIC = os.path.join(LAYER, "static")
+# The PlanetScale driver, pinned as services/db-migrate and the edge pin it; certifi floats so
+# the CA bundle stays current. Fetched for Lambda's platform, never a Windows wheel.
+REQUIREMENTS = ["PyMySQL==1.1.1", "certifi"]
 SKIP = shutil.ignore_patterns(
     "tests", "__pycache__", "*.pyc", ".pytest_cache", ".mypy_cache", ".ruff_cache"
 )
@@ -55,6 +62,9 @@ assert skills and clone["skills"], "catalogue is empty"
 assert os.path.isfile(os.path.join({static!r}, "index.html"))
 from rudi_platform.edge.library import load_library
 assert load_library().templates, "the phrase library (edge/library.json) is missing"
+import pymysql, backbone, backbone_case, backbone_library
+voices, library = backbone.library_sources({data!r})
+assert voices.get("voices") and library.get("phrases"), "a library source is empty"
 print(len(skills), "skills,", len(clone["skills"]), "in CM's clone")
 """
 
@@ -165,6 +175,14 @@ def main() -> None:
         shutil.rmtree(LAYER)
     os.makedirs(PY)
     os.makedirs(os.path.join(DATA, "skills"))
+    pip = [
+        sys.executable, "-m", "pip", "install", "--target", PY, "--python-version", "3.12",
+        "--only-binary=:all:", "--no-compile", "--no-deps",
+        "--platform", "manylinux_2_17_x86_64", "--platform", "manylinux2014_x86_64",
+        *REQUIREMENTS,
+    ]
+    if subprocess.run(pip, check=False).returncode != 0:
+        sys.exit("!! layer build failed (pip: PyMySQL, certifi)")
     for pkg in ("rudi_platform", "rudi_tenants", "rudi_skills"):
         shutil.copytree(
             os.path.join(ROOT, "packages", pkg), os.path.join(PY, pkg), ignore=SKIP
@@ -177,6 +195,10 @@ def main() -> None:
     shutil.copy(
         os.path.join(ROOT, "services", "prospect-intake", "src", "questionnaire.json"),
         os.path.join(DATA, "questionnaire.json"),
+    )
+    shutil.copy(
+        os.path.join(ROOT, "services", "welcome-zone", "src", "voices.json"),
+        os.path.join(DATA, "voices.json"),
     )
     _write("user_todo.json", user_todos())
     _write("migrations.json", migrations())
