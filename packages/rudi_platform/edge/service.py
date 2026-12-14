@@ -3011,8 +3011,9 @@ def _arg(event: Mapping[str, Any], name: str) -> str:
 
 def _clone_facts(slug: str) -> dict[str, Any]:
     """What the tenant's module (packages/rudi_tenants/{slug}.py, as deployed with this edge)
-    fixes: its languages and check-in hours (the cockpit's Enable step compares the tenant's
-    choices with them). {"present": False} when the edge has no module for the slug."""
+    fixes: its languages, check-in hours and whether its get-to-know skill offers a call (the
+    cockpit's Enable step compares the tenant's choices with them). {"present": False} when
+    the edge has no module for the slug."""
     try:
         import rudi_tenants
 
@@ -3025,7 +3026,37 @@ def _clone_facts(slug: str) -> dict[str, Any]:
         "locales": [str(x) for x in getattr(mod, "LOCALES", ()) or ()],
         "check_in_hours": [str(h) for h in hours] if len(hours) == 2 else None,
         "timezone": str(getattr(mod, "TIMEZONE", "") or ""),
+        "get_to_know": _get_to_know_facts(getattr(mod, "COMPOSITION", None)),
     }
+
+
+def _get_to_know_facts(composition: Any) -> dict[str, bool]:
+    """{present, offer_call} of the composition's get-to-know skill (contract C7): its
+    offer_call is the clone's own setting, else the skill's default, else False."""
+    items = composition.get("skills") if isinstance(composition, Mapping) else None
+    found = next(
+        (i for i in items or () if isinstance(i, Mapping) and i.get("skill") == gtk.SKILL),
+        None,
+    )
+    if found is None:
+        return {"present": False, "offer_call": False}
+    own = found.get("settings")
+    value = own.get("offer_call") if isinstance(own, Mapping) else None
+    if not isinstance(value, bool):
+        value = _skill_default(gtk.SKILL, "offer_call")
+    return {"present": True, "offer_call": value is True}
+
+
+def _skill_default(slug: str, setting: str) -> Any:
+    """A skill's default for one setting, from its manifest; None when unknown."""
+    try:
+        import rudi_skills
+
+        manifest = next((m for m in rudi_skills.manifests() if m.slug == slug), None)
+        found = manifest.settings.get(setting) if manifest is not None else None
+    except Exception:  # noqa: BLE001 - the skill package cannot say: unknown
+        return None
+    return found.default if found is not None else None
 
 
 def _content_current(slug: str, content_hash: str) -> bool | None:

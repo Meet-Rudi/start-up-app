@@ -22,7 +22,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from typing import Any
 
-from rudi_platform.edge.contracts import ESCALATION_KINDS, iso
+from rudi_platform.edge.contracts import ALERT_KINDS, iso
 from rudi_platform.memory.dualwrite import DualWrite
 from rudi_platform.memory.escalation_index import (
     ACKNOWLEDGED,
@@ -109,7 +109,7 @@ class Escalations:
         out: dict[str, Any] = {
             **summary(active),
             "active": active,
-            "kinds": list(ESCALATION_KINDS),
+            "kinds": list(ALERT_KINDS),  # the four detected kinds and `unreached`
             "history": None,
         }
         if history_page:
