@@ -5,13 +5,13 @@
     "tone": {
       "group": "communication",
       "category": "preference",
-      "ask": "how they like you to talk with them: \"short and to the point, or a bit chattier? More encouraging, or more straight?\"",
+      "ask": "how they like you to talk with them: \"short and to the point or a bit chattier, and more encouraging or more straight?\"",
       "purpose": "so every later message has the tone that suits them"
     },
     "contact_times": {
       "group": "communication",
       "category": "routine",
-      "ask": "when it suits them that you check in: \"which times and days are good, and which days are best avoided?\"",
+      "ask": "when it suits them that you check in: \"which days and times suit you best (and any to avoid)?\"",
       "purpose": "so check-ins come when they can answer"
     },
     "channel_pref": {

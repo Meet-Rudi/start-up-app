@@ -154,6 +154,19 @@ AFTER_DECLINE = {
         "ask what they would like to work on first. Do not ask the getting-to-know questions."
     ),
 }
+# The body's one question: on the turn that offers the call, the offer, and nothing in the body
+# competes with it (the model kept asking its own question instead: evals of 2026-12-14).
+NEXT_QUESTION = {
+    False: (
+        "Usually it is the next getting-to-know question from the runtime note, asked in your "
+        "own words and in their language."
+    ),
+    True: (
+        "In THIS reply that question is the offer of a short call, described below, in their "
+        "language: no getting-to-know question, and no question of your own about their "
+        "routine, their plans or anything you asked before."
+    ),
+}
 UNREACHED_NEXT = {
     True: "Then get to know them here in the chat instead, with the questions below.",
     False: "Then move on, as described below.",
@@ -328,8 +341,11 @@ class Skill(RealTimeSkill):
     def values(self, req: SkillRequest) -> dict[str, object]:
         chat = bool(self.setting(req, "chat_when_declined"))
         insist = bool(self.setting(req, "move_on_when_insisting"))
+        rec = record((req.input.get("memory") or {}).get(FIELD))
+        offering = req.input.get("channel") != VOICE and self.mode(req, rec) == OFFER
         return {
             **super().values(req),
+            "next_question": NEXT_QUESTION[offering],
             "care_owner": self.setting(req, "care_owner"),
             "chat_channel_name": self.setting(req, "chat_channel_name"),
             "skipping": SKIP[bool(self.setting(req, "allow_skip"))],
@@ -552,12 +568,43 @@ class Skill(RealTimeSkill):
                 "follows more naturally from what they just said):"
             )
             lines += self._lines(open_keys)
-        else:
+        elif mode == OFFER:
+            # The call offer is this reply's one question. The questions are named, not worded
+            # (only the first, for a "no call" in this very message), and the note ends on the
+            # offer, so the model does not ask a question in place of the offer.
             lines.append(
-                "[Runtime: the questions to ask here in the chat, in this order, only once they "
-                "choose the chat over a call:"
+                "[Runtime: the questions wait until they choose the chat over a call (in this "
+                f"order: {', '.join(open_keys)}). Only if this message already says they would "
+                "rather not have a call, ask the first one instead of offering the call:"
             )
-            lines += self._lines(open_keys)
+            lines += self._lines(open_keys[:1])
+            lines.append(
+                "Otherwise THIS reply offers the call, as described above, with the suggested "
+                "times, and asks no getting-to-know question: the offer is its one question. "
+                "Set `call_offered` to true."
+            )
+        elif mode == ARRANGED:
+            # The questions are for the call: none is worded here (the model asked them anyway).
+            lines.append(
+                "[Runtime: the getting-to-know questions are for the call. Ask none of them in "
+                "this chat, not even after confirming the time."
+                + (
+                    " Only if they cancel the call or would rather do it here, ask the first one:"
+                    if open_keys
+                    else ""
+                )
+            )
+            lines += self._lines(open_keys[:1])
+        else:
+            # Offered, not yet answered: as on the offer turn, only the first question is
+            # worded, for a "no call" in this very message.
+            lines.append(
+                "[Runtime: the getting-to-know questions wait for the call (in this order: "
+                f"{', '.join(open_keys)}). Ask none of them while the call is being arranged, "
+                "and none once they pick a time; only if they would rather not have a call, ask "
+                "the first one:"
+            )
+            lines += self._lines(open_keys[:1])
         lines += self._known(rec)
         wrap = mode == FINISHED
         if mode == CHAT:

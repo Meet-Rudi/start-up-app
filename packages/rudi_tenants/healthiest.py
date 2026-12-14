@@ -320,6 +320,10 @@ def _staging_skills() -> list[dict[str, Any]]:
         elif item["skill"] == "call-goals-and-whatsapp-handoff":
             # A get-to-know call asks its questions and closes itself; Rudi writes first after.
             item["settings"] = {**item["settings"], "handoff_goals": []}
+        elif item["skill"] == "check-in-promise":
+            # While Rudi is still asking when it suits them, it promises no check-in time
+            # (the eval of 2026-12-14: "evenings after seven", then "I'll check in at 12:17").
+            item["settings"] = {**item["settings"], "quiet_stages": ["get_to_know"]}
     care_team = {"mode": "append", "text": {"*": CARE_TEAM}}
     out.append(
         {

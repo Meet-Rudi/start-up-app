@@ -325,6 +325,8 @@ class Prompt(unittest.TestCase):
         self.assertIn("Questions left: 5.", text)
         self.assertIn("their doctor or care team", text)  # care_owner's default
         self.assertNotIn("# A short call", text)
+        self.assertIn(gtk.NEXT_QUESTION[False], text)
+        self.assertNotIn(gtk.NEXT_QUESTION[True], text)
         for name in PLACEHOLDERS:
             self.assertNotIn(name, text)
 
@@ -349,7 +351,16 @@ class Prompt(unittest.TestCase):
         self.assertIn("2026-12-13T14:00:00+01:00 to 2026-12-13T19:45:00+01:00", text)
         self.assertIn("written exactly like 2026-12-13T14:00:00+01:00", text)
         self.assertIn(gtk.AFTER_DECLINE[True], text)
-        self.assertIn("only once they choose the chat over a call", text)
+        # The offer is this reply's one question: the questions are named, and only the
+        # first is worded (for a "no call" in this very message).
+        self.assertIn("THIS reply offers the call", text)
+        self.assertNotIn("only once they choose the chat over a call", text)
+        # Nothing in the body competes with the offer: its one question is the offer.
+        self.assertIn(gtk.NEXT_QUESTION[True], text)
+        self.assertNotIn(gtk.NEXT_QUESTION[False], text)
+        lib = gtk.library()
+        worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
+        self.assertEqual(len(worded), 1, worded)
         for name in PLACEHOLDERS:
             self.assertNotIn(name, text)
         text = prompt(request("contribute", memory=memory, settings={
@@ -362,6 +373,11 @@ class Prompt(unittest.TestCase):
             request("contribute", memory=memory, settings={"offer_call": True})
         )
         self.assertIn("# The call you offered", text)
+        # While the call is being arranged, only the first question is worded (for a "no").
+        lib = gtk.library()
+        worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
+        self.assertEqual(len(worded), 1, worded)
+        self.assertIn("none once they pick a time", text)
         text = prompt(request("contribute", memory={"get_to_know": rec("offered")},
                               settings={"offer_call": True}))  # fmt: skip
         self.assertIn(gtk.NO_CALL, text)
@@ -375,6 +391,11 @@ class Prompt(unittest.TestCase):
         self.assertIn("16:30", text)
         self.assertIn(gtk.NO_RESCHEDULE, text)
         self.assertNotIn("Questions left", text)
+        # The questions are for the call: only the first is worded, for a cancelled call.
+        self.assertIn("the getting-to-know questions are for the call", text)
+        lib = gtk.library()
+        worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
+        self.assertEqual(len(worded), 1, worded)
         memory = {"get_to_know": rec("calling", call=call, call_options=options())}
         text = prompt(
             request("contribute", memory=memory, settings={"offer_call": True})

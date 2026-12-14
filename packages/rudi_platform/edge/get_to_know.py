@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import copy
 import datetime
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -284,6 +285,27 @@ def parse_call_at(value: Any, tz: str) -> datetime.datetime | None:
     if at.tzinfo is None:
         at = at.replace(tzinfo=timeline.zone(tz))
     return _ceil_quarter(at)
+
+
+_CLOCK = re.compile(r"^\s*(\d{1,2})[:.h](\d{2})\s*$")
+
+
+def same_as_booked(
+    wanted: Any, at: datetime.datetime | None, booked_at: Any, tz: str
+) -> bool:
+    """Is `call_at` the booked call's time said again? The same start (`at`, read), or a bare
+    clock time ("13:15") equal to the booked start's local time. A model restating the agreed
+    time is no new booking, and must never draw the "can't call then" line."""
+    booked = timeline.parse(booked_at)
+    if booked is None:
+        return False
+    if at is not None:
+        return at == booked
+    m = _CLOCK.match(wanted) if isinstance(wanted, str) else None
+    if m is None:
+        return False
+    local = booked.astimezone(timeline.zone(tz))
+    return (int(m.group(1)), int(m.group(2))) == (local.hour, local.minute)
 
 
 def offered(at: datetime.datetime, options: Mapping[str, Any] | None) -> bool:
