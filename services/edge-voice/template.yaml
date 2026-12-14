@@ -2,8 +2,8 @@ AWSTemplateFormatVersion: "2010-09-09"
 Transform: AWS::Serverless-2016-10-31
 Description: >
   MEET_RUDI tenant edge, phone calls (docs/platform/edge-voice.md, decision #51). Every 15
-  minutes the placer rings the participants who agreed to calls and are due a check-in, inside
-  their tenant's window. Twilio ConversationRelay holds the call and owns speech; an API Gateway
+  minutes the placer rings the participants who agreed to calls and are due a check-in, and
+  those who booked a get-to-know call in the chat, inside their tenant's window. Twilio ConversationRelay holds the call and owns speech; an API Gateway
   WebSocket (stage "live") carries text to the relay, which runs one turn of the tenant's clone
   per utterance, on the same platform path as WhatsApp (EU-only cascade, de-identification, dual
   write). Twilio's status callback closes each attempt; an admin function serves the operator.
@@ -83,7 +83,8 @@ Globals:
         WS_URL: !Sub "wss://${RelayApi}.execute-api.${AWS::Region}.amazonaws.com/live"
         WS_MANAGEMENT_URL: !Sub "https://${RelayApi}.execute-api.${AWS::Region}.amazonaws.com/live"
         # The WhatsApp edge's FIFO queue: a finished call's words go to its memory job there
-        # (decision #56). Its queue policy already lets the runner role send.
+        # (decision #56), and a get-to-know try's call_event jobs ("placed", "ended") go to the
+        # person's conversation group. Its queue policy already lets the runner role send.
         INBOUND_QUEUE_URL: !Sub "https://sqs.${AWS::Region}.amazonaws.com/${AWS::AccountId}/meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-inbound.fifo"
     Tags:
       env: !Ref Stage

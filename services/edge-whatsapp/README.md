@@ -271,6 +271,15 @@ ContentSids come from `list_templates`, step 5 above):
 The tool calls the admin function's `import_contacts` (edge.md §5) in batches of 50; the same
 action can be invoked directly with a payload of at most 100 contacts.
 
+## Get-to-know calls
+
+For a clone with the get-to-know skill, the chat offers a short call and books it
+(docs/platform/edge-voice.md §10). The WhatsApp side needs two settings, both set with this tool:
+the `after_call` template (the thank-you once the 24-hour window has closed; no variables, or
+`{org}` only) and, if wanted, `alerts --off unreached` (the team's alert recorded without an
+e-mail). The commands, and a synthetic try with `simulate`'s `"version": "staging"` and
+`"offer_call": true`, are in [services/edge-voice/README.md](../edge-voice/README.md).
+
 ## If a deploy fails
 
 - `edge-whatsapp` at the event source mapping with "execution role does not have permissions to
