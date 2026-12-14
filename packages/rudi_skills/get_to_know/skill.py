@@ -583,12 +583,28 @@ class Skill(RealTimeSkill):
                 "times, and asks no getting-to-know question: the offer is its one question. "
                 "Set `call_offered` to true."
             )
-        else:
+        elif mode == ARRANGED:
+            # The questions are for the call: none is worded here (the model asked them anyway).
             lines.append(
-                "[Runtime: the questions to ask here in the chat, in this order, only once they "
-                "choose the chat over a call:"
+                "[Runtime: the getting-to-know questions are for the call. Ask none of them in "
+                "this chat, not even after confirming the time."
+                + (
+                    " Only if they cancel the call or would rather do it here, ask the first one:"
+                    if open_keys
+                    else ""
+                )
             )
-            lines += self._lines(open_keys)
+            lines += self._lines(open_keys[:1])
+        else:
+            # Offered, not yet answered: as on the offer turn, only the first question is
+            # worded, for a "no call" in this very message.
+            lines.append(
+                "[Runtime: the getting-to-know questions wait for the call (in this order: "
+                f"{', '.join(open_keys)}). Ask none of them while the call is being arranged, "
+                "and none once they pick a time; only if they would rather not have a call, ask "
+                "the first one:"
+            )
+            lines += self._lines(open_keys[:1])
         lines += self._known(rec)
         wrap = mode == FINISHED
         if mode == CHAT:

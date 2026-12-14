@@ -373,6 +373,11 @@ class Prompt(unittest.TestCase):
             request("contribute", memory=memory, settings={"offer_call": True})
         )
         self.assertIn("# The call you offered", text)
+        # While the call is being arranged, only the first question is worded (for a "no").
+        lib = gtk.library()
+        worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
+        self.assertEqual(len(worded), 1, worded)
+        self.assertIn("none once they pick a time", text)
         text = prompt(request("contribute", memory={"get_to_know": rec("offered")},
                               settings={"offer_call": True}))  # fmt: skip
         self.assertIn(gtk.NO_CALL, text)
@@ -386,6 +391,11 @@ class Prompt(unittest.TestCase):
         self.assertIn("16:30", text)
         self.assertIn(gtk.NO_RESCHEDULE, text)
         self.assertNotIn("Questions left", text)
+        # The questions are for the call: only the first is worded, for a cancelled call.
+        self.assertIn("the getting-to-know questions are for the call", text)
+        lib = gtk.library()
+        worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
+        self.assertEqual(len(worded), 1, worded)
         memory = {"get_to_know": rec("calling", call=call, call_options=options())}
         text = prompt(
             request("contribute", memory=memory, settings={"offer_call": True})
