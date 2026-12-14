@@ -350,6 +350,25 @@ class Booking(Flow):
         self.say("Ja, om die tijd", call_at=first)
         self.assertEqual(len(self.consents()), 1)
 
+    def test_the_booked_time_restated_is_never_refused(self):
+        # The model repeats the agreed time after the booking: as its ISO start once it is too
+        # close to be offered anew (10 minutes ahead), and as a bare clock time ("11:15").
+        first = self.book()
+        refused = self.text("get_to_know_time_refused")
+        self.now = datetime.datetime(2026, 12, 9, 10, 5, tzinfo=UTC)  # 11:05 in Brussels
+        for said in (first, "11:15", "11.15"):
+            out = self.say("Tot straks!", call_at=said)
+            self.assertFalse(out.reply.endswith(refused), said)
+            self.assertEqual(self.field()["status"], "scheduled")
+            self.assertEqual(self.booking()["local_at"], first)
+        self.assertEqual(len(self.consents()), 1)
+        # Another bare time is no restatement: it cannot be read, so it is refused as before,
+        # and the booked call stays.
+        out = self.say("Kan het om 14:00?", call_at="14:00")
+        self.assertTrue(out.reply.endswith(refused))
+        self.assertEqual(self.field()["status"], "scheduled")
+        self.assertEqual(self.booking()["local_at"], first)
+
 
 # -------------------------------------------------------------------- tries and alerts (C7)
 class Tries(Flow):

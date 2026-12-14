@@ -554,15 +554,19 @@ class Skill(RealTimeSkill):
             lines += self._lines(open_keys)
         elif mode == OFFER:
             # The call offer is this reply's one question. The questions are named, not worded
-            # (only the first, for a "no call" in this very message), so the model does not ask
-            # one of them in place of the offer.
+            # (only the first, for a "no call" in this very message), and the note ends on the
+            # offer, so the model does not ask a question in place of the offer.
             lines.append(
-                "[Runtime: THIS reply offers the call (the section above) and asks no "
-                "getting-to-know question. The questions wait until they choose the chat over a "
-                f"call (in this order: {', '.join(open_keys)}). Only if this message "
-                "already says they would rather not have a call, ask instead the first one:"
+                "[Runtime: the questions wait until they choose the chat over a call (in this "
+                f"order: {', '.join(open_keys)}). Only if this message already says they would "
+                "rather not have a call, ask the first one instead of offering the call:"
             )
             lines += self._lines(open_keys[:1])
+            lines.append(
+                "Otherwise THIS reply offers the call, as described above, with the suggested "
+                "times, and asks no getting-to-know question: the offer is its one question. "
+                "Set `call_offered` to true."
+            )
         else:
             lines.append(
                 "[Runtime: the questions to ask here in the chat, in this order, only once they "

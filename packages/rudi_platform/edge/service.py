@@ -1630,11 +1630,21 @@ class EdgeService:
             reason = booking.get("status") or f"voice_{voice.status if voice else ''}"
             log_event(log, "call_at_ignored", tenant=rt.slug, user=user, reason=reason)
             return ""
+        at = gtk.parse_call_at(wanted, tz)
+        if booking.get("status") == gtk.SCHEDULED and gtk.same_as_booked(
+            wanted, at, booking.get("at"), tz
+        ):
+            # The booked time said again (a retried message, or the model restating it, even
+            # as a bare "13:15" or once it is too close to be offered anew): the chat's field
+            # says so too, and nothing is refused.
+            field.pop("call_options", None)
+            field.update(status=gtk.SCHEDULED, call=gtk.call_of(booking))
+            _set_gtk_field(state, field)
+            return ""
         # A new time while one is booked is checked against the times open now.
         options = offered or gtk.call_options(
             now, self.voice_settings(rt.slug), policy, tz, parse_iso(contact.last_inbound_at)
         )
-        at = gtk.parse_call_at(wanted, tz)
         if at is None or not gtk.offered(at, options):
             log_event(log, "call_at_refused", tenant=rt.slug, user=user,
                       reason="unreadable" if at is None else "not_offered")  # fmt: skip
@@ -1643,12 +1653,6 @@ class EdgeService:
                 _set_gtk_field(state, field)
             return rt.text("get_to_know_time_refused", locale, contact.persona_key)
         at_utc, local_at = iso(at), gtk.local_iso(at, tz)
-        if booking.get("status") == gtk.SCHEDULED and booking.get("at") == at_utc:
-            # Booked already (a retried message): the chat's field says so too.
-            field.pop("call_options", None)
-            field.update(status=gtk.SCHEDULED, call=gtk.call_of(booking))
-            _set_gtk_field(state, field)
-            return ""
         consent = ConsentRecord(
             id=new_id(Cat.CONSENT),
             user_id=user,
