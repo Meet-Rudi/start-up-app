@@ -58,12 +58,10 @@ SWEEP_MAX = 200
 class JanitorConfig:
     stage: str
     bucket: str
-    db_secret: str = (
-        ""  # PlanetScale writer (deletes; the edge's credential, decision #52)
-    )
-    db_read_secret: str = (
-        ""  # PlanetScale reader (finds conversations, counts what is left)
-    )
+    # PlanetScale writer: the deletes (the edge's credential; decision #57)
+    db_secret: str = ""
+    # PlanetScale reader: finds the conversations, counts what is left
+    db_read_secret: str = ""
     db_host: str = ""
     db_port: str = ""
     db_name: str = ""

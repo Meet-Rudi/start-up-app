@@ -238,9 +238,13 @@ access pattern, behind `MemoryStore`:
   `meetrudi-internal-{stage}-janitor`, and its own function) carries out every deletion: erasure
   requests (recorded by the erasure API, then executed with the receipt), retention, offboarding
   purges and cleanup of synthetic test data. Its role is the only one with `s3:DeleteObject` on
-  tenant data and with a PlanetScale credential meant for deletes. To build: the request record,
-  the janitor function and role, its receipt, and moving the edge's `forget` (synthetic
-  conversations only) onto it.
+  tenant data. **Built (decision #57, [janitor.md](janitor.md)):** the request record
+  (`tenants/{slug}/erasures/{era_…}.json` and `ops_erasures`), the function
+  `meetrudi-internal-{stage}-janitor` with `preview`, `erase`, `forget_synthetic`,
+  `sweep_synthetic` and `status`, the ordered and resumable erasure and its receipt (only
+  `subject_hash` kept once done). Its role is made in the console (USER-TODO #13). Next: retire
+  the edge's own `forget` (synthetic conversations only) once the janitor is live; retention and
+  the offboarding purge.
 - Retention per clone, enforced daily. Offboarding purge later.
 - CM data migrates (re-keyed from the global salt to CM's tenant salt) only once the PlanetScale
   backend is live; until then CM runs on the legacy store. Its S3 objects move from the legacy

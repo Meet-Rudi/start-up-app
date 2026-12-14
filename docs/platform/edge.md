@@ -127,13 +127,15 @@ contact the failure is a straggler from before the forget (a turn still in fligh
 stays `forgotten`, nothing is written, and the dual write logs `mirror_pending_kept_forgotten`
 (the operation only).
 
-Until the data janitor removes the forgotten person's S3 records (decision #52: the runner role
-cannot delete, so `forget` reports `s3_delete_failed` today), those records stay in S3, contact
-included. So today any later failed write for that person restarts the marker, and the replay
-then resyncs the person whole, old records with the new, back into PlanetScale; the same goes
-for an operator's `replay_mirror` naming the person once the marker is pending again. The
-janitor closes that gap: with the records gone, only a person who wrote again has a contact, and
-only what they wrote since is mirrored.
+The runner role cannot delete (decision #52), so `forget` reports `s3_delete_failed` and the
+forgotten person's S3 records stay, contact included: any later failed write for that person
+restarts the marker, and the replay then resyncs the person whole, old records with the new,
+back into PlanetScale; the same goes for an operator's `replay_mirror` naming the person once the
+marker is pending again. The data janitor ([janitor.md](janitor.md), decision #57) closes that
+gap: it marks the person forgotten first, removes their rows and records, and deletes the
+markers last; with the records gone, only a person who wrote again has a contact, and only what
+they wrote since is mirrored. `forget` stays until the janitor is live, then retires in favour
+of the janitor's `forget_synthetic` and `sweep_synthetic`.
 
 ## 5. Flows
 
@@ -488,7 +490,8 @@ the audit trail, the table has no column).
 **Erasure.** An index entry's name is its record's name, so a person's entries follow from their
 conversation folder (`EscalationIndex.index_keys_of`): `forget` (synthetic conversations) asks to
 delete them with the folder and takes the person out of active.json (a write, which the edge's
-role may make); the data janitor's erasure of a real person must do the same.
+role may make); the data janitor's erasure does the same, and its delete succeeds
+([janitor.md](janitor.md) §3).
 
 ## 7. Module ownership (parallel build)
 

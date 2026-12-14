@@ -190,7 +190,8 @@ would do now.
 
 **forget** (synthetic `+1000…`/`+999…` only) deletes the PlanetScale rows through `TenantBound`
 (DELETEs only) and attempts every S3 delete. The runner role has no `s3:DeleteObject` (decided
-2026-12-10; deletion belongs to a future data-janitor role), so S3 refuses and the answer says so
+2026-12-10; deletion belongs to the data janitor, [janitor.md](janitor.md), which erases a
+person on both channels at once), so S3 refuses and the answer says so
 (`ok: false`, `objects_failed`, `object_errors`); nothing is counted as deleted that S3 did not
 delete. Before the S3 deletes, the person's pending-mirror markers (`mirror/pending-voice/` and
 WhatsApp's `mirror/pending/`) are overwritten as `forgotten`, never deleted (decision #52), so no
