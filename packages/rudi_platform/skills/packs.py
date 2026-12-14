@@ -12,6 +12,9 @@ MEET_RUDI platform — skill packs: named bundles a clone starts from (blueprint
                 Voicemail screening and dial rules stay in the voice adapter.
   Memory        what the clone remembers about the person between messages; switch on per clone.
                 Not part of CM's clone (its live engines have no such memory).
+  Get to know   a journey stage that gets to know a new person before any coaching, in the chat
+                or in a short call (skill get-to-know). A clone that adds it also gives its
+                journey a `get_to_know` stage; one without it runs exactly as before.
 
 Real-time skills only for now. The Coaching pack's background skills (keep-warm reach-out,
 profile summary) join it with the scheduler (Phase 2).
@@ -56,10 +59,13 @@ VOICE_CALL_SKILLS: tuple[str, ...] = (
 
 MEMORY_SKILLS: tuple[str, ...] = ("short-term-user-memory",)
 
+GET_TO_KNOW_SKILLS: tuple[str, ...] = ("get-to-know",)
+
 PACKS: dict[str, tuple[str, ...]] = {
     "baseline": BASELINE_SKILLS,
     "conversation": CONVERSATION_SKILLS,
     "coaching": COACHING_SKILLS,
     "voice-call": VOICE_CALL_SKILLS,
     "memory": MEMORY_SKILLS,
+    "get-to-know": GET_TO_KNOW_SKILLS,
 }

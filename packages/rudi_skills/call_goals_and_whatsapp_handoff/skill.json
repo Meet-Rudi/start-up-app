@@ -1,7 +1,7 @@
 {
   "format": "rudi-skill@1",
   "slug": "call-goals-and-whatsapp-handoff",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "real_time",
   "name": "Call brief, call goals and the WhatsApp hand-off",
   "summary": "Tells the model who it called and why, and how this kind of call must end: a promised call-back, reported, or a hand-over to WhatsApp.",
@@ -36,6 +36,14 @@
       "type": "str",
       "default": "06:30",
       "overridable": true
+    },
+    "handoff_goals": {
+      "type": "str_list",
+      "default": [
+        "GET_TO_KNOW"
+      ],
+      "overridable": true,
+      "description": "The call goals whose call ends by asking the person to send a WhatsApp message. Empty when another skill closes such calls (get-to-know)."
     }
   },
   "memory": {

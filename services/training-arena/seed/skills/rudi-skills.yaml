@@ -11,7 +11,7 @@
 # home). Paths are checked by tests/test_improve.py; keep them true when the code moves, and bump
 # `version`. A remodel of this catalogue is planned (2026-10-23).
 format: rudi-skills@1
-version: "2026-11-04.1"
+version: "2026-12-13.1"
 
 domains:
   flow: Conversation flow
@@ -109,7 +109,60 @@ skills:
     gaps: >-
       Not built. The learn phase answers questions about Rudi, not about the person; the goal phase
       force-accepts a goal after two clarifying questions; the check-in note asks for a check-in time
-      at every pause. To be reshaped in the planned remodel of the catalogue.
+      at every pause. To be reshaped in the planned remodel of the catalogue. On the platform,
+      get-to-know's chat mode follows Gym 01's rules (one question per reply, something given back,
+      no advice before it is done) for a clone that composes it; CM's engine does not.
+
+  - id: get-to-know
+    name: Get to know — a few basic questions before any coaching
+    domain: flow
+    channels: [whatsapp, call]
+    summary: >-
+      A platform skill and pack of its own (rudi_skills.get_to_know), journey stage get_to_know: a
+      clone that composes it gets to know a new person with a few basic questions (how to talk with
+      them, when to reach them, what they want to work on and why, what gets in the way, what helps
+      after a setback) before any coaching. With offer_call and a call the edge can place, Rudi first
+      offers a short get-to-know call with 2-3 suggested times; a declined or unanswered call falls
+      back to the chat. In the chat it asks one question per reply and gives something back in each,
+      following Gym 01. On the call it asks the open questions within the call's minutes and ends by
+      saying Rudi continues on WhatsApp. A clone without it runs as before.
+    expected: >-
+      One question per reply, placed last; every reply gives something back; concrete requests are
+      answered at once; no advice before it is done; never a question about diagnoses, medication,
+      weight, measurements or test results; an answer already given is not asked again; a person who
+      wants to start on their goal is not held back; the call offer says plainly it is a call with
+      an AI and names times inside the edge's ranges.
+    observe: >-
+      Memory field get_to_know (status, answers, skipped, the edge's call_options and call); signals
+      answers, skipped, call_offered, call_at, call_declined, get_to_know_done; the stage moving
+      get_to_know → goal (voice → concluded). evals/get-to-know/simulate.py drives Healthiest's
+      staging version through the edge admin.
+    code:
+      - packages/rudi_skills/get_to_know/skill.py:Skill
+      - packages/rudi_skills/get_to_know/skill.json
+      - packages/rudi_skills/get_to_know/questions.json
+      - packages/rudi_platform/engine/turn.py:_enter
+      - packages/rudi_tenants/healthiest.py:GET_TO_KNOW
+    knobs:
+      - questions (default tone, contact_times, focus, why, obstacles, setback_help; library in questions.json)
+      - max_questions=6 (1-15)
+      - offer_call=false
+      - call_minutes=10 (3-15)
+      - call_tries=2 (1-3), retry_after_minutes=30 (15-240), prefer_within_window=true, alert_when_unreached=true (the edge's)
+      - chat_when_declined=true
+      - allow_skip=true
+      - move_on_when_insisting=true
+      - max_chat_turns=12 (2-30)
+      - care_owner, chat_channel_name
+    tests:
+      - packages/rudi_platform/tests/test_get_to_know.py
+      - evals/get-to-know/simulate.py
+    arena: none
+    gaps: >-
+      Composed only by Healthiest's staging version so far; not exercised by the arena's chat
+      channel (CM's engine). The medical-detail backstop on answers is a word list
+      (short_term_user_memory.is_medical). Answers given on a call reach the chat only when the edge
+      copies them back.
 
   - id: learn-about-rudi
     name: Who Rudi is, and the intent to try

@@ -48,6 +48,24 @@ memory field changes. On a call:
 
 The registry is in memory until PlanetScale holds it: `seed()` builds the clone into a store at
 every start, with the ids of the tenant's TenantIdentity, so the edge serves the same ids each time.
+
+Staging (2026-12-13). `STAGING` is the next clone version, served only when the edge asks for
+version "staging" (its simulate actions, synthetic numbers only): rudi_tenants.load seeds live
+version 1 as above, then version 2 from it with STAGING's COMPOSITION and JOURNEY, published to
+staging, under a staging clone version id of its own. Live is unchanged by it, content hash
+included. What staging adds:
+  - The Get-to-know pack (skill `get-to-know`): after learn, Rudi gets to know the person before
+    their goal (learn → wants_to_try → get_to_know → done → goal; the history is kept).
+    `GET_TO_KNOW` holds its settings: the questions (`GET_TO_KNOW_QUESTIONS`, the default six),
+    a call offered first (`offer_call`) whenever the edge can place one, else the questions in
+    the chat, and CARE_TEAM on its prompts like every other stage.
+  - The learn stage's pivot says Rudi would first like to get to know them (`STAGING_LEARN_BODY`)
+    instead of asking for their goal, which the goal stage asks after.
+  - Calls: a get-to-know call starts at get_to_know (the edge's start_phase) and ends when the
+    questions are done (`done` → concluded on voice). That skill keeps the call to time itself,
+    so the closing skill adds no time note there (`no_budget_note_in`), and the call brief adds
+    no hand-over to WhatsApp (`handoff_goals` empty): Rudi writes on WhatsApp after the call.
+The coordinator moves STAGING to live after its eval passes (evals/get-to-know/simulate.py).
 """
 
 from __future__ import annotations
@@ -254,6 +272,89 @@ SETTINGS: dict[str, Any] = {
     "assets": ASSETS,
     "default_persona": DEFAULT_PERSONA,
     "strings": STRINGS,
+}
+
+# ----------------------------------------------------------------------------------- staging
+# The next clone version, tried on synthetic conversations first (rudi_tenants.load(…,
+# version="staging"); the module docstring says what is in it). Live stays as above until the
+# coordinator moves this there after its eval (evals/get-to-know/simulate.py).
+
+# The questions Rudi asks, in order (keys of rudi_skills/get_to_know/questions.json). Pruning
+# the list changes nothing else.
+GET_TO_KNOW_QUESTIONS = [
+    "tone",
+    "contact_times",
+    "focus",
+    "why",
+    "obstacles",
+    "setback_help",
+]
+GET_TO_KNOW = {
+    "questions": GET_TO_KNOW_QUESTIONS,
+    "offer_call": True,  # a short call first, whenever the edge can place one
+    "care_owner": "their care team",
+}
+
+# The learn stage hands over to getting to know them, instead of asking for their goal.
+LEARN_PIVOT = "warmly acknowledge, and ask what they would like to work on first."
+STAGING_LEARN_BODY = LEARN_BODY.replace(
+    LEARN_PIVOT,
+    "warmly acknowledge what they want, and say that you would first like to get to know them "
+    "a little, so you can support them well; ask whether that is all right.",
+)
+
+
+def _staging_skills() -> list[dict[str, Any]]:
+    out = _skills()  # fresh copies: live's composition is not touched
+    for item in out:
+        if item["skill"] == "learn-about-rudi":
+            item["prompt_overrides"] = {
+                "body": {"mode": "replace", "text": {"*": STAGING_LEARN_BODY}}
+            }
+        elif item["skill"] == "call-closing-and-time-budget":
+            # The get-to-know skill keeps its call to time itself (its own closing notes).
+            item["settings"] = {
+                **item["settings"],
+                "no_budget_note_in": ["get_to_know"],
+            }
+        elif item["skill"] == "call-goals-and-whatsapp-handoff":
+            # A get-to-know call asks its questions and closes itself; Rudi writes first after.
+            item["settings"] = {**item["settings"], "handoff_goals": []}
+    care_team = {"mode": "append", "text": {"*": CARE_TEAM}}
+    out.append(
+        {
+            "skill": "get-to-know",
+            "major": 1,
+            "settings": dict(GET_TO_KNOW),
+            "prompt_overrides": {"body": care_team, "body_voice": care_team},
+        }
+    )
+    return out
+
+
+STAGING_JOURNEY: dict[str, Any] = {
+    **JOURNEY,
+    "stages": {
+        # The history is kept: what they said while learning (their focus) counts.
+        "learn": {"skill": "learn-about-rudi", "on": {"wants_to_try": "get_to_know"}},
+        "get_to_know": {"skill": "get-to-know", "on": {"done": "goal"}},
+        **{k: v for k, v in JOURNEY["stages"].items() if k != "learn"},
+    },
+    "channels": {
+        "voice": {
+            "start": "goal",
+            "on": {
+                "commit": {"committed": "concluded"},
+                # A get-to-know call (start_phase get_to_know) ends when the questions are done.
+                "get_to_know": {"done": "concluded"},
+            },
+        },
+    },
+}
+
+STAGING: dict[str, Any] = {
+    "COMPOSITION": {**COMPOSITION, "skills": _staging_skills()},
+    "JOURNEY": STAGING_JOURNEY,
 }
 
 ACCEPTED_REVIEW_REASONS = frozenset(
