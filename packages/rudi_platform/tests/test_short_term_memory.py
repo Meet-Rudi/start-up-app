@@ -800,11 +800,30 @@ class KeepThePromise(unittest.TestCase):
         self.assertEqual(len(parts), 1)
         self.assertEqual(parts, self.parts(None))
 
+    def test_quiet_stages_promise_and_record_nothing(self):
+        quiet = {"quiet_stages": ["goal"]}  # request() is at stage goal
+        self.assertEqual(self.parts(settings=quiet), [])
+        self.assertEqual(len(self.parts(settings={"quiet_stages": ["get_to_know"]})), 1)
+        for settings, writes in ((quiet, 0), ({}, 1)):
+            req = request(PROMISE, "on_signals", settings=settings)
+            req = SkillRequest(
+                skill=req.skill,
+                tenant=req.tenant,
+                channel=req.channel,
+                input={**req.input, "signals": {"check_in_minutes": 120}},
+                settings=req.settings,
+            )
+            self.assertEqual(
+                len(PROMISE.on_signals(req).memory_writes), writes, settings
+            )
+
     def test_the_manifest(self):
         m = PROMISE.manifest
-        self.assertEqual(m.version, (1, 1, 0))
+        self.assertEqual(m.version, (1, 2, 0))
         self.assertIs(m.settings["keep_promise"].default, True)
         self.assertTrue(m.settings["keep_promise"].overridable)
+        self.assertEqual(m.settings["quiet_stages"].default, [])  # every stage promises
+        self.assertTrue(m.settings["quiet_stages"].overridable)
         self.assertEqual(dict(m.memory_reads), {"check_in_at": "datetime"})
 
 

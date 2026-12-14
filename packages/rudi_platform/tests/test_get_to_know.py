@@ -349,7 +349,13 @@ class Prompt(unittest.TestCase):
         self.assertIn("2026-12-13T14:00:00+01:00 to 2026-12-13T19:45:00+01:00", text)
         self.assertIn("written exactly like 2026-12-13T14:00:00+01:00", text)
         self.assertIn(gtk.AFTER_DECLINE[True], text)
-        self.assertIn("only once they choose the chat over a call", text)
+        # The offer is this reply's one question: the questions are named, and only the
+        # first is worded (for a "no call" in this very message).
+        self.assertIn("THIS reply offers the call", text)
+        self.assertNotIn("only once they choose the chat over a call", text)
+        lib = gtk.library()
+        worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
+        self.assertEqual(len(worded), 1, worded)
         for name in PLACEHOLDERS:
             self.assertNotIn(name, text)
         text = prompt(request("contribute", memory=memory, settings={
