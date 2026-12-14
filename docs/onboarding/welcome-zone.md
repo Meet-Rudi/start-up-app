@@ -71,7 +71,18 @@ would break stored records.
   colleague's address is sent with the answers (`colleague_invites`) for the Rudi team to act
   on; the colleague can't open the zone with their own address until the way in changes (§8).
 - The zone is per tenant and per clone: one case per clone (`UNIQUE (tenant_id, clone_id)`).
-- Progress is saved per step, so they can stop and come back ("Finish later").
+- **Progress is saved per step, so they can stop and come back ("Finish later", built
+  2026-12-14).** Every finished step, and the "Finish later" button beside each step's buttons
+  from step 2 on, posts the choices as they stand to the service (`POST /save`). The service
+  checks the way in and keeps one draft per tenant at `tenants/{slug}/onboarding/draft.json`
+  (id `onb_…`, the step saved, the step to do next, the saved steps, the choices). It then tells
+  the cockpit asynchronously (`{"onboarding_progress": …}`), and the cockpit writes
+  `current_step` and `steps_saved` into the `onboarding_cases` row. Back through the way in, on
+  any device, the page loads the draft (`POST /draft`) and opens at the step to do next; after a
+  send it opens on the summary. The browser keeps only the address, for the tab. A draft never
+  holds the agreements' ticks (consent is given fresh when sending) or other people's addresses
+  (the DPA signer, invited colleagues): they are asked again. The draft is readable with the same
+  way in as the zone itself, the request's address, which item 9 of §8 replaces.
 
 ## 4. The six steps
 
@@ -256,15 +267,13 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
    `python services/welcome-zone/record_voice_samples.py --only <voice_key>`.
 7. **The zone's own strings:** move into the i18n catalogue; the zone itself in Dutch, French and
    German.
-8. **The service behind it:** `services/welcome-zone` now plays the samples, checks the way in
-   and stores the sent answers in S3 (§7). Since 2026-12-13 the cockpit copies a sent zone into
-   `onboarding_cases` and `billing_accounts` through `TenantBound` (status `submitted`), marks
-   it `confirmed` on the Onboarded → Training move, writes the tenant's stage into
-   `registry_tenants`, and syncs `registry_voices` and `registry_phrases` (cockpit.md, "The
-   platform database copy"). Agreements stay in the S3 submission until the final texts and the
-   tenant's accounts exist (decided 2026-12-13). Still to do: save each step as it is done
-   ("Finish later"), send the invitations (a colleague's from step 6 included), and the payment
-   method once a provider is chosen.
+8. **The service behind it:** `services/welcome-zone` plays the samples, checks the way in,
+   keeps the unsent answers per step ("Finish later", §3) and stores the sent answers in S3 (§7).
+   The cockpit copies the case into `onboarding_cases` and `billing_accounts` through
+   `TenantBound`: the progress at each saved step, the choices when it is sent, the confirmation
+   on the Onboarded → Training move (decision #55). Agreements stay in the S3 submission until the
+   final texts and the tenant's accounts exist. Still to do: send the invitations (a colleague's
+   from step 6 included), and the payment method once a provider is chosen.
 9. **The way in:** replace the request's e-mail address by a verified secret or a one-time code
    by WhatsApp (decision of 2026-12-10), in `has_access` alone; give an invited colleague their
    own way in; and limit the tries per address and per source before the zone serves more than

@@ -608,6 +608,138 @@ class SubmitTest(_CockpitCase):
         self.assertNoLeak(logs, "4242")
 
 
+DRAFT_KEY = "tenants/healthiest/onboarding/draft.json"
+DRAFT = {
+    "v": 1,
+    "locales": ["nl", "en"],
+    "primary": "nl",
+    "days": ["mon", "tue"],
+    "fields": {"ob-legal-name": "Synthetic Clinic", "ob-billing-email": "invoices@example.org"},
+    # Never kept: other people's addresses and the agreements' ticks.
+    "dpaSigner": "signer.synthetic@example.org",
+    "invites": ["colleague.synthetic@example.org"],
+    "docsAccepted": {"dpa": True},
+    # A card number typed somewhere it should not be: removed.
+    "notes": "card 4242 4242 4242 4242",
+}
+
+
+class FinishLaterTest(_CockpitCase):
+    """POST /save keeps the unsent answers in the tenant's folder; POST /draft gives them back."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.notified: list[dict] = []
+        self.notify_fails = False
+        self._notify = app.cockpit_notify
+
+        def notify(payload: dict) -> None:
+            if self.notify_fails:
+                raise RuntimeError("TooManyRequestsException")
+            self.notified.append(payload)
+
+        app.cockpit_notify = notify
+
+    def tearDown(self) -> None:
+        app.cockpit_notify = self._notify
+        super().tearDown()
+
+    def _save(self, **extra: object) -> tuple[dict, list]:
+        body = {
+            "slug": "healthiest",
+            "email": REP,
+            "step": "languages",
+            "current": "rhythm",
+            "saved": ["languages", "welcome", "character"],
+            "draft": DRAFT,
+            **extra,
+        }
+        return _call(_post("/save", body))
+
+    def _draft(self) -> dict:
+        return json.loads(S3.objects[DRAFT_KEY])
+
+    def test_a_saved_step_is_kept_with_the_tenant_then_the_cockpit_is_told(self) -> None:
+        response, logs = self._save()
+        self.assertEqual(response["statusCode"], 200)
+        self.assertEqual(json.loads(response["body"]), {"ok": True, "saved_at": "2026-12-10T10:15:00Z"})
+        record = self._draft()
+        self.assertRegex(record["id"], r"^onb_[0-9a-hjkmnp-tv-z]{32}$")
+        self.assertEqual(record["slug"], "healthiest")
+        self.assertEqual((record["step"], record["current"]), ("languages", "rhythm"))
+        self.assertEqual(record["saved"], ["welcome", "character", "languages"])
+        self.assertEqual(record["draft"]["locales"], ["nl", "en"])
+        self.assertEqual(
+            self.notified,
+            [{"onboarding_progress": {"slug": "healthiest", "email": REP, "draft": DRAFT_KEY}}],
+        )
+        self.assertEqual(logs[-1]["event"], "save.stored")
+        self.assertNoLeak(logs, "Synthetic Clinic", "invoices@")
+
+    def test_other_peoples_addresses_ticks_and_card_numbers_are_not_kept(self) -> None:
+        self._save()
+        kept = self._draft()["draft"]
+        for dropped in ("dpaSigner", "invites", "docsAccepted"):
+            self.assertNotIn(dropped, kept)
+        self.assertNotIn("4242 4242", json.dumps(kept))
+
+    def test_the_draft_keeps_its_first_id(self) -> None:
+        self._save()
+        first = self._draft()["id"]
+        self._save(step="rhythm", current="voice", saved=["welcome", "character", "languages", "rhythm"])
+        self.assertEqual(self._draft()["id"], first)
+        self.assertEqual(self._draft()["current"], "voice")
+
+    def test_a_wrong_address_keeps_nothing(self) -> None:
+        COCKPIT.access_ok = False
+        response, logs = self._save()
+        self.assertEqual(response["statusCode"], 403)
+        self.assertNotIn(DRAFT_KEY, S3.objects)
+        self.assertEqual(self.notified, [])
+        self.assertNoLeak(logs)
+
+    def test_a_step_that_is_not_one_is_refused(self) -> None:
+        for bad in ({"step": "billing"}, {"current": ""}, {"saved": ["welcome", "x"]}, {"draft": []}):
+            with self.subTest(bad=bad):
+                response, _ = self._save(**bad)
+                self.assertEqual(response["statusCode"], 400)
+        self.assertNotIn(DRAFT_KEY, S3.objects)
+
+    def test_the_draft_is_kept_even_when_the_cockpit_cannot_be_told(self) -> None:
+        self.notify_fails = True
+        response, logs = self._save()
+        self.assertEqual(response["statusCode"], 200)
+        self.assertIn(DRAFT_KEY, S3.objects)
+        self.assertEqual(logs[-1]["event"], "save.notify_failed")
+
+    def test_the_draft_comes_back_through_the_way_in(self) -> None:
+        self._save()
+        response, logs = _call(_post("/draft", {"slug": "healthiest", "email": REP}))
+        self.assertEqual(response["statusCode"], 200)
+        body = json.loads(response["body"])
+        self.assertEqual(body["current"], "rhythm")
+        self.assertEqual(body["saved"], ["welcome", "character", "languages"])
+        self.assertEqual(body["draft"]["primary"], "nl")
+        self.assertEqual(body["sent_at"], "")
+        self.assertNoLeak(logs, "Synthetic Clinic")
+
+    def test_no_draft_yet(self) -> None:
+        response, _ = _call(_post("/draft", {"slug": "healthiest", "email": REP}))
+        self.assertEqual(json.loads(response["body"]), {"ok": True, "draft": None})
+
+    def test_a_wrong_address_reads_nothing(self) -> None:
+        self._save()
+        COCKPIT.access_ok = False
+        response, _ = _call(_post("/draft", {"slug": "healthiest", "email": "x@example.org"}))
+        self.assertEqual(response["statusCode"], 403)
+        self.assertNotIn("draft", json.loads(response["body"]))
+
+    def test_sending_marks_the_draft_sent(self) -> None:
+        self._save()
+        _call(_post("/submit", {"slug": "healthiest", "email": REP, "answers": ANSWERS}))
+        self.assertEqual(self._draft()["sent_at"], "2026-12-10T10:15:00Z")
+
+
 class LambdaInvokeTest(unittest.TestCase):
     """The real invoker, against a stand-in Lambda client."""
 
