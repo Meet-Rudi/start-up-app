@@ -906,9 +906,13 @@
     const live = d.live ? `<div class="stats mt">${stat("Wrote in the last 30 days", num(d.live.figures.active_30d), "active people")}${stat("In the 24-hour window", num(d.live.figures.in_window))}${stat("Need a person", num(d.live.figures.frozen + d.live.figures.handed))}${stat("Health", health(r.health).replace(/<[^>]+>/g, "") || "—")}</div>${controlsLine(d.live.controls)}` : "";
     const req = d.request ? `<p class="r-small mt">From request <a class="r-link" href="#request?id=${esc(d.request.id)}">${esc(d.request.organisation)}</a>, sent ${day(d.request.sent_at)}.</p>` : "";
     const db = tenantDatabase(d.database);
+    // "Finish later": how far the tenant got in its welcome zone before sending (steps only).
+    const ZONE_STEPS = { welcome: "Welcome", character: "Rudi, as agreed", languages: "Languages and hello", rhythm: "When Rudi reaches out", voice: "Getting to know and voice", agreements: "Payment and agreements" };
+    const wd = d.welcome_draft;
+    const draftLine = wd ? `<p class="panel__note">${icon("i-file")} Welcome zone: ${num((wd.saved || []).length)} of 6 steps saved, last ${dayTime(wd.saved_at)}${wd.current ? `; next is \u201c${esc(ZONE_STEPS[wd.current] || wd.current)}\u201d` : ""}. The tenant sends it from the last step.</p>` : "";
     return `<div class="grid g-21">
       <div class="stack">
-        ${panel("Stage", `${esc(STAGES[t.stage])}${r.over_target ? " · over its target time" : ""}.`, `<div class="track track--6">${track}</div>${[6, 7].includes(t.stage) ? `<p class="panel__note">${stageChip(t.stage)} since ${day(t.stage_since)}</p>` : ""}${crit}`)}
+        ${panel("Stage", `${esc(STAGES[t.stage])}${r.over_target ? " · over its target time" : ""}.`, `<div class="track track--6">${track}</div>${[6, 7].includes(t.stage) ? `<p class="panel__note">${stageChip(t.stage)} since ${day(t.stage_since)}</p>` : ""}${draftLine}${crit}`)}
         ${d.live ? panel("Live service", "Right now.", live, `<a class="r-link" href="#warroom?t=${esc(t.slug)}">War room</a>`) : ""}
         ${db ? panel("In the platform database", "PlanetScale's copy: its stage, its welcome-zone case, its billing account.", db) : ""}
       </div>
