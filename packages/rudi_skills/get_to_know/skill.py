@@ -154,6 +154,19 @@ AFTER_DECLINE = {
         "ask what they would like to work on first. Do not ask the getting-to-know questions."
     ),
 }
+# The body's one question: on the turn that offers the call, the offer, and nothing in the body
+# competes with it (the model kept asking its own question instead: evals of 2026-12-14).
+NEXT_QUESTION = {
+    False: (
+        "Usually it is the next getting-to-know question from the runtime note, asked in your "
+        "own words and in their language."
+    ),
+    True: (
+        "In THIS reply that question is the offer of a short call, described below, in their "
+        "language: no getting-to-know question, and no question of your own about their "
+        "routine, their plans or anything you asked before."
+    ),
+}
 UNREACHED_NEXT = {
     True: "Then get to know them here in the chat instead, with the questions below.",
     False: "Then move on, as described below.",
@@ -328,8 +341,11 @@ class Skill(RealTimeSkill):
     def values(self, req: SkillRequest) -> dict[str, object]:
         chat = bool(self.setting(req, "chat_when_declined"))
         insist = bool(self.setting(req, "move_on_when_insisting"))
+        rec = record((req.input.get("memory") or {}).get(FIELD))
+        offering = req.input.get("channel") != VOICE and self.mode(req, rec) == OFFER
         return {
             **super().values(req),
+            "next_question": NEXT_QUESTION[offering],
             "care_owner": self.setting(req, "care_owner"),
             "chat_channel_name": self.setting(req, "chat_channel_name"),
             "skipping": SKIP[bool(self.setting(req, "allow_skip"))],

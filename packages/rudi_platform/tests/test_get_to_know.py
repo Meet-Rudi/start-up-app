@@ -325,6 +325,8 @@ class Prompt(unittest.TestCase):
         self.assertIn("Questions left: 5.", text)
         self.assertIn("their doctor or care team", text)  # care_owner's default
         self.assertNotIn("# A short call", text)
+        self.assertIn(gtk.NEXT_QUESTION[False], text)
+        self.assertNotIn(gtk.NEXT_QUESTION[True], text)
         for name in PLACEHOLDERS:
             self.assertNotIn(name, text)
 
@@ -353,6 +355,9 @@ class Prompt(unittest.TestCase):
         # first is worded (for a "no call" in this very message).
         self.assertIn("THIS reply offers the call", text)
         self.assertNotIn("only once they choose the chat over a call", text)
+        # Nothing in the body competes with the offer: its one question is the offer.
+        self.assertIn(gtk.NEXT_QUESTION[True], text)
+        self.assertNotIn(gtk.NEXT_QUESTION[False], text)
         lib = gtk.library()
         worded = [k for k in lib if f"- {k}: {lib[k]['ask']}" in text]
         self.assertEqual(len(worded), 1, worded)
