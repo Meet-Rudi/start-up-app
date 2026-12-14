@@ -116,6 +116,7 @@ class Seeding(unittest.TestCase):
                 *COACHING_SKILLS,
                 *MEMORY_SKILLS,  # the short-term user memory (2026-12-10)
                 *VOICE_CALL_SKILLS,  # checkpoint 2 (test_edge_voice.py)
+                "get-to-know",  # live from 2026-12-14 (test_get_to_know.py)
             },
         )
         self.assertIn("acceptable-use", slugs)
@@ -353,7 +354,8 @@ class SmokeTurns(unittest.TestCase):
         self.assertEqual(
             o.reply, "Happy to help. What would you like to work on first?"
         )
-        self.assertEqual((o.stage_before, o.stage), ("learn", "goal"))
+        # Getting to know them comes before the goal (live from 2026-12-14).
+        self.assertEqual((o.stage_before, o.stage), ("learn", "get_to_know"))
         self.assertFalse(o.leak_blocked)
         self.assertIn(healthiest.CARE_TEAM, o.system)
         self.assertIn("between 20:00 and 09:00", o.system)

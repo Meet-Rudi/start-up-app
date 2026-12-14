@@ -625,7 +625,8 @@ STAGED: Any = None
 
 
 def staged_clone() -> Any:
-    """Healthiest's STAGING clone version (it composes get-to-know with offer_call on), once."""
+    """Healthiest's staging clone version, once: since get-to-know went live (2026-12-14) and
+    Healthiest has no STAGING, the live clone (get-to-know with offer_call on) under that name."""
     global STAGED
     if STAGED is None:
         import rudi_tenants
@@ -634,9 +635,27 @@ def staged_clone() -> Any:
     return STAGED
 
 
+def clone_without_get_to_know() -> Any:
+    """Healthiest as it was before get-to-know went live: a STAGING without the skill."""
+    import copy
+    from unittest import mock
+
+    import rudi_tenants
+    from rudi_tenants import healthiest
+
+    skills = [s for s in healthiest.COMPOSITION["skills"] if s["skill"] != gtk.SKILL]
+    journey = copy.deepcopy(healthiest.JOURNEY)
+    del journey["stages"]["get_to_know"]
+    del journey["channels"]["voice"]["on"]["get_to_know"]
+    journey["stages"]["learn"]["on"] = {"wants_to_try": {"to": "goal", "clear_history": True}}
+    staging = {"COMPOSITION": {**healthiest.COMPOSITION, "skills": skills}, "JOURNEY": journey}
+    with mock.patch.object(healthiest, "STAGING", staging, create=True):
+        return rudi_tenants.load(SLUG, tv.IDENTITY, tv.assets(), version="staging")
+
+
 class WithTheSkill(Flow):
-    """The real engine and the real get-to-know skill (Healthiest's staging version), the
-    model scripted: the edge and the skill keep to the contract together."""
+    """The real engine and the real get-to-know skill (Healthiest's clone), the model
+    scripted: the edge and the skill keep to the contract together."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -723,9 +742,13 @@ class WithTheSkill(Flow):
         self.assertIn("10", system)
 
     def test_a_get_to_know_call_needs_the_skill(self):
+        # A Healthiest without the skill (as before it went live, 2026-12-14).
+        bare = clone_without_get_to_know()
+        self.runtimes._load_clone = lambda slug, ident, **kw: bare
+        self.runtimes._built.clear()
         out = self.service.admin({"action": "simulate_call", "tenant": SLUG, "handle": SIM,
                                   "start": "get_to_know", "texts": []})  # fmt: skip
-        self.assertEqual(out["error"], "bad_start")  # live Healthiest has no get-to-know yet
+        self.assertEqual(out["error"], "bad_start")
         out = self.service.admin({"action": "simulate_call", "tenant": SLUG, "handle": SIM,
                                   "start": "goal", "kind": "get_to_know", "texts": []})  # fmt: skip
         self.assertEqual(out["error"], "bad_start")

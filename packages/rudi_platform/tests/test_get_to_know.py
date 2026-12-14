@@ -598,32 +598,49 @@ class HandoffGoals(unittest.TestCase):
 
 
 # -------------------------------------------------------------------------- the staging load
+# Healthiest has no STAGING since get-to-know went live (2026-12-14): the mechanism is tried
+# with a STAGING patched in (the live journey without get-to-know, as before it went live).
+def _journey_without_get_to_know() -> dict:
+    journey = copy.deepcopy(healthiest.JOURNEY)
+    del journey["stages"]["get_to_know"]
+    del journey["channels"]["voice"]["on"]["get_to_know"]
+    journey["stages"]["learn"]["on"] = {"wants_to_try": {"to": "goal", "clear_history": True}}
+    return journey
+
+
+def a_staging(**changes):
+    """mock.patch of Healthiest's STAGING (created: the module defines none now)."""
+    value = changes or {"JOURNEY": _journey_without_get_to_know()}
+    return mock.patch.object(healthiest, "STAGING", value, create=True)
+
+
 class StagingLoad(unittest.TestCase):
-    def test_live_is_as_today(self):
+    def test_live_and_staging_are_the_same_without_staging(self):
         ident = identity()
+        self.assertEqual(rudi_tenants.staging("healthiest"), {})
         clone = rudi_tenants.load("healthiest", ident, assets())
         same = rudi_tenants.load("healthiest", ident, assets(), version="live")
-        for c in (clone, same):
+        staged = rudi_tenants.load("healthiest", ident, assets(), version="staging")
+        for c in (clone, same, staged):
             self.assertEqual((c.version_id, c.version_number), (ident.version_id, 1))
-            self.assertIsNone(c.composed.skill("get-to-know"))
-            self.assertNotIn("get_to_know", c.journey.stages)
-            self.assertEqual(c.journey.next("learn", "wants_to_try").to, "goal")
+            self.assertIsNotNone(c.composed.skill("get-to-know"))
 
     def test_staging_is_its_own_version_of_the_same_clone(self):
         ident = identity()
-        clone = rudi_tenants.load("healthiest", ident, assets(), version="staging")
+        with a_staging():
+            clone = rudi_tenants.load("healthiest", ident, assets(), version="staging")
+            again = rudi_tenants.load("healthiest", ident, assets(), version="staging")
+            other = rudi_tenants.load("healthiest", identity(), assets(), version="staging")
+            staged_id = rudi_tenants.staging_version_id("healthiest", ident)
+        self.assertEqual(clone.journey.next("learn", "wants_to_try").to, "goal")
         self.assertEqual(
             (clone.tenant_id, clone.clone_id), (ident.tenant_id, ident.clone_id)
         )
         self.assertNotEqual(clone.version_id, ident.version_id)
         self.assertTrue(is_id(clone.version_id, Cat.CLONE_VERSION))
         self.assertEqual(clone.version_number, 2)
-        self.assertEqual(
-            clone.version_id, rudi_tenants.staging_version_id("healthiest", ident)
-        )
-        again = rudi_tenants.load("healthiest", ident, assets(), version="staging")
+        self.assertEqual(clone.version_id, staged_id)
         self.assertEqual(again.version_id, clone.version_id)  # stable in this process
-        other = rudi_tenants.load("healthiest", identity(), assets(), version="staging")
         self.assertNotEqual(other.version_id, clone.version_id)
 
     def test_an_unknown_version_is_refused(self):
@@ -637,9 +654,8 @@ class StagingLoad(unittest.TestCase):
         ident = identity()
         for patch in ({}, None):
             with mock.patch.dict(healthiest.__dict__):
-                if patch is None:
-                    del healthiest.__dict__["STAGING"]
-                else:
+                healthiest.__dict__.pop("STAGING", None)
+                if patch is not None:
                     healthiest.STAGING = patch
                 self.assertEqual(rudi_tenants.staging("healthiest"), {})
                 clone = rudi_tenants.load(
@@ -652,21 +668,22 @@ class StagingLoad(unittest.TestCase):
     def test_staging_never_changes_the_live_hash(self):
         live = rudi_tenants.content_hash("healthiest")
         self.assertEqual(rudi_tenants.content_hash("healthiest", "live"), live)
-        self.assertNotEqual(rudi_tenants.content_hash("healthiest", "staging"), live)
-        with mock.patch.object(healthiest, "STAGING", {"JOURNEY": healthiest.JOURNEY}):
+        self.assertEqual(rudi_tenants.content_hash("healthiest", "staging"), live)
+        with a_staging():
             self.assertEqual(rudi_tenants.content_hash("healthiest"), live)
+            self.assertNotEqual(rudi_tenants.content_hash("healthiest", "staging"), live)
         self.assertEqual(
             rudi_tenants.content_hash("cm"), rudi_tenants.content_hash("cm", "live")
         )
 
     def test_a_malformed_staging_is_refused(self):
         with (
-            mock.patch.object(healthiest, "STAGING", {"NOPE": {}}),
+            mock.patch.object(healthiest, "STAGING", {"NOPE": {}}, create=True),
             self.assertRaises(ValueError),
         ):
             rudi_tenants.load("healthiest", identity(), assets(), version="staging")
         with (
-            mock.patch.object(healthiest, "STAGING", ["JOURNEY"]),
+            mock.patch.object(healthiest, "STAGING", ["JOURNEY"], create=True),
             self.assertRaises(TypeError),
         ):
             rudi_tenants.staging("healthiest")
@@ -674,8 +691,7 @@ class StagingLoad(unittest.TestCase):
     def test_staging_may_replace_settings_and_personas(self):
         settings = copy.deepcopy(healthiest.SETTINGS)
         personas = {"rudi": {"O": 50, "C": 70, "E": 55, "A": 65, "N": 20}}
-        with mock.patch.object(healthiest, "STAGING", {"SETTINGS": settings,
-                                                       "PERSONAS": personas}):  # fmt: skip
+        with a_staging(SETTINGS=settings, PERSONAS=personas):
             clone = rudi_tenants.load(
                 "healthiest", identity(), assets(), version="staging"
             )
@@ -684,13 +700,11 @@ class StagingLoad(unittest.TestCase):
         self.assertEqual(clone.persona().languages, ("nl", "en"))
 
 
-# -------------------------------------------------------------------- Healthiest's STAGING
-class HealthiestStaging(unittest.TestCase):
+# ------------------------------------------------------------- Healthiest's live get-to-know
+class HealthiestGetToKnow(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.clone = rudi_tenants.load(
-            "healthiest", identity(), assets(), version="staging"
-        )
+        cls.clone = rudi_tenants.load("healthiest", identity(), assets())
 
     def test_the_composition(self):
         c = self.clone.composed
@@ -722,15 +736,12 @@ class HealthiestStaging(unittest.TestCase):
 
     def test_the_learn_stage_leads_to_getting_to_know(self):
         self.assertIn(healthiest.LEARN_PIVOT, healthiest.LEARN_BODY)
-        self.assertNotEqual(healthiest.STAGING_LEARN_BODY, healthiest.LEARN_BODY)
-        self.assertIn("get to know them", healthiest.STAGING_LEARN_BODY)
+        self.assertIn("get to know them", healthiest.LEARN_PIVOT)
+        self.assertNotIn("ask what they would like to work on first", healthiest.LEARN_BODY)
 
-    def test_live_is_untouched(self):
-        live = rudi_tenants.load("healthiest", identity(), assets())
-        self.assertIsNone(live.composed.skill("get-to-know"))
-        self.assertEqual(
-            list(live.composed.skill("call-goals-and-whatsapp-handoff").settings["handoff_goals"]),
-            ["GET_TO_KNOW"])  # fmt: skip
+    def test_no_check_in_time_is_promised_while_getting_to_know(self):
+        promise = self.clone.composed.skill("check-in-promise")
+        self.assertEqual(list(promise.settings["quiet_stages"]), ["get_to_know"])
 
 
 # ------------------------------------------------------------------------- turns, end to end
@@ -740,7 +751,7 @@ class Turns(unittest.TestCase):
         gateway = ModelGateway(
             self.transport, StaticSecrets({ARENA_SECRET: "k"}), sleep=lambda s: None
         )
-        clone = rudi_tenants.load("healthiest", identity(), assets(), version="staging")
+        clone = rudi_tenants.load("healthiest", identity(), assets())
         self.engine = TurnEngine(clone, gateway, [ENDPOINT])
 
     def turn(self, stage, text, *, channel="whatsapp", context=None, **memory):

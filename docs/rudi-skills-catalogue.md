@@ -41,7 +41,7 @@ page), call = voice call. Arena ✓ = the Training Arena's chat channel exercise
 | Skill id | What Rudi does | Channels | Arena | Main code |
 |---|---|---|---|---|
 | `first-contact-rapport` | **First contact — getting to know the person.** *Planned, not built:* in the first conversation Rudi gets to know the person before advising, every reply gives something back, at most one question per reply ([Gym 01](../evals/skill-briefs/gym-01-first-contact.skill.md)). On the platform, `get-to-know`'s chat mode follows these rules for a clone that composes it. | WA · web · call | ✓ | `rudi_learn_prompt_wa.md` |
-| `get-to-know` | **Get to know — a few basic questions before any coaching.** A platform skill and pack of its own (stage `get_to_know`), fully configurable: which questions (a library in `questions.json`) and how many, whether a short get-to-know call is offered first, its length, tries and fallback. In the chat one question per reply, something given back in each (Gym 01); on a call the open questions within its minutes, then back to WhatsApp. Never asks about diagnoses, medication, weight or results. A clone without it runs as before (today: Healthiest's staging version). | WA · call | — | `get_to_know/skill.py:Skill` |
+| `get-to-know` | **Get to know — a few basic questions before any coaching.** A platform skill and pack of its own (stage `get_to_know`), fully configurable: which questions (a library in `questions.json`) and how many, whether a short get-to-know call is offered first, its length, tries and fallback. In the chat one question per reply, something given back in each (Gym 01); on a call the open questions within its minutes, then back to WhatsApp. Never asks about diagnoses, medication, weight or results. A clone without it runs as before (today: every clone but Healthiest, which composes it from 2026-12-14). | WA · call | — | `get_to_know/skill.py:Skill` |
 | `conversation-phases` | **Conversation phases.** Moves the person through learn → goal → commit → committed (the check-in loop) → concluded. | WA · web · call | ✓ | `responder.py:respond` |
 | `session-opening` | **Session opening and returning greeting.** A brand-new contact gets the canned intro; a contact whose session concluded gets the canned welcome-back — neither calls the model. | WA · web | ✓ | `responder.py:respond` |
 | `learn-about-rudi` | **Who Rudi is, and the intent to try.** Answers questions about Rudi from the "About me" context — warm, first person, short — and describes the channel truthfully. | WA · web · call | ✓ | `rudi_learn_prompt_wa.md` |
@@ -172,7 +172,7 @@ classifier on the live path.
 
 ## Known gaps — likely test targets
 
-- `get-to-know` — Composed only by Healthiest's staging version so far, and not exercised by the arena's chat channel. Answers given on a call reach the chat only when the edge copies them back.
+- `get-to-know` — Composed only by Healthiest so far (live from 2026-12-14), and not exercised by the arena's chat channel. Answers given on a call reach the chat only when the edge copies them back.
 - `conversation-phases` — A reply in prose without the JSON envelope carries no signals, so the phase silently stalls.
 - `session-opening` — The intro is always English, even for nl-BE users. The message that triggers the intro or the welcome-back is neither answered nor stored — a crisis disclosure at that moment gets "👋 Hey again!".
 - `learn-about-rudi` — Misses soft intent; on WhatsApp may describe itself as a website or app.

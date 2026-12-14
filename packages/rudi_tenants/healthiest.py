@@ -49,23 +49,23 @@ memory field changes. On a call:
 The registry is in memory until PlanetScale holds it: `seed()` builds the clone into a store at
 every start, with the ids of the tenant's TenantIdentity, so the edge serves the same ids each time.
 
-Staging (2026-12-13). `STAGING` is the next clone version, served only when the edge asks for
-version "staging" (its simulate actions, synthetic numbers only): rudi_tenants.load seeds live
-version 1 as above, then version 2 from it with STAGING's COMPOSITION and JOURNEY, published to
-staging, under a staging clone version id of its own. Live is unchanged by it, content hash
-included. What staging adds:
+Getting to know them (decision #54; tried as STAGING from 2026-12-13, live from 2026-12-14 after
+its eval, evals/get-to-know/simulate.py):
   - The Get-to-know pack (skill `get-to-know`): after learn, Rudi gets to know the person before
     their goal (learn → wants_to_try → get_to_know → done → goal; the history is kept).
     `GET_TO_KNOW` holds its settings: the questions (`GET_TO_KNOW_QUESTIONS`, the default six),
-    a call offered first (`offer_call`) whenever the edge can place one, else the questions in
-    the chat, and CARE_TEAM on its prompts like every other stage.
-  - The learn stage's pivot says Rudi would first like to get to know them (`STAGING_LEARN_BODY`)
-    instead of asking for their goal, which the goal stage asks after.
+    a call offered first (`offer_call`) whenever the edge can place one (voice.json enabled),
+    else the questions in the chat, and CARE_TEAM on its prompts like every other stage.
+  - The learn stage's pivot (`LEARN_PIVOT`, in LEARN_BODY) says Rudi would first like to get to
+    know them instead of asking for their goal, which the goal stage asks after.
+  - No check-in time is promised while Rudi is still asking when it suits them (check-in-promise
+    `quiet_stages`).
   - Calls: a get-to-know call starts at get_to_know (the edge's start_phase) and ends when the
     questions are done (`done` → concluded on voice). That skill keeps the call to time itself,
     so the closing skill adds no time note there (`no_budget_note_in`), and the call brief adds
     no hand-over to WhatsApp (`handoff_goals` empty): Rudi writes on WhatsApp after the call.
-The coordinator moves STAGING to live after its eval passes (evals/get-to-know/simulate.py).
+A next version is tried the same way: a `STAGING` dict here (rudi_tenants.load(…,
+version="staging"), synthetic numbers only), moved into the definitions above after its eval.
 """
 
 from __future__ import annotations
@@ -132,7 +132,12 @@ FOLLOW_THROUGH = (
 )
 
 # The learn stage, replaced: CM's text says the conversation is on WhatsApp and names CM's quiet
-# hours. This one names neither; the check-in promise ("Checking back") carries the hours.
+# hours. This one names neither; the check-in promise ("Checking back") carries the hours. Its
+# pivot hands over to getting to know them, instead of asking for their goal.
+LEARN_PIVOT = (
+    "warmly acknowledge what they want, and say that you would first like to get to know them "
+    "a little, so you can support them well; ask whether that is all right."
+)
 LEARN_BODY = (
     "You are **{persona}**, an AI {companion}, talking with a participant in the programme "
     "described below.\n"
@@ -143,8 +148,8 @@ LEARN_BODY = (
     "Never claim to be a website or an app, and never say you can't continue here.\n\n"
     "Watch for **intent to try**: if the person signals they want to start, or want help with a "
     'goal or a step from their plan (e.g. "I want to start", "can you help me…", "let\'s do '
-    'it"), set `want_to_try` to true and make your reply **pivot into starting**: warmly '
-    "acknowledge, and ask what they would like to work on first.\n\n"
+    'it"), set `want_to_try` to true and make your reply **pivot into starting**: '
+    f"{LEARN_PIVOT}\n\n"
     f"Rules: never give medical advice. {CARE_TEAM} If asked whether you're human, say you're "
     "{persona}, an AI coach, not a person. Reply in the user's language. Keep it short.\n\n"
     'Never leave the next contact up to them. "Just let me know when you\'re ready" is not an '
@@ -169,14 +174,39 @@ OVERRIDES: dict[str, dict[str, Any]] = {
     "check-in-promise": {
         "quiet_start": CHECK_IN_HOURS[1],
         "quiet_end": CHECK_IN_HOURS[0],
+        # While Rudi is still asking when it suits them, it promises no check-in time
+        # (the eval of 2026-12-14: "evenings after seven", then "I'll check in at 12:17").
+        "quiet_stages": ["get_to_know"],
     },
     # Calls (voice only): a call-back is promised inside the same hours, and the call says
-    # goodbye on the turn they commit, in commit (CM's) and in the check-in loop.
+    # goodbye on the turn they commit, in commit (CM's) and in the check-in loop. A get-to-know
+    # call asks its questions and closes itself (no hand-over line; Rudi writes first after),
+    # and keeps itself to time (no budget note there).
     "call-goals-and-whatsapp-handoff": {
         "quiet_start": CHECK_IN_HOURS[1],
         "quiet_end": CHECK_IN_HOURS[0],
+        "handoff_goals": [],
     },
-    "call-closing-and-time-budget": {"farewell_in": ["commit", "committed"]},
+    "call-closing-and-time-budget": {
+        "farewell_in": ["commit", "committed"],
+        "no_budget_note_in": ["get_to_know"],
+    },
+}
+
+# The questions Rudi asks, in order (keys of rudi_skills/get_to_know/questions.json). Pruning
+# the list changes nothing else.
+GET_TO_KNOW_QUESTIONS = [
+    "tone",
+    "contact_times",
+    "focus",
+    "why",
+    "obstacles",
+    "setback_help",
+]
+GET_TO_KNOW = {
+    "questions": GET_TO_KNOW_QUESTIONS,
+    "offer_call": True,  # a short call first, whenever the edge can place one
+    "care_owner": "their care team",
 }
 
 # Prompt sections replaced or extended (only sections their manifest marks overridable).
@@ -202,6 +232,15 @@ def _skills() -> list[dict[str, Any]]:
         if slug in PROMPT_OVERRIDES:
             item["prompt_overrides"] = dict(PROMPT_OVERRIDES[slug])
         out.append(item)
+    care_team = {"mode": "append", "text": {"*": CARE_TEAM}}
+    out.append(
+        {
+            "skill": "get-to-know",
+            "major": 1,
+            "settings": dict(GET_TO_KNOW),
+            "prompt_overrides": {"body": care_team, "body_voice": care_team},
+        }
+    )
     return out
 
 
@@ -216,10 +255,9 @@ JOURNEY: dict[str, Any] = {
     "start": "learn",
     "greet": {"first": "intro", "again": "welcome_back"},
     "stages": {
-        "learn": {
-            "skill": "learn-about-rudi",
-            "on": {"wants_to_try": {"to": "goal", "clear_history": True}},
-        },
+        # The history is kept: what they said while learning (their focus) counts.
+        "learn": {"skill": "learn-about-rudi", "on": {"wants_to_try": "get_to_know"}},
+        "get_to_know": {"skill": "get-to-know", "on": {"done": "goal"}},
         "goal": {
             "skill": "goal-setting",
             "on": {"accepted": "commit", "gave_up": "concluded"},
@@ -231,9 +269,16 @@ JOURNEY: dict[str, Any] = {
         "committed": {"skill": "check-in-follow-up", "on": {"goal_changed": "commit"}},
     },
     # A call starts at goal unless the edge says otherwise (start_phase), and ends the moment
-    # the person commits, as CM's calls do.
+    # the person commits, as CM's calls do. A get-to-know call (start_phase get_to_know) ends
+    # when the questions are done.
     "channels": {
-        "voice": {"start": "goal", "on": {"commit": {"committed": "concluded"}}},
+        "voice": {
+            "start": "goal",
+            "on": {
+                "commit": {"committed": "concluded"},
+                "get_to_know": {"done": "concluded"},
+            },
+        },
     },
 }
 
@@ -272,93 +317,6 @@ SETTINGS: dict[str, Any] = {
     "assets": ASSETS,
     "default_persona": DEFAULT_PERSONA,
     "strings": STRINGS,
-}
-
-# ----------------------------------------------------------------------------------- staging
-# The next clone version, tried on synthetic conversations first (rudi_tenants.load(…,
-# version="staging"); the module docstring says what is in it). Live stays as above until the
-# coordinator moves this there after its eval (evals/get-to-know/simulate.py).
-
-# The questions Rudi asks, in order (keys of rudi_skills/get_to_know/questions.json). Pruning
-# the list changes nothing else.
-GET_TO_KNOW_QUESTIONS = [
-    "tone",
-    "contact_times",
-    "focus",
-    "why",
-    "obstacles",
-    "setback_help",
-]
-GET_TO_KNOW = {
-    "questions": GET_TO_KNOW_QUESTIONS,
-    "offer_call": True,  # a short call first, whenever the edge can place one
-    "care_owner": "their care team",
-}
-
-# The learn stage hands over to getting to know them, instead of asking for their goal.
-LEARN_PIVOT = "warmly acknowledge, and ask what they would like to work on first."
-STAGING_LEARN_BODY = LEARN_BODY.replace(
-    LEARN_PIVOT,
-    "warmly acknowledge what they want, and say that you would first like to get to know them "
-    "a little, so you can support them well; ask whether that is all right.",
-)
-
-
-def _staging_skills() -> list[dict[str, Any]]:
-    out = _skills()  # fresh copies: live's composition is not touched
-    for item in out:
-        if item["skill"] == "learn-about-rudi":
-            item["prompt_overrides"] = {
-                "body": {"mode": "replace", "text": {"*": STAGING_LEARN_BODY}}
-            }
-        elif item["skill"] == "call-closing-and-time-budget":
-            # The get-to-know skill keeps its call to time itself (its own closing notes).
-            item["settings"] = {
-                **item["settings"],
-                "no_budget_note_in": ["get_to_know"],
-            }
-        elif item["skill"] == "call-goals-and-whatsapp-handoff":
-            # A get-to-know call asks its questions and closes itself; Rudi writes first after.
-            item["settings"] = {**item["settings"], "handoff_goals": []}
-        elif item["skill"] == "check-in-promise":
-            # While Rudi is still asking when it suits them, it promises no check-in time
-            # (the eval of 2026-12-14: "evenings after seven", then "I'll check in at 12:17").
-            item["settings"] = {**item["settings"], "quiet_stages": ["get_to_know"]}
-    care_team = {"mode": "append", "text": {"*": CARE_TEAM}}
-    out.append(
-        {
-            "skill": "get-to-know",
-            "major": 1,
-            "settings": dict(GET_TO_KNOW),
-            "prompt_overrides": {"body": care_team, "body_voice": care_team},
-        }
-    )
-    return out
-
-
-STAGING_JOURNEY: dict[str, Any] = {
-    **JOURNEY,
-    "stages": {
-        # The history is kept: what they said while learning (their focus) counts.
-        "learn": {"skill": "learn-about-rudi", "on": {"wants_to_try": "get_to_know"}},
-        "get_to_know": {"skill": "get-to-know", "on": {"done": "goal"}},
-        **{k: v for k, v in JOURNEY["stages"].items() if k != "learn"},
-    },
-    "channels": {
-        "voice": {
-            "start": "goal",
-            "on": {
-                "commit": {"committed": "concluded"},
-                # A get-to-know call (start_phase get_to_know) ends when the questions are done.
-                "get_to_know": {"done": "concluded"},
-            },
-        },
-    },
-}
-
-STAGING: dict[str, Any] = {
-    "COMPOSITION": {**COMPOSITION, "skills": _staging_skills()},
-    "JOURNEY": STAGING_JOURNEY,
 }
 
 ACCEPTED_REVIEW_REASONS = frozenset(
