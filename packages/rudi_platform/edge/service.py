@@ -56,6 +56,7 @@ labels and counts, never text or numbers (CLAUDE.md §5).
 from __future__ import annotations
 
 import base64
+import copy
 import dataclasses
 import datetime
 import functools
@@ -85,9 +86,13 @@ from . import (
     mirror_replay,
     outreach,
 )
+from . import get_to_know as gtk
 from .contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
+    SIMULATED_PREFIXES,
+    UNREACHED,
+    ConsentRecord,
     Contact,
     EscalationRecord,
     Inbound,
@@ -102,6 +107,8 @@ from .language import guess_locale
 from .memory_jobs import MEMORY_CONTEXT, MEMORY_JOB, USER_MEMORY
 from .routing import RouteTable, normalize_address
 from .runtime import (
+    LIVE,
+    VERSIONS,
     AwsClients,
     EdgeConfig,
     TenantRuntime,
@@ -111,6 +118,7 @@ from .runtime import (
     reading_records,
 )
 from .settings import (
+    AFTER_CALL,
     CHECK_IN_PURPOSES,
     E164_RE,
     FIRST_TOUCH,
@@ -120,11 +128,24 @@ from .settings import (
     RE_ENGAGEMENT,
     SettingsError,
     TenantConfig,
+    TtlCache,
     first_message_for,
     log_event,
+    read_json,
     write_json,
 )
-from .voice_settings import flag_key, flag_to_dict
+from .voice_settings import (
+    CHANNEL_VOICE,
+    CONSENT_PURPOSE,
+    GET_TO_KNOW,
+    VoiceSettings,
+    flag_key,
+    flag_to_dict,
+    parse_attempt_name,
+    voice_from_dict,
+    voice_settings_key,
+)
+from .voice_store import build_records
 
 __all__ = [
     "AdminService",
@@ -139,7 +160,7 @@ __all__ = [
 GOAL_MAX_CHARS = 120  # a goal in a template variable, cut at a word boundary
 REF_MEMORY = 25  # provider refs remembered per contact, per stage
 MAX_COMMITMENT_MINUTES = 24 * 60  # CM: a promise past the window is not a check-in
-SIMULATED_PREFIXES = ("+1000", "+999")  # numbers no person has (simulate/forget only)
+# SIMULATED_PREFIXES (contracts): numbers no person has (simulate/forget only)
 SIMULATED_HANDLE = "+10000000000"
 MAX_CODES = 500
 # The check-in pass of one scheduler run. The function's timeout is 300 s
@@ -150,6 +171,12 @@ SCHEDULER_BUDGET_S = 150.0
 NO_REPLY_STATUSES = ("frozen", "stopped", "blocked")
 # Proactive kinds that are always an approved template, and the template purpose of each.
 OUTREACH_PURPOSE = {cadence.NUDGE: RE_ENGAGEMENT, cadence.FIRST_TOUCH: FIRST_TOUCH}
+# The WhatsApp contact's extra key naming the calls whose end the chat followed up (call_event).
+FOLLOWED = "calls_followed"
+HANDOFF = gtk.HANDOFF  # the voice contact's extra key a get-to-know call's answers wait in
+# Who raised an `unreached` escalation: the edge itself, recorded as "operator" (the column
+# allows lexicon, model or operator; db/migrations/0003).
+UNREACHED_DETECTOR = "operator"
 
 log = logging.getLogger(__name__)
 Clock = Callable[[], datetime.datetime]
@@ -362,6 +389,22 @@ def _append_to_last_reply(state: Any, line: str) -> None:
         history[-1]["content"] = f"{history[-1].get('content', '')}\n\n{line}"
 
 
+def _gtk_field(state: Any) -> dict[str, Any]:
+    """A copy of the state's get-to-know field (memory, or extra when the clone's schema does
+    not declare it); {} when there is none."""
+    raw = state.memory.get(gtk.FIELD)
+    if raw is None:
+        raw = state.extra.get(gtk.FIELD)
+    return copy.deepcopy(dict(raw)) if isinstance(raw, Mapping) else {}
+
+
+def _set_gtk_field(state: Any, field: dict[str, Any]) -> None:
+    if gtk.FIELD in state.extra and gtk.FIELD not in state.memory:
+        state.extra[gtk.FIELD] = field
+    else:
+        state.memory[gtk.FIELD] = field
+
+
 def _skill_setting(rt: TenantRuntime, slug: str, key: str, default: Any) -> Any:
     """One setting of one of the clone's skills (defaults overlaid with the clone's), or
     `default` when the clone has no such skill."""
@@ -403,10 +446,14 @@ class TurnResult:
     memory: str = ""
     memory_error: str = ""
     memory_ms: int | None = None
+    # The turn's signals as the model gave them (masked text): simulate returns them; never
+    # logged, like the reply.
+    signals: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def log_fields(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
         out.pop("reply")
+        out.pop("signals")
         return {k: v for k, v in out.items() if v not in ("", None)}
 
 
@@ -415,6 +462,8 @@ class _Job:
     sent: bool = False  # something reached the provider: from here on, never retry
     result: TurnResult | None = None
     synthetic: bool = False  # a simulated conversation: the memory job runs inline
+    message_id: str = ""  # msg_… of the inbound message this job records (a consent's source)
+    offer_call: bool = False  # simulate's override of the skill's offer_call (synthetic only)
 
 
 class SimulationRefused(PermissionError):
@@ -492,6 +541,7 @@ class EdgeService:
         alerts: bool = True,
         detector: escalation.Detector | None = None,
         remember: bool = True,
+        voice_records: Callable[[TenantRuntime], Any] | None = None,
     ) -> None:
         self.config = config
         self.routes = routes
@@ -504,6 +554,11 @@ class EdgeService:
         # False: no memory job at all (the latency probe's turn).
         self.remember = remember
         self.detector: escalation.Detector = detector or escalation.LexiconDetector()
+        # The get-to-know call (get_to_know.py): the tenant's call channel (voice.json) and the
+        # person's call records (voice_store.VoiceRecords: the booking, the call's handoff).
+        self._make_voice_records = voice_records
+        self._voice_records: dict[str, tuple[tuple[Any, ...], Any]] = {}
+        self._voice_settings: TtlCache[VoiceSettings] = TtlCache()
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], clients: AwsClients) -> EdgeService:
@@ -518,6 +573,33 @@ class EdgeService:
             sqs=clients.sqs,
             ses=clients.ses,
         )
+
+    def voice_settings(self, slug: str) -> VoiceSettings:
+        """tenants/{slug}/config/voice.json (re-read every minute); missing: calls off."""
+
+        def load() -> VoiceSettings:
+            data = read_json(
+                self.runtimes.clients.s3, self.config.bucket, voice_settings_key(slug)
+            )
+            return VoiceSettings() if data is None else voice_from_dict(data)
+
+        return self._voice_settings.get(slug, load)
+
+    def voice_records(self, rt: TenantRuntime) -> Any:
+        """The tenant's call records (voice_store.VoiceRecords), as edge-voice builds them."""
+        key = (rt.identity, rt.kms_key_id, rt.salt)
+        cached = self._voice_records.get(rt.slug)
+        if cached is None or cached[0] != key:
+            if self._make_voice_records is not None:
+                made = self._make_voice_records(rt)
+            else:
+                clients = self.runtimes.clients
+                made = build_records(
+                    self.config, clients.secrets, clients.s3, rt, self.clock
+                )
+            cached = (key, made)
+            self._voice_records[rt.slug] = cached
+        return cached[1]
 
     # -------------------------------------------------------------------------------- webhook
     def webhook(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -595,6 +677,13 @@ class EdgeService:
             )
         if kind == MEMORY_JOB:
             return self.memory_job(body)
+        if kind == gtk.CALL_EVENT:  # from edge-voice: a get-to-know call placed or over
+            return self.call_event(
+                str(body.get("tenant") or ""),
+                str(body.get("user_id") or ""),
+                str(body.get("attempt") or ""),
+                str(body.get("event") or ""),
+            )
         log_event(log, "job_unknown", level=logging.WARNING, kind=_label(kind))
         return TurnResult("skipped", reason="unknown_job")
 
@@ -607,13 +696,19 @@ class EdgeService:
         tenant_slug: str | None = None,
         synthetic: bool = False,
         locale: str = "",
+        version: str = LIVE,
+        offer_call: bool = False,
     ) -> TurnResult:
         """One inbound message. `tenant_slug` skips routing (simulate); `synthetic` marks and
-        protects a simulated conversation; `locale` sets a synthetic contact's language."""
-        job = _Job(synthetic=synthetic)
+        protects a simulated conversation; `locale` sets a synthetic contact's language.
+        Synthetic only: `version` "staging" (the clone's staging version) and `offer_call`
+        (the get-to-know call offered whatever the skill's offer_call and voice.json say)."""
+        if (version != LIVE or offer_call) and not synthetic:
+            raise SimulationRefused("staging and offer_call are for synthetic runs only")
+        job = _Job(synthetic=synthetic, offer_call=offer_call)
         try:
             result = self._inbound(
-                job, inbound, received_at, tenant_slug, synthetic, locale
+                job, inbound, received_at, tenant_slug, synthetic, locale, version
             )
         except Exception as e:
             if not job.sent:
@@ -636,6 +731,7 @@ class EdgeService:
         tenant_slug: str | None,
         synthetic: bool,
         locale_hint: str,
+        version: str = LIVE,
     ) -> TurnResult:
         now = self.clock()
         at = min(received_at, now) if received_at is not None else now
@@ -644,7 +740,12 @@ class EdgeService:
             if route is None:
                 return TurnResult("unrouted", reason="unknown_address")
             tenant_slug = route.tenant_slug
-        rt = self.runtimes.get(tenant_slug)
+        # The version is named only when it is not the live one (simulate's staging runs).
+        rt = (
+            self.runtimes.get(tenant_slug)
+            if version == LIVE
+            else self.runtimes.get(tenant_slug, version=version)
+        )
         settings = rt.settings
         user_id = pseudonym_id(
             rt.salt, CHANNEL_WHATSAPP, inbound.from_handle, scope=rt.identity.clone_id
@@ -712,10 +813,11 @@ class EdgeService:
             log_event(log, "pii_redacted", user=user_id, labels=sorted(found))
         if not seen:
             stored, _ = redact(inbound.text)
+            job.message_id = new_id(Cat.MESSAGE)
             rt.records.add_message(
                 contact,
                 MessageRecord(
-                    id=new_id(Cat.MESSAGE),
+                    id=job.message_id,
                     conversation_id=contact.conversation_id,
                     direction="in",
                     author="end_user",
@@ -852,6 +954,8 @@ class EdgeService:
         extra: dict[str, Any] = {}
         if greet_locale and accepts(rt.engine.turn, "greet_locale"):
             extra["greet_locale"] = greet_locale
+        # The get-to-know call's times, when it may be offered now (contract C2).
+        offered = self._offer_call(job, rt, contact, state, now)
         try:
             o = rt.engine.turn(
                 state,
@@ -904,6 +1008,7 @@ class EdgeService:
             )  # fmt: skip
 
         settings = rt.settings
+        result.signals = copy.deepcopy(dict(o.signals or {}))
         lang = o.lang if o.lang in settings.locales else None
         record = self._record_escalation(rt, contact, detection, turn_id, now)
         told, reply = "Rudi's usual reply", o.reply
@@ -920,6 +1025,11 @@ class EdgeService:
                     "Rudi's usual reply (results, medication and the plan are for the "
                     f"care team), then: {line}"
                 )
+        # A time booked or turned down for the get-to-know call (contract C3).
+        refused = self._call_signals(job, rt, contact, o, offered, now)
+        if refused:
+            reply = f"{reply}\n\n{refused}" if reply else refused
+            _append_to_last_reply(o.state, refused)
         sent = self._send_text(job, rt, contact.handle, reply) if reply else None
         promised = commitment_from_signals(o.signals or {}, now)
         rt.records.add_message(
@@ -1415,6 +1525,528 @@ class EdgeService:
             log_event(log, "alert_marker_failed", level=logging.WARNING,
                       error=type(e).__name__)  # fmt: skip
         return "sent"
+
+    # ------------------------------------------------------------------- the get-to-know call
+    def _call_policy(self, job: _Job, rt: TenantRuntime) -> tuple[gtk.CallPolicy, bool]:
+        """(the clone's get-to-know call settings, whether a call may be offered): the skill
+        with offer_call true and the tenant's call channel on (voice.json enabled). Simulate's
+        offer_call (synthetic only) stands in for both."""
+        policy = gtk.policy_of(rt.clone)
+        if not policy.present:
+            return policy, False
+        if job.offer_call:
+            return dataclasses.replace(policy, offer_call=True), True
+        return policy, policy.calls and self.voice_settings(rt.slug).enabled
+
+    def _offer_call(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        state: Any,
+        now: datetime.datetime,
+    ) -> dict[str, Any] | None:
+        """Before a turn (contract C2): the get-to-know field's call_options written when the
+        call may be offered (in stage get_to_know, status new or offered, the tenant not
+        paused, the person admitted and active), else taken away. The options written, or None.
+        A clone without the get-to-know skill: nothing changes."""
+        policy, on = self._call_policy(job, rt)
+        if not policy.present:
+            return None
+        field = _gtk_field(state)
+        status = str(field.get("status") or gtk.NEW)
+        options = None
+        if (
+            on
+            and not rt.settings.paused
+            and contact.status == "active"
+            and admission.is_admitted(contact, rt.settings)
+            and state.stage == gtk.STAGE
+            and status in gtk.OFFER_STATUSES
+        ):
+            tz = contact.timezone or rt.settings.timezone
+            options = gtk.call_options(
+                now, self.voice_settings(rt.slug), policy, tz,
+                parse_iso(contact.last_inbound_at),
+            )  # fmt: skip
+        if options is not None:
+            field["call_options"] = options
+        elif "call_options" in field:
+            field.pop("call_options")
+        else:
+            return None
+        _set_gtk_field(state, field)
+        return options
+
+    def _call_signals(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        o: Any,
+        offered: dict[str, Any] | None,
+        now: datetime.datetime,
+    ) -> str:
+        """After a turn in stage get_to_know (contract C3): `call_at` books (or moves) the
+        call, `call_declined` cancels a booked one. Returns the fixed line to send after the
+        reply when the time cannot be booked ("" otherwise). A write that fails raises, before
+        anything is sent: the queue retries the message."""
+        policy, on = self._call_policy(job, rt)
+        if not policy.present or o.stage_before != gtk.STAGE or o.leak_blocked:
+            return ""
+        signals = o.signals or {}
+        wanted = signals.get("call_at")
+        if wanted not in (None, "", False):
+            return self._book_call(job, rt, contact, o.state, wanted, offered, policy, on, now)
+        if signals.get("call_declined") is True:
+            self._cancel_call(rt, contact, o.state, now)
+        return ""
+
+    def _book_call(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        state: Any,
+        wanted: Any,
+        offered: dict[str, Any] | None,
+        policy: gtk.CallPolicy,
+        on: bool,
+        now: datetime.datetime,
+    ) -> str:
+        user = contact.user_id
+        if not on:
+            log_event(log, "call_at_ignored", tenant=rt.slug, user=user, reason="calls_off")
+            return ""
+        tz = contact.timezone or rt.settings.timezone
+        locale = contact.locale or rt.settings.default_locale
+        field = _gtk_field(state)
+        records = self.voice_records(rt)
+        voice = records.get_contact(user)
+        booking = gtk.booking_of(voice)
+        if booking.get("status") in (gtk.CALLING, gtk.DONE) or (
+            voice is not None and voice.status != "active"
+        ):
+            reason = booking.get("status") or f"voice_{voice.status if voice else ''}"
+            log_event(log, "call_at_ignored", tenant=rt.slug, user=user, reason=reason)
+            return ""
+        # A new time while one is booked is checked against the times open now.
+        options = offered or gtk.call_options(
+            now, self.voice_settings(rt.slug), policy, tz, parse_iso(contact.last_inbound_at)
+        )
+        at = gtk.parse_call_at(wanted, tz)
+        if at is None or not gtk.offered(at, options):
+            log_event(log, "call_at_refused", tenant=rt.slug, user=user,
+                      reason="unreadable" if at is None else "not_offered")  # fmt: skip
+            if field.get("status") != gtk.SCHEDULED:
+                field["status"] = gtk.OFFERED
+                _set_gtk_field(state, field)
+            return rt.text("get_to_know_time_refused", locale, contact.persona_key)
+        at_utc, local_at = iso(at), gtk.local_iso(at, tz)
+        if booking.get("status") == gtk.SCHEDULED and booking.get("at") == at_utc:
+            # Booked already (a retried message): the chat's field says so too.
+            field.pop("call_options", None)
+            field.update(status=gtk.SCHEDULED, call=gtk.call_of(booking))
+            _set_gtk_field(state, field)
+            return ""
+        consent = ConsentRecord(
+            id=new_id(Cat.CONSENT),
+            user_id=user,
+            clone_id=rt.identity.clone_id,
+            purpose=CONSENT_PURPOSE,
+            is_granted=True,
+            recorded_via="chat",
+            recorded_at=iso(now),
+            scope=gtk.FIELD,  # this one call, never the weekly calls' consent
+            message_id=job.message_id,
+        )
+        rt.records.add_consent(contact, consent)
+        fresh = Contact(
+            user_id=user,
+            conversation_id=new_id(Cat.CONVERSATION),
+            tenant_id=rt.identity.tenant_id,
+            clone_id=rt.identity.clone_id,
+            channel=CHANNEL_VOICE,
+            handle=contact.handle,
+            locale=contact.locale,
+            timezone=tz,
+            created_at=iso(now),
+            admitted_via=contact.admitted_via,
+            persona_key=contact.persona_key,
+            extra={"synthetic": True} if contact.extra.get("synthetic") is True else {},
+        )
+
+        def book(c: Contact) -> bool | None:
+            current = gtk.booking_of(c)
+            if current.get("status") in (gtk.CALLING, gtk.DONE):
+                return False
+            c.handle = contact.handle or c.handle
+            c.extra[gtk.FIELD] = {
+                "status": gtk.SCHEDULED,
+                "at": at_utc,
+                "local_at": local_at,
+                "tries": 0,
+                "attempt": "",
+                "consent": consent.id,
+                "message": job.message_id,
+                "booked_at": iso(now),
+                "updated_at": iso(now),
+                "handled": list(current.get("handled") or []),
+            }
+            return None
+
+        if records.update_contact(user, book, create=fresh) is None:
+            log_event(log, "call_at_ignored", tenant=rt.slug, user=user, reason="moved_on")
+            return ""
+        field.pop("call_options", None)
+        field.update(status=gtk.SCHEDULED, call={"at": local_at, "tries": 0})
+        _set_gtk_field(state, field)
+        log_event(log, "call_booked", tenant=rt.slug, user=user, consent=consent.id,
+                  rescheduled=booking.get("status") == gtk.SCHEDULED)  # fmt: skip
+        return ""
+
+    def _cancel_call(
+        self, rt: TenantRuntime, contact: Contact, state: Any, now: datetime.datetime
+    ) -> None:
+        """They turned the booked call down: the booking is cancelled (kept, never deleted);
+        the skill records the decline itself."""
+        records = self.voice_records(rt)
+
+        def cancel(c: Contact) -> bool | None:
+            booking = gtk.booking_of(c)
+            if booking.get("status") != gtk.SCHEDULED:
+                return False
+            booking.update(status=gtk.CANCELLED, updated_at=iso(now))
+            c.extra[gtk.FIELD] = booking
+            return None
+
+        if records.update_contact(contact.user_id, cancel) is None:
+            return
+        field = _gtk_field(state)
+        field.pop("call", None)
+        _set_gtk_field(state, field)
+        log_event(log, "call_cancelled", tenant=rt.slug, user=contact.user_id)
+
+    # ------------------------------------------------------------------- after a call (job)
+    def call_event(
+        self, tenant_slug: str, user_id: str, name: str, event: str
+    ) -> TurnResult:
+        """A call_event job from edge-voice (get_to_know.call_event): "placed" (a get-to-know
+        try is ringing) or "ended" (a get-to-know try is over: its answers, the next stage, a
+        follow-up or a missed-call line). In the person's conversation group, so it never races
+        their messages (it writes the WhatsApp state, which their turns write too)."""
+        job = _Job()
+        try:
+            result = self._call_event(job, tenant_slug, user_id, name, event)
+        except Exception as e:
+            if not job.sent:
+                raise
+            log_event(log, "record_after_send_failed", level=logging.ERROR,
+                      error=type(e).__name__)  # fmt: skip
+            result = job.result or TurnResult("replied", reason="unrecorded")
+        log_event(log, "call_event", event_kind=_label(event), **result.log_fields())
+        return result
+
+    def _call_event(
+        self, job: _Job, slug: str, user_id: str, name: str, event: str
+    ) -> TurnResult:
+        now = self.clock()
+        result = TurnResult("skipped", tenant=slug, user_id=user_id)
+        job.result = result
+        if (
+            not is_id(user_id, Cat.USER)
+            or parse_attempt_name(name) is None
+            or event not in (gtk.PLACED, gtk.ENDED)
+        ):
+            result.reason = "bad_job"
+            return result
+        rt = self.runtimes.get(slug)
+        contact = rt.records.get_contact(user_id)
+        records = self.voice_records(rt)
+        attempt = records.get_attempt(user_id, name)
+        if contact is None or attempt is None:
+            result.reason = "no_contact" if contact is None else "no_attempt"
+            return result
+        result.stage = contact.stage
+        schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
+        state = from_flat(contact.state, schema)
+        policy = gtk.policy_of(rt.clone)
+        if event == gtk.PLACED:
+            field = _gtk_field(state)
+            booking = gtk.booking_of(records.get_contact(user_id))
+            if (
+                attempt.kind != GET_TO_KNOW
+                or not policy.present
+                or field.get("status") not in (gtk.SCHEDULED, gtk.CALLING)
+                or booking.get("attempt") != name
+            ):
+                result.reason = "nothing_to_do"
+                return result
+            field.update(status=gtk.CALLING, call=gtk.call_of(booking))
+            _set_gtk_field(state, field)
+            contact.state = to_flat(state, schema)
+            rt.records.put_contact(contact)
+            result.reason = "calling"
+            return result
+
+        marker = contact.extra.get(FOLLOWED)
+        marker = dict(marker) if isinstance(marker, Mapping) else {}
+        if gtk.handled(marker, name):
+            result.reason = "duplicate"
+            return result
+        voice = records.get_contact(user_id)
+        handoff = voice.extra.get(HANDOFF) if voice is not None else None
+        handoff = handoff if isinstance(handoff, Mapping) and handoff.get(
+            "attempt") == name else {}  # fmt: skip
+        # What the call taught about the person is the memory job's (finish queued it,
+        # decision #56); this job is the get-to-know try's follow-up only.
+        if attempt.kind != GET_TO_KNOW or not policy.present:
+            result.reason = "nothing_to_do"
+            return result
+        hot = self._load_memory(rt, user_id, schema)  # for the thank-you, as a turn reads it
+        if hot is not None:
+            state.memory[USER_MEMORY] = hot
+        state, record = self._after_get_to_know(
+            job, rt, contact, state, voice, attempt, handoff, policy, now, result
+        )
+        gtk.mark_handled(marker, name)
+        contact.extra[FOLLOWED] = marker
+        contact.state = to_flat(state, schema)
+        if hot is not None:  # memory.json holds the record: no copy in the contact
+            contact.state.pop(USER_MEMORY, None)
+        contact.stage = state.stage or ""
+        contact.session_number = state.session
+        self._schedule(rt, contact, now)
+        rt.records.put_contact(contact)
+        if handoff:  # the answers are the chat's now: not kept beside the call record
+
+            def clear(c: Contact) -> bool | None:
+                held = c.extra.get(HANDOFF)
+                if not isinstance(held, Mapping) or held.get("attempt") != name:
+                    return False
+                c.extra.pop(HANDOFF)
+                return None
+
+            records.update_contact(user_id, clear)
+        if record is not None:
+            self._alert(rt, contact, record, "a WhatsApp message that the chat goes on", now)
+        return result
+
+    def _after_get_to_know(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        state: Any,
+        voice: Contact | None,
+        attempt: Any,
+        handoff: Mapping[str, Any],
+        policy: gtk.CallPolicy,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> tuple[Any, EscalationRecord | None]:
+        """The chat after one get-to-know try (contracts C1, C5): connected, the answers
+        merged, the stage moved on and a follow-up (generated in the window, the after_call
+        template outside it); no answer, the time of the next try or, after the last, the chat
+        takes over (and the team hears of it). Fixed lines go only inside the window."""
+        booking = gtk.booking_of(voice)
+        if booking.get("attempt") != attempt.name:
+            result.reason = "moved_on"
+            return state, None
+        status = booking.get("status")
+        field = _gtk_field(state)
+        locale = contact.locale or rt.settings.default_locale
+        tz = contact.timezone or rt.settings.timezone
+        can_send = (
+            contact.status == "active" and not rt.settings.paused and bool(contact.handle)
+        )
+        in_window = contact.in_window(now)
+        if status == gtk.DONE:
+            _set_gtk_field(state, gtk.merge_call(field, handoff.get(gtk.FIELD)))
+            return self._after_call(job, rt, contact, state, can_send, in_window, locale,
+                                    tz, now, result), None  # fmt: skip
+        if status == gtk.SCHEDULED:  # no answer: the next try
+            field.update(status=gtk.SCHEDULED, call=gtk.call_of(booking))
+            _set_gtk_field(state, field)
+            local = timeline.parse(booking.get("local_at"))
+            if local is None:
+                return state, None
+            time_text, day_text = gtk.time_words(local, locale)
+            today = now.astimezone(local.tzinfo).date()
+            key = "get_to_know_missed_1" if local.date() == today else (
+                "get_to_know_missed_1_later")  # fmt: skip
+            line = rt.text(key, locale, contact.persona_key, time=time_text, day=day_text)
+            self._call_line(job, rt, contact, state, line, can_send and in_window, key,
+                            now, result)  # fmt: skip
+            return state, None
+        if status == gtk.UNREACHED:
+            field.pop("call", None)
+            field["status"] = gtk.UNREACHED
+            _set_gtk_field(state, field)
+            key = "get_to_know_missed_2"
+            line = rt.text(key, locale, contact.persona_key)
+            self._call_line(job, rt, contact, state, line, can_send and in_window, key,
+                            now, result)  # fmt: skip
+            record = None
+            if policy.alert_when_unreached and not gtk.synthetic(contact.handle):
+                record = self._record_escalation(
+                    rt, contact,
+                    escalation.Detection(UNREACHED, "", detected_by=UNREACHED_DETECTOR),
+                    None, now,
+                )  # fmt: skip
+            return state, record
+        result.reason = f"booking_{_label(status)}"
+        return state, None
+
+    def _after_call(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        state: Any,
+        can_send: bool,
+        in_window: bool,
+        locale: str,
+        tz: str,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> Any:
+        """A connected get-to-know call: the journey's next stage (get_to_know, "done"), then
+        inside the window a model-written thank-you that carries on (TurnEngine.resume with
+        AFTER_CALL_CUE), outside it the after_call template; neither: logged."""
+        transition = None
+        journey = rt.clone.journey.for_channel(CHANNEL_WHATSAPP)
+        if state.stage == gtk.STAGE and gtk.STAGE in journey.stages:
+            transition = journey.next(gtk.STAGE, "done")
+        to = transition.to if transition is not None else None
+        if transition is not None and transition.clear_history:
+            state.history = []
+        generate = can_send and in_window
+        vault = AliasVault.from_dict(contact.vault)
+        turn_id = new_id(Cat.TURN)
+        before = state.stage
+        o = None
+        try:
+            o = rt.engine.resume(
+                state, vault=vault, stage=to, cue=gtk.AFTER_CALL_CUE if generate else None,
+                channel=CHANNEL_WHATSAPP, locale=locale, tz=tz, now=now,
+                persona_key=contact.persona_key, end_user=contact.user_id,
+            )  # fmt: skip
+        except Exception as e:  # noqa: BLE001 - the call's answers are kept regardless
+            log_event(log, "after_call_failed", level=logging.WARNING, tenant=rt.slug,
+                      user=contact.user_id, error=type(e).__name__)  # fmt: skip
+        if o is not None:
+            state = o.state
+            contact.vault = o.vault.to_dict()
+        result.stage = state.stage or ""
+        if generate:
+            text = o.reply if o is not None else ""
+            if not text:
+                result.reason = "after_call_empty"
+                return state
+            sent = self._send_text(job, rt, contact.handle, text)
+            gen = o.generation if o is not None else None
+            self._record_out(rt, contact, turn_id, text, sent, now, before, state.stage,
+                             {"call_event": "after_call", "opening": "generated"},
+                             gen.endpoint if gen else "")  # fmt: skip
+            result.outcome = "replied" if sent.ok else "failed"
+            result.reason, result.reply = "after_call:generated", text
+            result.model = gen.endpoint if gen else ""
+            return state
+        if not can_send:
+            result.reason = "after_call:held"
+            return state
+        choice = choose_template(
+            rt.settings.templates, contact, locale, rt.persona_name(contact.persona_key),
+            purposes=(AFTER_CALL,), org=rt.settings.org_name,
+        )  # fmt: skip
+        if choice.template is None:
+            log_event(log, choice.reason, level=logging.WARNING, tenant=rt.slug,
+                      user=contact.user_id, locale=_label(locale), purpose=AFTER_CALL)  # fmt: skip
+            result.reason = choice.reason
+            return state
+        sent = self.channel.send_template(
+            rt.settings.sender, contact.handle, choice.template, choice.variables
+        )
+        job.sent = job.sent or sent.ok
+        if not sent.ok:
+            log_event(log, "send_failed", level=logging.WARNING, error=_label(sent.error))
+        rt.records.add_message(
+            contact,
+            self._out_message(contact, "", now, turn_id, sent, author="clone",
+                              template_key=choice.template.template_key),
+        )  # fmt: skip
+        rt.records.add_turn(
+            contact,
+            self._turn_record(
+                rt, contact, turn_id, "proactive", "replied" if sent.ok else "failed", now,
+                before, state.stage,
+                {"call_event": "after_call", "template": choice.template.template_key,
+                 "purpose": AFTER_CALL}, None, "",
+            ),
+        )  # fmt: skip
+        if sent.ok:
+            contact.last_outbound_at = iso(now)
+        result.outcome = "replied" if sent.ok else "failed"
+        result.reason = "after_call:template"
+        result.template_key = choice.template.template_key
+        return state
+
+    def _call_line(
+        self,
+        job: _Job,
+        rt: TenantRuntime,
+        contact: Contact,
+        state: Any,
+        line: str,
+        send: bool,
+        key: str,
+        now: datetime.datetime,
+        result: TurnResult,
+    ) -> None:
+        """One of the get-to-know call's fixed lines, inside the window only (outside it
+        WhatsApp allows templates alone): sent, recorded and added to the conversation."""
+        if not send:
+            log_event(log, "call_line_not_sent", tenant=rt.slug, user=contact.user_id,
+                      line=key, reason="outside_window")  # fmt: skip
+            result.reason = f"{key}:not_sent"
+            return
+        turn_id = new_id(Cat.TURN)
+        sent = self._send_text(job, rt, contact.handle, line)
+        self._record_out(rt, contact, turn_id, line, sent, now, state.stage, state.stage,
+                         {"call_event": key}, "")  # fmt: skip
+        if sent.ok:
+            state.history.append(
+                {"role": "assistant", "content": line, "at": timeline.stamp(now)}
+            )
+        result.outcome = "replied" if sent.ok else "failed"
+        result.reason, result.reply = key, line
+
+    def _record_out(
+        self,
+        rt: TenantRuntime,
+        contact: Contact,
+        turn_id: str,
+        text: str,
+        sent: SendResult,
+        now: datetime.datetime,
+        stage_before: str | None,
+        stage_after: str | None,
+        guard: Mapping[str, Any],
+        model: str,
+    ) -> None:
+        rt.records.add_message(
+            contact, self._out_message(contact, text, now, turn_id, sent, author="clone")
+        )
+        rt.records.add_turn(
+            contact,
+            self._turn_record(
+                rt, contact, turn_id, "proactive", "replied" if sent.ok else "failed",
+                now, stage_before, stage_after, guard, None, model,
+            ),
+        )  # fmt: skip
+        if sent.ok:
+            contact.last_outbound_at = iso(now)
 
     # ------------------------------------------------------------------------------ check-ins
     def check_in(
@@ -2329,7 +2961,16 @@ class AdminService:
         kind = str(event.get("kind") or "inbound")
         if kind not in ("inbound", "check_in"):
             raise AdminError("bad_kind", "kind is inbound or check_in")
-        rt = self.runtimes.get(slug)
+        version = str(event.get("version") or LIVE)
+        if version not in VERSIONS:
+            raise AdminError("bad_version", f"version is one of {', '.join(VERSIONS)}")
+        offer_call = event.get("offer_call") is True
+        # The version is named only when it is not the live one (the staging clone).
+        rt = (
+            self.runtimes.get(slug)
+            if version == LIVE
+            else self.runtimes.get(slug, version=version)
+        )
         channel = CapturingChannel()
         edge = EdgeService(
             config=self.config,
@@ -2340,13 +2981,21 @@ class AdminService:
             alerts=False,
         )
         if kind == "inbound":
+            extra: dict[str, Any] = {}
+            if version != LIVE:
+                extra["version"] = version
+            if offer_call:
+                extra["offer_call"] = True
             result = edge.inbound(
                 self._synthetic_inbound(rt, handle, str(event.get("text") or "")),
                 tenant_slug=slug,
                 synthetic=True,
                 locale=str(event.get("locale") or ""),
+                **extra,
             )
         else:
+            if version != LIVE or offer_call:
+                raise AdminError("bad_kind", "version and offer_call are for kind inbound")
             user_id = pseudonym_id(
                 rt.salt, CHANNEL_WHATSAPP, handle, scope=rt.identity.clone_id
             )
@@ -2355,13 +3004,15 @@ class AdminService:
         # operator can see what the memory kept; never for a real conversation (simulate refuses
         # every handle but the synthetic ranges above).
         sheet: Any = None
+        get_to_know: Any = None
         if is_id(result.user_id, Cat.USER):
             contact = rt.records.get_contact(result.user_id)
             if contact is not None and contact.extra.get("synthetic") is True:
+                state = contact.state if isinstance(contact.state, Mapping) else {}
                 sheet = memory_jobs.load_record(rt, result.user_id)
                 if sheet is None:
-                    state = contact.state if isinstance(contact.state, Mapping) else {}
                     sheet = state.get(USER_MEMORY)
+                get_to_know = state.get(gtk.FIELD)  # call_options, status, the booking
         return {
             "user_id": result.user_id,
             "admitted_via": result.admitted_via,
@@ -2378,6 +3029,9 @@ class AdminService:
             "memory_error": result.memory_error,
             "memory_ms": result.memory_ms,
             "user_memory": sheet,
+            "get_to_know": get_to_know,
+            "signals": result.signals,  # the model's (masked); a synthetic conversation's only
+            "version": version,
         }
 
     def _synthetic_inbound(self, rt: TenantRuntime, handle: str, text: str) -> Inbound:
@@ -2544,8 +3198,9 @@ def _arg(event: Mapping[str, Any], name: str) -> str:
 
 def _clone_facts(slug: str) -> dict[str, Any]:
     """What the tenant's module (packages/rudi_tenants/{slug}.py, as deployed with this edge)
-    fixes: its languages and check-in hours (the cockpit's Enable step compares the tenant's
-    choices with them). {"present": False} when the edge has no module for the slug."""
+    fixes: its languages, check-in hours and whether its get-to-know skill offers a call (the
+    cockpit's Enable step compares the tenant's choices with them). {"present": False} when
+    the edge has no module for the slug."""
     try:
         import rudi_tenants
 
@@ -2558,7 +3213,37 @@ def _clone_facts(slug: str) -> dict[str, Any]:
         "locales": [str(x) for x in getattr(mod, "LOCALES", ()) or ()],
         "check_in_hours": [str(h) for h in hours] if len(hours) == 2 else None,
         "timezone": str(getattr(mod, "TIMEZONE", "") or ""),
+        "get_to_know": _get_to_know_facts(getattr(mod, "COMPOSITION", None)),
     }
+
+
+def _get_to_know_facts(composition: Any) -> dict[str, bool]:
+    """{present, offer_call} of the composition's get-to-know skill (contract C7): its
+    offer_call is the clone's own setting, else the skill's default, else False."""
+    items = composition.get("skills") if isinstance(composition, Mapping) else None
+    found = next(
+        (i for i in items or () if isinstance(i, Mapping) and i.get("skill") == gtk.SKILL),
+        None,
+    )
+    if found is None:
+        return {"present": False, "offer_call": False}
+    own = found.get("settings")
+    value = own.get("offer_call") if isinstance(own, Mapping) else None
+    if not isinstance(value, bool):
+        value = _skill_default(gtk.SKILL, "offer_call")
+    return {"present": True, "offer_call": value is True}
+
+
+def _skill_default(slug: str, setting: str) -> Any:
+    """A skill's default for one setting, from its manifest; None when unknown."""
+    try:
+        import rudi_skills
+
+        manifest = next((m for m in rudi_skills.manifests() if m.slug == slug), None)
+        found = manifest.settings.get(setting) if manifest is not None else None
+    except Exception:  # noqa: BLE001 - the skill package cannot say: unknown
+        return None
+    return found.default if found is not None else None
 
 
 def _content_current(slug: str, content_hash: str) -> bool | None:

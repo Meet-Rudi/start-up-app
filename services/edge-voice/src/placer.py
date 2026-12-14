@@ -2,7 +2,8 @@
 meetrudi-tenant-{stage}-{cell}-edge-voice-placer (docs/platform/edge-voice.md).
 
 Every 15 minutes: applies the call flags of used invitation codes, then rings the participants
-who agreed to calls and are due a check-in, inside their tenant's window. The work is
+who agreed to calls and are due a check-in, and the booked get-to-know calls that are due, inside
+their tenant's window. The work is
 rudi_platform.edge.voice_service.VoiceService.place_due (the edge layer); this handler only
 builds the AWS clients once per container and hands the event over.
 """
@@ -25,6 +26,9 @@ _CLIENTS = AwsClients(
     secrets=boto3.client("secretsmanager", config=_CONFIG),
     kms=boto3.client("kms", config=_CONFIG),
     ses=boto3.client("ses", config=_CONFIG),
+    # A booked get-to-know call placed, or an end the chat never heard of: call_event jobs on
+    # the WhatsApp edge's queue (INBOUND_QUEUE_URL).
+    sqs=boto3.client("sqs", config=_CONFIG),
 )
 _service: VoiceService | None = None
 

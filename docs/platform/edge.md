@@ -192,6 +192,30 @@ only what they wrote since is mirrored.
 - **Synthetic runs** (`simulate`) reflect inline instead of queueing, and return `memory`,
   `memory_ms` and the synthetic person's record (`user_memory`).
 
+**The get-to-know call** (added 2026-12-13; only for a clone that composes the get-to-know
+skill, whose settings rule it; the whole flow is [edge-voice.md](edge-voice.md) §10). What the
+WhatsApp edge does:
+
+- **Before a turn** in stage `get_to_know` with the memory field `get_to_know` at status `new` or
+  `offered`, it writes the field's `call_options` (the quarter-hour starts a call may be booked
+  for, in the person's time zone, those inside the 24-hour window first) when a call may be
+  offered: the skill's `offer_call` and voice.json's `enabled`, the tenant not paused, the person
+  admitted and active. Otherwise it takes them away. The skill offers two or three of them.
+- **After the turn**, on the skill's signals: `call_at` inside the times offered records a scoped
+  consent (purpose `calls`, scope `get_to_know`, recorded `chat`, with the booking message's
+  `msg_`; not the weekly calls' consent), books the call on the person's voice conversation and
+  sets status `scheduled` with `call = {"at", "tries": 0}`; a later `call_at` moves it. A time not
+  offered, or unreadable: the fixed line `get_to_know_time_refused` follows the reply and the status
+  stays `offered`. `call_declined` cancels a booked call (kept as `cancelled`).
+- **Job kind `call_event`** (`{"kind": "call_event", "tenant", "user_id", "attempt", "event"}`,
+  ids only), sent by the call Lambdas in the person's conversation group, since it writes the
+  WhatsApp state: "placed" sets status `calling`; "ended" takes over a connected call's answers
+  (status `done`, the stage moved on if still `get_to_know`, then a generated thank-you inside the
+  window or the `after_call` template outside it), or says when the next try comes
+  (`get_to_know_missed_1`, `get_to_know_missed_1_later`), or after the last try sets `unreached`,
+  says `get_to_know_missed_2` and alerts the team (`unreached`, §6). The fixed lines go only inside
+  the 24-hour window.
+
 **Latency probe** (admin action `latency_probe`, `edge/latency_probe.py`): measures how long the
 tenant's allowed models take to write a reply, and changes nothing. One synthetic turn (a +1000 /
 +999 number, a channel that sends nothing, no memory job) captures the real reply prompt; then
@@ -268,6 +292,7 @@ first touch goes; imported people are admitted and simply write in. A later swit
 | `first_message` | `{}` | locale → the reply to a new contact's first message. Checked: it says Rudi is an AI, names the organisation (`{org}` or the name), ends with a question (emoji after the `?` are fine), holds no placeholder but `{org}`, at most 320 characters filled in |
 | `re_engagement` | null | `{"after_days": 1–14, "window": ["HH:MM", "HH:MM"] or null, "max_nudges": 0–5}`; the window lies inside `cadence.hours` and inside 08:00–21:00 (never at night); with no window the contact hours themselves must lie inside 08:00–21:00 |
 | `templates.first_touch`, `templates.re_engagement` | none | one approved template per language; a `first_touch` template carries no `{goal}` (no goal is known yet) |
+| `templates.after_call` | none | one approved template per language: the thank-you after a get-to-know call once the 24-hour window has closed; no variables, or `{org}` only. None for the language: nothing is sent and `no_template` is logged |
 
 **Templates (approved by the user and submitted to Meta on 2026-12-11).** Created in Twilio
 and sent for WhatsApp approval; the first-touch pair as `UTILITY`, the nudges as `MARKETING`
@@ -288,14 +313,18 @@ to the first-touch text too, so the conversation's history holds what the person
 
 **Calls and days.** Check-in calls keep their own days (`voice.json` `days`, default Monday to
 Friday) and do not read `cadence.days`; a call that connects counts as the day's proactive
-message and as one of the week's check-ins.
+message and as one of the week's check-ins. So does a connected get-to-know call (it carries the
+same call marker), though it does not count against the calls' own `weekly_max`.
 
 **Admin** (direct invoke): `list_templates` (Twilio Content API, approved ones, with languages and
 variables), `create_template` (a `twilio/text` template; with `"submit": true` also asks WhatsApp to
 approve it), `submit_template`, `template_status` (WhatsApp's approval status and rejection
 reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `import_contacts`,
 `check_tenant`, `index_escalations` (the tenant's escalation index from the records, §6),
-`simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail), `forget`.
+`simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail; returns the
+turn's `signals` and the `get_to_know` field; `"version": "staging"` runs the clone's staging
+version and `"offer_call": true` offers the get-to-know call, both for kind `inbound` only),
+`forget`.
 
 `import_contacts` takes the tenant's participants, at most 100 per call (the operator tool sends
 a larger file in batches of 50):
@@ -376,6 +405,14 @@ and e-mailed. The user confirmed this order on 2026-12-10: signposting first, th
 | `medical-question`: results, lab values, medication or dosage, changing or stopping the plan or medication | the usual AI reply, then the hand-over line (added to the model's history too) | inside the alert hours |
 | `unhappy`: complaints, "dit helpt niet", "waste of time" | the usual AI reply | inside the alert hours |
 
+One more kind is never found in a message: **`unreached`** ("Couldn't reach for the get-to-know
+call"), recorded by the edge when a get-to-know call the person booked did not reach them after
+its last try ([edge-voice.md](edge-voice.md) §10), with `detected_by` `operator`. The person has
+already been told in the chat that the chat goes on (inside the window), so there is no hand-over
+line; the e-mail follows the rules below, inside the alert hours. The skill's
+`alert_when_unreached` false records nothing; `--off unreached` records it without an e-mail.
+Never for a synthetic person.
+
 The hand-over line is the catalogue's `handover`: "I've passed this on to {team}; someone will get
 back to you {when}." (nl: "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je
 op."). Detection is deterministic: Dutch and English word lists matched on the objection gate's
@@ -403,8 +440,10 @@ python tools/edge_tenant.py alerts healthiest --alert-email <team address> ^
     --alert-hours 08:00-18:00 --off unhappy
 ```
 
-`--no-alert-email`, `--any-hour` and `--on <kind>` undo. Bootstrap writes Healthiest's team name
-and response time on the first run (and once into a settings.json from before escalations).
+`--on`/`--off` take `safety` (on only), `asks-for-person`, `medical-question`, `unhappy` and
+`unreached`. `--no-alert-email`, `--any-hour` and `--on <kind>` undo. Bootstrap writes
+Healthiest's team name and response time on the first run (and once into a settings.json from
+before escalations).
 
 **The tenant's escalation index** (`memory/escalation_index.py`), for the cockpit
 ([cockpit.md](cockpit.md) "Escalations"). A prefix per person does not list at the scale of

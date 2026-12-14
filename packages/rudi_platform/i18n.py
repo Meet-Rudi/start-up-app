@@ -115,6 +115,32 @@ SPECS: dict[str, StringSpec] = {
             "Edge: who follows up and when (tenant settings: escalation.team_name, "
             "response_text), after an escalation",
         ),
+        # The get-to-know call (edge/get_to_know.py). `time` is the next try's local time
+        # (14:30), `day` its date (16/12; German 16.12.).
+        StringSpec(
+            "get_to_know_time_refused",
+            frozenset({"persona"}),
+            "Edge (WhatsApp, after the reply): the time they chose for the get-to-know call is "
+            "not one of the times offered",
+        ),
+        StringSpec(
+            "get_to_know_missed_1",
+            frozenset({"persona", "time"}),
+            "Edge (WhatsApp, in the 24-hour window): the get-to-know call did not reach them; "
+            "Rudi tries again today at {time}",
+        ),
+        StringSpec(
+            "get_to_know_missed_1_later",
+            frozenset({"persona", "day", "time"}),
+            "Edge (WhatsApp, in the 24-hour window): the get-to-know call did not reach them; "
+            "Rudi tries again on another day, {day} at {time}",
+        ),
+        StringSpec(
+            "get_to_know_missed_2",
+            frozenset({"persona"}),
+            "Edge (WhatsApp, in the 24-hour window): the last try did not reach them either; "
+            "they get to know each other in the chat instead",
+        ),
     )
 }
 
@@ -138,6 +164,10 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_stopped_ack": "Sorry for the disturbance. I'll stop here and won't call you again. Someone from our team will look into it. Goodbye.",
         "crisis_signpost": "I'm sorry, this sounds serious, and I'm an AI, not a person who can help with this. If you or someone else is in danger, or you have severe symptoms such as chest pain or trouble breathing, call 112 now. If you're struggling and want to talk to someone, help is there at any hour: {helpline}",
         "handover": "I've passed this on to {team}; someone will get back to you {when}.",
+        "get_to_know_time_refused": "Sorry, I can't call at that time. Could you pick one of the times I suggested?",
+        "get_to_know_missed_1": "I just tried to call you but couldn't reach you. I'll try again at {time}. 📞",
+        "get_to_know_missed_1_later": "I just tried to call you but couldn't reach you. I'll try again on {day} at {time}. 📞",
+        "get_to_know_missed_2": "I couldn't reach you by phone, no problem! Let's get to know each other here instead. 🙂",
     },
     "de": {
         "intro": "👋 Hallo, schön dich kennenzulernen! Ich bin {persona}. Ich helfe Menschen, ihre Ziele zu erreichen. Wie heißt du und wie kann ich dir helfen?",
@@ -158,6 +188,10 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_stopped_ack": "Entschuldige die Störung. Ich höre hier auf und rufe dich nicht mehr an. Jemand aus unserem Team kümmert sich darum. Auf Wiederhören.",
         "crisis_signpost": "Es tut mir leid, das klingt ernst, und ich bin eine KI, kein Mensch, der dir dabei helfen kann. Wenn du oder jemand anderes in Gefahr ist oder du starke Beschwerden wie Brustschmerzen oder Atemnot hast, ruf jetzt die 112 an. Wenn es dir schlecht geht und du mit jemandem reden möchtest, gibt es rund um die Uhr Hilfe: {helpline}",
         "handover": "Ich habe das an {team} weitergegeben; jemand meldet sich {when} bei dir.",
+        "get_to_know_time_refused": "Zu dieser Zeit kann ich leider nicht anrufen. Kannst du eine der Zeiten wählen, die ich vorgeschlagen habe?",
+        "get_to_know_missed_1": "Ich habe gerade versucht, dich anzurufen, dich aber nicht erreicht. Ich versuche es um {time} Uhr noch einmal. 📞",
+        "get_to_know_missed_1_later": "Ich habe gerade versucht, dich anzurufen, dich aber nicht erreicht. Ich versuche es am {day} um {time} Uhr noch einmal. 📞",
+        "get_to_know_missed_2": "Ich konnte dich telefonisch nicht erreichen, kein Problem! Dann lernen wir uns einfach hier kennen. 🙂",
     },
     "fr": {
         "intro": "👋 Bonjour, ravi de te rencontrer ! Je suis {persona}. J'aide les gens à atteindre leurs objectifs. Comment t'appelles-tu et comment puis-je t'aider ?",
@@ -178,6 +212,10 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_stopped_ack": "Désolé pour le dérangement. Je m'arrête ici et je ne t'appellerai plus. Quelqu'un de notre équipe va s'en occuper. Au revoir.",
         "crisis_signpost": "Je suis désolé, cela semble grave, et je suis une IA, pas une personne qui peut t'aider avec ça. Si toi ou quelqu'un d'autre êtes en danger, ou si tu as des symptômes graves comme une douleur à la poitrine ou du mal à respirer, appelle le 112 maintenant. Si tu traverses un moment difficile et veux parler à quelqu'un, de l'aide est disponible à toute heure : {helpline}",
         "handover": "J'ai transmis cela à {team} ; quelqu'un te recontactera {when}.",
+        "get_to_know_time_refused": "Désolé, je ne peux pas appeler à cette heure-là. Peux-tu choisir l'un des horaires que je t'ai proposés ?",
+        "get_to_know_missed_1": "J'ai essayé de t'appeler à l'instant, sans réussir à te joindre. Je réessaie à {time}. 📞",
+        "get_to_know_missed_1_later": "J'ai essayé de t'appeler à l'instant, sans réussir à te joindre. Je réessaie le {day} à {time}. 📞",
+        "get_to_know_missed_2": "Je n'ai pas réussi à te joindre par téléphone, pas de souci ! Faisons connaissance ici alors. 🙂",
     },
     "nl": {
         "intro": "👋 Hoi, leuk je te ontmoeten! Ik ben {persona}. Ik help mensen hun doelen te bereiken. Hoe heet je en hoe kan ik je helpen?",
@@ -198,6 +236,10 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_stopped_ack": "Sorry voor de storing. Ik stop hier en bel je niet meer. Een collega kijkt het na. Dag!",
         "crisis_signpost": "Het spijt me, dit klinkt ernstig, en ik ben een AI, geen mens die je hiermee kan helpen. Ben jij of iemand anders in gevaar, of heb je ernstige klachten zoals pijn op de borst of moeite met ademen? Bel dan nu 112. Zit je het moeilijk en wil je met iemand praten? Er is op elk uur hulp: {helpline}",
         "handover": "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je op.",
+        "get_to_know_time_refused": "Op dat tijdstip kan ik helaas niet bellen. Kun je een van de tijden kiezen die ik voorstelde?",
+        "get_to_know_missed_1": "Ik probeerde je net te bellen, maar kreeg je niet te pakken. Ik probeer het opnieuw om {time}. 📞",
+        "get_to_know_missed_1_later": "Ik probeerde je net te bellen, maar kreeg je niet te pakken. Ik probeer het opnieuw op {day} om {time}. 📞",
+        "get_to_know_missed_2": "Ik kon je telefonisch niet bereiken, geen probleem! Laten we elkaar dan hier leren kennen. 🙂",
     },
 }  # fmt: skip
 

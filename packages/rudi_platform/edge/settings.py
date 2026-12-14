@@ -34,7 +34,7 @@ from ..i18n import PLATFORM_STRINGS, normalize_locale
 from ..ids import Cat, is_id
 from .contracts import (
     ADMISSIONS,
-    ESCALATION_KINDS,
+    ALERT_KINDS,
     FIRST_CONTACTS,
     PERSON_FIRST,
     TEMPLATE_PURPOSES,
@@ -73,11 +73,18 @@ CHECK_IN_PURPOSES = (CHECK_IN, CHECK_IN_NO_GOAL)
 FIRST_TOUCH = "first_touch"
 RE_ENGAGEMENT = "re_engagement"
 OUTREACH_PURPOSES = (FIRST_TOUCH, RE_ENGAGEMENT)
+# The thank-you after a get-to-know call when the 24-hour window has closed (edge/get_to_know.py):
+# no variables, or the organisation's name ({org}) only.
+AFTER_CALL = "after_call"
 PURPOSES = tuple(
-    dict.fromkeys((*TEMPLATE_PURPOSES, *CHECK_IN_PURPOSES, *OUTREACH_PURPOSES))
+    dict.fromkeys(
+        (*TEMPLATE_PURPOSES, *CHECK_IN_PURPOSES, *OUTREACH_PURPOSES, AFTER_CALL)
+    )
 )
 # Purposes whose templates may not carry a personal value (a first touch knows no goal yet).
-IMPERSONAL_PURPOSES = (CHECK_IN_NO_GOAL, FIRST_TOUCH)
+IMPERSONAL_PURPOSES = (CHECK_IN_NO_GOAL, FIRST_TOUCH, AFTER_CALL)
+# Purposes whose variables may only be these tokens (anything else is refused).
+ONLY_TOKENS = {AFTER_CALL: (ORG_TOKEN,)}
 # No outreach outside these local hours, whatever the settings say ("never at night"): the call
 # scheduler's bounds (edge/voice_settings.py EARLIEST, LATEST).
 DAY_BOUNDS = ("08:00", "21:00")
@@ -240,7 +247,7 @@ def escalation_to_dict(e: EscalationSettings) -> dict[str, Any]:
         "team_name": dict(sorted(e.team_name.items())),
         "response_text": dict(sorted(e.response_text.items())),
         "alert_hours": list(e.alert_hours) if e.alert_hours else None,
-        "kinds": {kind: e.is_on(kind) for kind in ESCALATION_KINDS},
+        "kinds": {kind: e.is_on(kind) for kind in ALERT_KINDS},
     }
 
 
@@ -397,7 +404,7 @@ def _escalation_from(data: Any, problems: list[str]) -> EscalationSettings:
         response_text=_texts(data, "response_text", problems),
         alert_hours=alert_hours,
         kinds={
-            **dict.fromkeys(ESCALATION_KINDS, True),
+            **dict.fromkeys(ALERT_KINDS, True),
             **{str(k): v for k, v in kinds.items()},
         },
     )
@@ -536,9 +543,9 @@ def _escalation_problems(s: TenantSettings) -> list[str]:
                 "escalation.alert_hours must start before they end (same day)"
             )
     for kind in e.kinds:
-        if kind not in ESCALATION_KINDS:
+        if kind not in ALERT_KINDS:
             problems.append(
-                f"escalation kind {kind!r} is not one of {', '.join(ESCALATION_KINDS)}"
+                f"escalation kind {kind!r} is not one of {', '.join(ALERT_KINDS)}"
             )
     if not e.is_on(SAFETY):
         problems.append("escalation.kinds.safety cannot be turned off")
@@ -579,6 +586,11 @@ def _template_problems(s: TenantSettings) -> list[str]:
                     problems.append(
                         f"{where}: variable {var!r} may not be {GOAL_TOKEN}: a "
                         f"{purpose} template holds no personal value"
+                    )
+                elif purpose in ONLY_TOKENS and value not in ONLY_TOKENS[purpose]:
+                    problems.append(
+                        f"{where}: variable {var!r} may only be "
+                        + " or ".join(ONLY_TOKENS[purpose])
                     )
     return problems
 
