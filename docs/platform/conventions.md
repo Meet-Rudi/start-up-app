@@ -421,3 +421,33 @@ drift stops everything; the runner refuses what PlanetScale cannot run before se
 The database credentials never leave Secrets Manager and the Lambda. **A person applies the
 DDL, never an agent** (decision #44): Claude writes and checks migrations and may run `check`
 and `plan`; `apply` is run by the user and needs an interactive terminal and a typed `APPLY`.
+
+**Testing database code: the fake first, then the testbed tenant** (decision #57). A store is
+tested in two steps:
+
+1. **Locally, on the fake:** `packages/rudi_platform/tests/sqlite_db.py` builds an in-memory
+   SQLite database from `db/migrations/` (the seed migration included, CHECKs kept through
+   registered functions) and runs the statements the store sends, behind the real tenant guard.
+   Contract tests run every store implementation against the same file (`test_registry.py`
+   holds `InMemoryRegistryStore` and `PlanetScaleRegistryStore` to one behaviour). Store SQL is
+   therefore written to run on both MySQL 8 and SQLite: no `ON DUPLICATE KEY`, no `FOR UPDATE`,
+   no MySQL-only functions in DML, JSON as text, timestamps written by the application.
+2. **On PlanetScale, on the testbed tenant only:** the tenant `rudi-testbed` ("Rudi testbed
+   (synthetic)", in the `pool` cell) exists in the production database so that real statements
+   run on real data shapes without touching a real tenant. `python db/testbed.py status|seed|check`
+   invokes `meetrudi-internal-prod-db-testbed` (the runner role; the credentials never leave
+   AWS). Two rules, both enforced in code (`rudi_platform.db.testbed`):
+   - **(a) Test writes name the testbed.** `TestbedDatabase` sits under the tenant guard and
+     refuses any `INSERT`, `UPDATE` or `DELETE` that does not name `tenant_id` = the testbed,
+     and any write to a table of no tenant, except the testbed's own two rows: its
+     `registry_tenants` row and its synthetic account `testbed@meetrudi.invalid` (`.invalid`
+     can never receive mail). Reads may cover the wider pool only when a check really needs it
+     (a resolver, the released skill inventory, the seed roles).
+   - **(b) Every database feature seeds the testbed.** `testbed.SEEDERS` holds an idempotent
+     seeder for every tenant table that code writes, so the testbed carries data for every
+     feature; `tests/test_testbed.py` scans `packages/` and `services/` for statements that
+     write a table and fails when a written tenant table has no seeder (or a reasoned entry in
+     `TESTBED_EXEMPT`). A change that adds a database feature adds its seeder in the same change.
+
+   The testbed's rows stay: they are the standing fixture, and only the data janitor deletes.
+   Its account holds no password and signs in nowhere.

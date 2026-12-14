@@ -218,3 +218,34 @@ changes need a new migration that inserts the new rows.
   Lambda around it.
 - The real server's check is `python db/migrate.py apply` itself: it stops at the first statement
   PlanetScale refuses and says which.
+
+## Testing stores: the fake, then the testbed tenant (decision #57)
+
+Code that reads or writes the database is tested twice (conventions §8, CLAUDE.md §8):
+
+1. **The fake**, with the platform tests: `packages/rudi_platform/tests/sqlite_db.py` builds an
+   in-memory SQLite database from these migrations and runs the store's statements behind the
+   real tenant guard. `test_registry.py` holds every `RegistryStore` to the same contract.
+2. **The testbed tenant** on PlanetScale: `rudi-testbed`, a synthetic tenant in the production
+   database, reached only through `meetrudi-internal-prod-db-testbed`:
+
+   ```cmd
+   python deploy.py db-testbed
+   python db/testbed.py status
+   python db/testbed.py seed
+   python db/testbed.py check
+   ```
+
+   `status` reads only (does the testbed exist, its rows per seeded table); `seed` creates the
+   testbed and its fixture rows if missing (idempotent); `check` runs the live scenario on the
+   testbed and reports each step with ids and counts only.
+
+The two rules, enforced by `rudi_platform.db.testbed`:
+
+- **(a)** Every write a test sends names `tenant_id` = the testbed (`TestbedDatabase` refuses
+  anything else), apart from the testbed's own `registry_tenants` row and its synthetic account
+  `testbed@meetrudi.invalid`. Reads may cover the wider pool only when a check needs it.
+- **(b)** Every tenant table that code writes has a seeder in `testbed.SEEDERS`;
+  `packages/rudi_platform/tests/test_testbed.py` scans the code and fails when one is missing.
+  Adding a database feature means adding its seeder in the same change, then
+  `python deploy.py db-testbed` and `python db/testbed.py seed`.

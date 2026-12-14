@@ -307,6 +307,20 @@ Before any outbound generated message is sent:
 - Mock external services in tests; **no real PII** in fixtures (synthetic data only).
 - Conversation-engine tests must cover **in-window vs out-of-window** behavior explicitly.
 
+### Database tests and the testbed tenant (mandatory, decision #57)
+Code that reads or writes PlanetScale is tested first on the local fake
+(`packages/rudi_platform/tests/sqlite_db.py`: SQLite with the migrations, behind the real tenant
+guard), then on PlanetScale against the **testbed tenant** `rudi-testbed` only
+(`python db/testbed.py check`, Lambda `meetrudi-internal-prod-db-testbed`). Never a real tenant.
+- **(a) Test writes stay on the testbed.** Every INSERT, UPDATE or DELETE a test sends names
+  `tenant_id` = the testbed tenant; enforced by `rudi_platform.db.testbed.TestbedDatabase` under
+  the tenant guard. The only other rows a test may write are the testbed's own: its
+  `registry_tenants` row and its synthetic account `testbed@meetrudi.invalid`. Read-only checks
+  may read the wider pool only when really necessary.
+- **(b) Every database feature seeds the testbed.** A change that makes code write a tenant
+  table adds that table's seeder to `testbed.SEEDERS` in the same change, so the testbed holds
+  data for every feature; `test_testbed.py` scans the code and fails otherwise.
+
 ---
 
 ## 9. Git & Workflow
