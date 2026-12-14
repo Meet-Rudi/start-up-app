@@ -18,6 +18,10 @@ Four kinds, checked in this order (contracts.ESCALATION_KINDS); the first that m
 The objection gate comes first: a message it would halt (wrong number, opt-out, hostility) is
 frozen by the turn, never escalated (service.py checks that before acting on a detection).
 
+One more kind is never detected in a message: `unreached` (contracts.UNREACHED), recorded by the
+edge when a get-to-know call the person booked did not reach them after its tries
+(edge/get_to_know.py). It goes the same way: record, then the e-mail under the same rules.
+
 Detection is deterministic: Dutch and English word lists in the objection gate's style, matched
 against its normalize() (lower case, no accents, apostrophes dropped, punctuation to spaces).
 Every language's list is scanned, since the locale on file may be wrong. The lists are kept
@@ -44,7 +48,7 @@ from typing import Protocol
 
 from rudi_skills.objection_gate.skill import normalize
 
-from .contracts import ESCALATION_KINDS, TenantSettings, parse_iso
+from .contracts import ESCALATION_KINDS, UNREACHED, TenantSettings, parse_iso
 
 SAFETY, ASKS_FOR_PERSON, MEDICAL_QUESTION, UNHAPPY = ESCALATION_KINDS
 ALERT_GAP = datetime.timedelta(hours=12)  # one e-mail per person and kind per 12 hours
@@ -55,6 +59,8 @@ KIND_LABELS = {
     ASKS_FOR_PERSON: "asks to talk to a person",
     MEDICAL_QUESTION: "medical question (results, medication or the plan)",
     UNHAPPY: "unhappy or complaining",
+    # Not detected in a message: the edge's own (edge/get_to_know.py), after the last try.
+    UNREACHED: "couldn't reach for the get-to-know call",
 }
 
 

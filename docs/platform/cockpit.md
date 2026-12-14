@@ -137,7 +137,7 @@ Onboarded.
 | Number and route | Our number routes to the tenant | A command |
 | The tenant's choices applied | The latest welcome-zone submission is applied | **See the diff and apply** |
 | Templates | Every template the choices need is approved and set | **Submit to Meta** (own texts) |
-| Calls | Voices, days and hours are in `voice.json` (only when the tenant asked for calls) | None: calls are switched on by a person, never here |
+| Calls | Voices, days and hours are in `voice.json` (only when the tenant asked for calls). Beside it, read-only: whether the clone's get-to-know skill offers a call (its `offer_call`, as the edge reports it), with a note for a person when that differs from the tenant's choice | None: calls are switched on by a person, never here; the skill's `offer_call` is changed in the clone, never here |
 | Alerts | Alert address, hours and hand-over line set | A form |
 | Spending limit | The tenant's monthly limit is the cockpit budget | Set by Apply (needs `money.manage`) |
 | Test access | Admission is open, or test codes were issued | **Issue test codes** (up to 20, shown once, never stored or logged) |

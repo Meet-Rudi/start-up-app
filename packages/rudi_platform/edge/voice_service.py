@@ -77,6 +77,7 @@ from ..ids import Cat, is_id, new_id, pseudonym_id
 from ..memory.state import ConversationState, from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
 from . import escalation, forget, memory_jobs, mirror_replay
+from . import get_to_know as gtk
 from .contracts import (
     CHANNEL_WHATSAPP,
     ESCALATION_KINDS,
@@ -89,6 +90,8 @@ from .contracts import (
 )
 from .routing import RouteTable
 from .runtime import (
+    LIVE,
+    VERSIONS,
     AwsClients,
     EdgeConfig,
     TenantRuntime,
@@ -101,6 +104,7 @@ from .service import (
     SIMULATED_PREFIXES,
     accepts,
     goal_text,
+    group_id,
     header,
     mask_number,
     parse_form,
@@ -130,6 +134,7 @@ from .voice_settings import (
     CHANNEL_VOICE,
     CONSENT_PURPOSE,
     CONSENT_VIA,
+    GET_TO_KNOW,
     TERMINAL,
     CallAttempt,
     CallFlag,
@@ -146,6 +151,7 @@ from .voice_settings import (
 from .voice_store import (
     VoiceRecords,
     attempt_for,
+    build_records,
     connection_hash,
     connection_route_key,
 )
@@ -183,6 +189,10 @@ CALL_STAGES = ("goal", "commit", "committed")
 # The memory field of the short-term user memory skill (short-term-user-memory), read from the
 # WhatsApp conversation at call start.
 USER_MEMORY = "user_memory"
+# A get-to-know call's end not yet handed to the chat this long after it ended is handed over by
+# the placer (finish hands it over at once; this is the catch-up when the queue refused the job).
+FOLLOW_UP_GRACE = datetime.timedelta(minutes=5)
+HANDOFF = gtk.HANDOFF  # the voice contact's extra key a get-to-know call's answers wait in
 
 # The opening says that Rudi is an AI. The call skill (call-opening-and-greeting) asks the model
 # to say it on its first reply unless the call's memory says it was given (DISCLOSED); without
@@ -447,7 +457,9 @@ class VoiceService:
         self.twilio = twilio
         self.relay_out = relay
         self.ses = ses
-        self.sqs = sqs  # the memory job's queue (the WhatsApp edge's inbound queue)
+        # The WhatsApp edge's FIFO inbound queue (config.queue_url): the memory job, and what a
+        # get-to-know call means for the chat (call_event jobs).
+        self.sqs = sqs
         self.database = database
         self._make_records = records_factory or self._default_records
         self._make_engine = engine_factory
@@ -517,28 +529,8 @@ class VoiceService:
         return cached[1]
 
     def _default_records(self, rt: TenantRuntime) -> VoiceRecords:
-        mirror = None
-        if self.config.mirror:
-            from ..memory.mirror_voice import VoiceMirror
-
-            envelope = None
-            if rt.kms_key_id:
-                from ..privacy.envelope import KmsEnvelope
-
-                envelope = KmsEnvelope(rt.kms_key_id, region=self.config.region)
-            mirror = VoiceMirror.build(
-                lambda: connect_database(self.config, self.runtimes.clients.secrets),
-                rt.identity.tenant_id,
-                lookup_key=rt.salt,
-                envelope=envelope,
-            )
-        return VoiceRecords(
-            self.s3,
-            self.config.bucket,
-            rt.slug,
-            kms_key_id=rt.kms_key_id,
-            mirror=mirror,
-            clock=self.clock,
+        return build_records(
+            self.config, self.runtimes.clients.secrets, self.s3, rt, self.clock
         )
 
     def engine(self, rt: TenantRuntime, vs: VoiceSettings) -> Any:
@@ -568,10 +560,17 @@ class VoiceService:
         self._engines[rt.slug] = (names, engine)
         return engine
 
-    def _tenant(self, slug: str) -> tuple[TenantRuntime, VoiceSettings, VoiceRecords]:
+    def _tenant(
+        self, slug: str, version: str = LIVE
+    ) -> tuple[TenantRuntime, VoiceSettings, VoiceRecords]:
         if slug not in self.routes.tenants():
             raise AdminError("unknown_tenant", "no route names this tenant")
-        rt = self.runtimes.get(slug)
+        # The version is named only when it is not the live one (simulate_call's staging).
+        rt = (
+            self.runtimes.get(slug)
+            if version == LIVE
+            else self.runtimes.get(slug, version=version)
+        )
         vs = self.voice_settings(slug)
         return rt, vs, self.records(rt)
 
@@ -591,7 +590,11 @@ class VoiceService:
                     continue
                 settings = self.tenant_config.settings(slug)
                 tz = settings.timezone
-                if not may_start(local_time(now, tz), vs) and not dry_run:
+                # A booked get-to-know call may be shorter than a check-in: the shortest call
+                # any clone may set decides whether there is anything to read; each person's
+                # decision then checks the room for their own call.
+                shortest = min(vs.max_minutes, gtk.MIN_CALL_MINUTES)
+                if not may_start(local_time(now, tz), vs, shortest) and not dry_run:
                     continue  # outside this tenant's window: nothing to read
                 rt = self.runtimes.get(slug)
             except Exception as e:  # noqa: BLE001 - one tenant's bad config stops only it
@@ -641,10 +644,29 @@ class VoiceService:
         if voice is None:
             return None  # never agreed to calls
         whatsapp = records.get_whatsapp(user_id)
+        if whatsapp is not None and gtk.synthetic(whatsapp.handle):
+            return CallDecision(False, "synthetic")  # simulate's: never dialled
         tz = (whatsapp.timezone if whatsapp else "") or rt.settings.timezone
         attempts = records.attempts(user_id, since=week_start(now, tz))
         if whatsapp is not None and not dry_run:
             self._remark(records, whatsapp, attempts)
+            self._sweep(rt, records, attempts, now)
+        # A get-to-know call booked in the chat comes first (get_to_know.py).
+        if not dry_run and gtk.booking_of(voice).get("status") == gtk.CALLING:
+            voice = self._settle_get_to_know(rt, vs, records, voice, now) or voice
+        booked = gtk.decide(
+            now,
+            voice_settings=vs,
+            policy=gtk.policy_of(rt.clone),
+            settings=rt.settings,
+            whatsapp=whatsapp,
+            voice=voice,
+            attempts=attempts,
+        )
+        if booked is not None:
+            if booked.call and not dry_run and whatsapp is not None:
+                self._place_get_to_know(rt, vs, records, whatsapp, voice, booked, now)
+            return booked
         decision = decide(
             now,
             voice_settings=vs,
@@ -680,9 +702,14 @@ class VoiceService:
         voice: Contact,
         decision: CallDecision,
         now: datetime.datetime,
+        attempt: CallAttempt | None = None,
     ) -> CallAttempt:
+        """Dial. `attempt`: the record to place, when the caller named it first (a booked
+        get-to-know call's claim); else a new one from the decision."""
+        if gtk.synthetic(whatsapp.handle):  # a made-up number is never dialled
+            raise AdminError("synthetic_handle", "a +1000/+999 number is never dialled")
         locale = self._call_locale(rt, vs, whatsapp, voice)
-        attempt = attempt_for(
+        attempt = attempt or attempt_for(
             whatsapp.user_id,
             new_id(Cat.SCHEDULE),
             now,
@@ -720,6 +747,174 @@ class VoiceService:
                   user=whatsapp.user_id, attempt=attempt.id, kind=decision.kind,
                   locale=locale, error=_label(placed.error, "") or None)  # fmt: skip
         return attempt
+
+    # ------------------------------------------------------------------ get-to-know calls
+    def _place_get_to_know(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        records: VoiceRecords,
+        whatsapp: Contact,
+        voice: Contact,
+        decision: CallDecision,
+        now: datetime.datetime,
+    ) -> CallAttempt | None:
+        """One try of a booked get-to-know call: the booking claimed (scheduled → calling, by
+        compare-and-swap, so two placers never both dial), then dialled; the chat hears of it
+        (call_event "placed"). A try Twilio refused is over at once (finish)."""
+        user_id = whatsapp.user_id
+        attempt = attempt_for(user_id, new_id(Cat.SCHEDULE), now, kind=GET_TO_KNOW,
+                              retry_of=decision.retry_of)  # fmt: skip
+        tries = int(gtk.booking_of(voice).get("tries") or 0)
+
+        def claim(contact: Contact) -> bool | None:
+            booking = gtk.booking_of(contact)
+            if (
+                booking.get("status") != gtk.SCHEDULED
+                or int(booking.get("tries") or 0) != tries
+            ):
+                return False
+            booking.update(status=gtk.CALLING, tries=tries + 1, attempt=attempt.name,
+                           updated_at=iso(now))  # fmt: skip
+            contact.extra[gtk.FIELD] = booking
+            return None
+
+        if records.update_contact(user_id, claim) is None:
+            log_event(log, "get_to_know_claim_lost", tenant=rt.slug, user=user_id)
+            return None
+        placed = self._place(rt, vs, records, whatsapp, voice, decision, now, attempt)
+        current = records.get_attempt(user_id, placed.name)
+        if current is None or current.over:  # never placed: this try is over
+            self.finish(records, user_id, placed.name, "not-placed", rt=rt, vs=vs)
+        else:
+            self._enqueue(rt, whatsapp, placed, gtk.PLACED)
+        return placed
+
+    def _settle_get_to_know(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        records: VoiceRecords,
+        voice: Contact,
+        now: datetime.datetime,
+    ) -> Contact | None:
+        """A booking still "calling" whose try is over or lost its callbacks: that try is
+        finished now (its outcome, the booking's next step, the chat's follow-up)."""
+        name = str(gtk.booking_of(voice).get("attempt") or "")
+        if parse_attempt_name(name) is None:
+            return None
+        attempt = records.get_attempt(voice.user_id, name)
+        if attempt is None or not attempt.done(now, STALE):
+            return None
+        log_event(log, "get_to_know_settled", tenant=rt.slug, user=voice.user_id,
+                  attempt=attempt.id)  # fmt: skip
+        self.finish(records, voice.user_id, name, "stale", rt=rt, vs=vs)
+        return records.get_contact(voice.user_id)
+
+    def _get_to_know_after(
+        self,
+        rt: TenantRuntime,
+        vs: VoiceSettings,
+        records: VoiceRecords,
+        attempt: CallAttempt,
+    ) -> None:
+        """The booking once one of its tries is over (get_to_know.after_try): done, the next
+        try, or unreached after the last. The skill's settings rule the tries."""
+        policy = gtk.policy_of(rt.clone)
+        whatsapp = records.get_whatsapp(attempt.user_id)
+        tz = (whatsapp.timezone if whatsapp else "") or rt.settings.timezone
+        now = self.clock()
+        moved: dict[str, Any] = {}
+
+        def move(contact: Contact) -> bool | None:
+            nxt = gtk.after_try(gtk.booking_of(contact), attempt, vs, policy, tz, now)
+            if nxt is None:
+                return False
+            contact.extra[gtk.FIELD] = nxt
+            moved.update(nxt)
+            return None
+
+        records.update_contact(attempt.user_id, move)
+        if moved:
+            log_event(log, "get_to_know_try_over", tenant=rt.slug, user=attempt.user_id,
+                      attempt=attempt.id, outcome=attempt.outcome or None,
+                      status=moved.get("status"), tries=moved.get("tries"))  # fmt: skip
+
+    def _follow_up(
+        self, rt: TenantRuntime, records: VoiceRecords, attempt: CallAttempt
+    ) -> None:
+        """Tell the chat a get-to-know try is over (call_event "ended"), once per attempt: its
+        answers, the next stage or a missed-call line. (What any call taught goes to the memory
+        job from finish: decision #56.) The attempt's `followed_up` is claimed first and given
+        back when the queue refuses the job."""
+        if attempt.synthetic or attempt.kind != GET_TO_KNOW:
+            return
+        stamp = iso(self.clock())
+
+        def claim(data: dict[str, Any]) -> bool | None:
+            if data.get("followed_up"):
+                return False
+            data["followed_up"] = stamp
+            return None
+
+        if records.update_attempt(attempt.user_id, attempt.name, claim) is None:
+            return  # followed up already
+        whatsapp = records.get_whatsapp(attempt.user_id)
+        if whatsapp is None or not self._enqueue(rt, whatsapp, attempt, gtk.ENDED):
+
+            def release(data: dict[str, Any]) -> bool | None:
+                if data.get("followed_up") != stamp:
+                    return False
+                data["followed_up"] = ""
+                return None
+
+            records.update_attempt(attempt.user_id, attempt.name, release)
+
+    def _sweep(
+        self,
+        rt: TenantRuntime,
+        records: VoiceRecords,
+        attempts: list[CallAttempt],
+        now: datetime.datetime,
+    ) -> None:
+        """A call that ended a while ago and whose end the chat never heard of (the queue
+        refused the job): handed over now."""
+        for a in attempts:
+            ended = timeline.parse(a.ended_at)
+            if (
+                a.over
+                and not a.followed_up
+                and ended is not None
+                and now - ended >= FOLLOW_UP_GRACE
+            ):
+                self._follow_up(rt, records, a)
+
+    def _enqueue(
+        self, rt: TenantRuntime, whatsapp: Contact, attempt: CallAttempt, event: str
+    ) -> bool:
+        """A call_event job on the WhatsApp edge's queue, in the person's FIFO group (so it
+        never races their messages). Ids and labels only."""
+        if gtk.synthetic(whatsapp.handle):
+            return False
+        if self.sqs is None or not self.config.queue_url:
+            log_event(log, "call_event_not_queued", level=logging.WARNING, tenant=rt.slug,
+                      user=whatsapp.user_id, attempt=attempt.id, call_event=event)  # fmt: skip
+            return False
+        body = gtk.call_event(rt.slug, whatsapp.user_id, attempt.name, event)
+        try:
+            self.sqs.send_message(
+                QueueUrl=self.config.queue_url,
+                MessageBody=json.dumps(body),
+                MessageGroupId=group_id(rt.settings.sender, whatsapp.handle),
+                MessageDeduplicationId=f"{attempt.id}-{event}",
+            )
+        except Exception as e:  # noqa: BLE001 - the placer or the next callback tries again
+            log_event(log, "call_event_failed", level=logging.ERROR, tenant=rt.slug,
+                      user=whatsapp.user_id, call_event=event, error=type(e).__name__)  # fmt: skip
+            return False
+        log_event(log, "call_event_queued", tenant=rt.slug, user=whatsapp.user_id,
+                  attempt=attempt.id, call_event=event)  # fmt: skip
+        return True
 
     @staticmethod
     def _call_locale(
@@ -847,9 +1042,24 @@ class VoiceService:
         vs: VoiceSettings,
         whatsapp: Contact | None,
         locale: str,
+        kind: str = "",
     ) -> dict[str, Any]:
         """The call config (services/call's shape) from their WhatsApp conversation. Personal
-        (the goal, restored): kept in the voice contact while the call runs, never logged."""
+        (the goal, restored): kept in the voice contact while the call runs, never logged.
+        A get-to-know call starts at the get-to-know stage and lasts the skill's call_minutes."""
+        timezone = (whatsapp.timezone if whatsapp else "") or rt.settings.timezone
+        if kind == GET_TO_KNOW:
+            minutes = gtk.policy_of(rt.clone).call_minutes
+            return {
+                "user_name": "",
+                "topic": "",
+                "notes": gtk.CALL_NOTE.format(minutes=minutes),
+                "language": locale,
+                "timezone": timezone,
+                "call_goal": gtk.CALL_GOAL,
+                "start_phase": gtk.STAGE,
+                "max_minutes": minutes,
+            }
         goal = goal_text(whatsapp) if whatsapp is not None else ""
         stage = whatsapp.stage if whatsapp is not None else ""
         start = stage if stage in ("commit", "committed") and goal else "goal"
@@ -858,7 +1068,7 @@ class VoiceService:
             "topic": goal,
             "notes": CALL_NOTE,
             "language": locale,
-            "timezone": (whatsapp.timezone if whatsapp else "") or rt.settings.timezone,
+            "timezone": timezone,
             "call_goal": "",
             "start_phase": start,
             "max_minutes": vs.max_minutes,
@@ -941,6 +1151,32 @@ class VoiceService:
                     restored = restore_outbound(wa_vault, line["line"], fallback="")
                     line["line"] = scrub_inbound(vault, restored, detector, language)[0]
             state.memory[USER_MEMORY] = copied
+
+    @staticmethod
+    def _seed_get_to_know(
+        state: ConversationState,
+        whatsapp: Contact | None,
+        vault: AliasVault,
+        detector: Any,
+        language: str,
+    ) -> None:
+        """What the chat already learned while getting to know them (memory field
+        get_to_know: answers and skipped keys), so the call does not ask it again. Each answer
+        is restored with WhatsApp's vault and masked again with the call's, as the goal is.
+        The status on the call is "calling" (the call itself is the get-to-know talk)."""
+        if whatsapp is None:
+            return
+        field = gtk.field_of(whatsapp.state)
+        wa_vault = AliasVault.from_dict(whatsapp.vault)
+        answers = {}
+        for key, text in gtk.clip_answers(field.get("answers")).items():
+            restored = restore_outbound(wa_vault, text, fallback="")
+            answers[key] = scrub_inbound(vault, restored, detector, language)[0]
+        state.memory[gtk.FIELD] = {
+            "status": gtk.CALLING,
+            "answers": answers,
+            "skipped": [k for k in field.get("skipped") or [] if isinstance(k, str)],
+        }
 
     def _farewell_stages(self, rt: TenantRuntime) -> tuple[str, ...]:
         try:
@@ -1039,7 +1275,7 @@ class VoiceService:
                 "opening", "failed", ended=True, end_reason="not-callable"
             )
         locale = attempt.locale or self._call_locale(rt, vs, whatsapp, voice)
-        brief = self._call_brief(rt, vs, whatsapp, locale)
+        brief = self._call_brief(rt, vs, whatsapp, locale, attempt.kind)
         if voice.extra.get("synthetic") is True and isinstance(
             voice.extra.get("simulated_brief"), Mapping
         ):
@@ -1102,6 +1338,10 @@ class VoiceService:
             self._seed_memory(
                 o.state, whatsapp, o.vault, engine.detector, locale, record
             )
+        # A get-to-know call: what the chat already learned, after the opening (which only
+        # greets), so the first turn does not ask it again.
+        if attempt.kind == GET_TO_KNOW:
+            self._seed_get_to_know(o.state, whatsapp, o.vault, engine.detector, locale)
         # The opening is the first thing the person hears (no welcomeGreeting): it says that
         # Rudi is an AI, whatever the model wrote (the EU AI Act's disclosure, at the start).
         spoken, disclosed = o.reply, False
@@ -1834,8 +2074,9 @@ class VoiceService:
         """The call is over: the attempt's outcome, the vault and brief dropped, and a
         connected call marked on the WhatsApp contact."""
         return self.finish(
-            call.records, call.user_id, call.name, reason, outcome=outcome, rt=call.rt
-        )
+            call.records, call.user_id, call.name, reason, outcome=outcome,
+            rt=call.rt, vs=call.vs,
+        )  # fmt: skip
 
     def finish(
         self,
@@ -1846,7 +2087,12 @@ class VoiceService:
         *,
         outcome: str = "",
         rt: TenantRuntime | None = None,
+        vs: VoiceSettings | None = None,
     ) -> CallAttempt | None:
+        """The attempt's end. With the tenant's runtime: what the person said goes to the
+        memory job (_remember_call, decision #56); a get-to-know try moves its booking on, its
+        answers wait on the voice contact (extra["handoff"]) and the chat hears of the end (a
+        call_event job in their conversation's group, which writes the WhatsApp state)."""
         now = iso(self.clock())
 
         def close(data: dict[str, Any]) -> bool | None:
@@ -1869,6 +2115,7 @@ class VoiceService:
         )
 
         heard: dict[str, Any] = {}
+        get_to_know = attempt is not None and attempt.kind == GET_TO_KNOW
 
         def drop(contact: Contact) -> bool | None:
             progress = contact.extra.get("call")
@@ -1881,6 +2128,20 @@ class VoiceService:
                 tz=contact.timezone,
                 persona_key=contact.persona_key,
             )
+            if get_to_know:
+                # What the chat takes over from a get-to-know call: its answers, de-identified
+                # with the call's aliases (which end here), for the WhatsApp edge's call_event
+                # job; replaced by the next get-to-know call's.
+                learned = gtk.field_of(contact.state)
+                contact.extra[HANDOFF] = {
+                    "attempt": name,
+                    gtk.FIELD: {
+                        "answers": gtk.clip_answers(learned.get("answers")),
+                        "skipped": [
+                            k for k in learned.get("skipped") or [] if isinstance(k, str)
+                        ],
+                    },
+                }
             contact.extra.pop("call", None)
             contact.vault = {}  # nothing that maps an alias to a name outlives the call
             return None
@@ -1893,6 +2154,16 @@ class VoiceService:
         if attempt is not None:
             log_event(log, "call_finished", user=user_id, attempt=attempt.id,
                       outcome=attempt.outcome or None, reason=_label(reason))  # fmt: skip
+        if attempt is not None and rt is not None and attempt.over:
+            try:
+                if attempt.kind == GET_TO_KNOW:
+                    self._get_to_know_after(
+                        rt, vs or self.voice_settings(rt.slug), records, attempt
+                    )
+                self._follow_up(rt, records, attempt)
+            except Exception as e:  # noqa: BLE001 - the placer settles it on its next run
+                log_event(log, "call_follow_up_failed", level=logging.ERROR,
+                          user=user_id, error=type(e).__name__)  # fmt: skip
         return attempt
 
     def _remember_call(
@@ -2067,7 +2338,8 @@ class VoiceService:
         if attempt is None:
             return _ok()
         if status in TERMINAL:
-            self.finish(records, user_id, name, attempt.end_reason or status, rt=rt)
+            self.finish(records, user_id, name, attempt.end_reason or status, rt=rt,
+                        vs=self.voice_settings(slug))  # fmt: skip
         log_event(log, "call_status", tenant=slug, user=user_id, attempt=attempt.id,
                   status=status or None, outcome=attempt.outcome or None)  # fmt: skip
         return _ok()
@@ -2237,7 +2509,11 @@ class VoiceService:
 
     def _admin_simulate_call(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """A call, text only, for a made-up number: the real opening and turns and records,
-        nothing dialled or spoken. Returns what Rudi would have said, with each turn's time."""
+        nothing dialled or spoken. Returns what Rudi would have said, with each turn's time.
+        `version` "staging" runs the clone's staging version. `start` "get_to_know" (or `kind`
+        "get_to_know") is a get-to-know call: its brief, start stage and length, the clone's
+        get-to-know skill required (else bad_start); otherwise a check-in from goal, or from
+        commit or committed when a goal is given."""
         slug = _arg(event, "tenant")
         handle = str(event.get("handle") or SIMULATED_HANDLE).strip()
         if not handle.startswith(SIMULATED_PREFIXES) or not E164_RE.match(handle):
@@ -2249,15 +2525,33 @@ class VoiceService:
             raise AdminError(
                 "bad_texts", "texts must be a list of at most 20 utterances"
             )
-        rt, vs, records = self._tenant(slug)
+        version = str(event.get("version") or LIVE)
+        if version not in VERSIONS:
+            raise AdminError("bad_version", f"version must be one of {', '.join(VERSIONS)}")
+        stage = str(event.get("start") or "")
+        default_kind = GET_TO_KNOW if stage == gtk.STAGE else "test"
+        kind = str(event.get("kind") or default_kind)
+        if kind not in ("test", GET_TO_KNOW):
+            raise AdminError("bad_kind", f"kind must be test or {GET_TO_KNOW}")
+        stage = stage or (gtk.STAGE if kind == GET_TO_KNOW else "goal")
+        if stage not in (*CALL_STAGES, gtk.STAGE):
+            raise AdminError(
+                "bad_start", f"start must be one of {', '.join((*CALL_STAGES, gtk.STAGE))}"
+            )
+        if (kind == GET_TO_KNOW) != (stage == gtk.STAGE):
+            raise AdminError(
+                "bad_start", f"a {GET_TO_KNOW} call starts at {gtk.STAGE}, and only it does"
+            )
+        rt, vs, records = self._tenant(slug, version)
+        if kind == GET_TO_KNOW and not (
+            gtk.policy_of(rt.clone).present and gtk.STAGE in rt.clone.journey.stages
+        ):
+            raise AdminError(
+                "bad_start", f"this clone version has no get-to-know skill ({version})"
+            )
         locale = str(event.get("locale") or rt.settings.default_locale)
         if locale not in rt.settings.locales:
             raise AdminError("bad_locale", "locale must be one of the tenant's")
-        stage = str(event.get("start") or "goal")
-        if stage not in CALL_STAGES:
-            raise AdminError(
-                "bad_start", f"start must be one of {', '.join(CALL_STAGES)}"
-            )
         now = self.clock()
         user_id = pseudonym_id(
             rt.salt, CHANNEL_WHATSAPP, handle, scope=rt.identity.clone_id
@@ -2282,6 +2576,8 @@ class VoiceService:
             "topic": str(event.get("goal") or "")[:200],
             "start_phase": stage if event.get("goal") else "goal",
         }
+        if kind == GET_TO_KNOW:  # the get-to-know call's own brief (_call_brief)
+            brief = {}
 
         def prepare(contact: Contact) -> None:
             contact.status = "active"
@@ -2290,9 +2586,7 @@ class VoiceService:
 
         records.update_contact(user_id, prepare)
         attempt = dataclasses.replace(
-            attempt_for(
-                user_id, new_id(Cat.SCHEDULE), now, kind="test", synthetic=True
-            ),
+            attempt_for(user_id, new_id(Cat.SCHEDULE), now, kind=kind, synthetic=True),
             locale=locale,
             status="in-progress",
         )
@@ -2316,14 +2610,21 @@ class VoiceService:
         if not reports[-1].ended:
             self._finish(call, "simulation-end")
         hung_up = [f for _, f in sink.frames if f.get("type") == "end"]
-        return {
+        out = {
             "tenant": slug,
             "user_id": user_id,
             "voice": dataclasses.asdict(vs.voices.get(locale, VoiceChoice(""))),
             "turns": [dataclasses.asdict(r) for r in reports],
             "hung_up": bool(hung_up),
             "synthetic": True,
+            "version": version,
+            "kind": kind,
+            "start": stage,
         }
+        if kind == GET_TO_KNOW:  # what the call learned (masked: the call's own aliases)
+            after = records.get_contact(user_id)
+            out["get_to_know"] = gtk.field_of(after.state if after is not None else {})
+        return out
 
     def _admin_forget(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """Remove a synthetic call conversation (and the synthetic person) from both stores,

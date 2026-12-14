@@ -256,7 +256,7 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(dict(s.escalation.response_text),
                          {"en": "within 1 working day", "nl": "binnen 1 werkdag"})
         self.assertIsNone(s.escalation.alert_hours)
-        self.assertTrue(all(s.escalation.is_on(k) for k in tool.ESCALATION_KINDS))
+        self.assertTrue(all(s.escalation.is_on(k) for k in tool.ALERT_KINDS))
         self.assertEqual(tool.validate_settings(s), [])
         other, _ = tool.build_settings(None, fake_module(), "otherclinic", SENDER)
         self.assertEqual(dict(other.escalation.team_name), {})
@@ -292,6 +292,11 @@ class AlertsTest(unittest.TestCase):
         self.assertEqual(data["alert_email"], "")
         self.assertIsNone(data["escalation"]["alert_hours"])
         self.assertTrue(data["escalation"]["kinds"]["unhappy"])
+        # The get-to-know call's `unreached` alert is switched like the others.
+        self.assertTrue(data["escalation"]["kinds"]["unreached"])
+        out = self.alerts(off=["unreached"])
+        self.assertFalse(self.stored()["escalation"]["kinds"]["unreached"])
+        self.assertIn("unreached off", out)
 
     def test_refusals_write_nothing(self) -> None:
         before = self.s3.objects[settings_key("healthiest")]
@@ -659,6 +664,30 @@ class OutreachCommandsTest(unittest.TestCase):
         self.assertEqual(
             (args.check_in, args.purpose), ([f"en={self.SID}"], "re_engagement")
         )
+
+    def test_the_after_call_template(self) -> None:
+        """The thank-you after a get-to-know call, out of the window: {org} or nothing."""
+
+        def templates(*var: str) -> str:
+            args = argparse.Namespace(
+                slug="healthiest", check_in=[f"nl={self.SID}"], var=list(var),
+                purpose="after_call",
+            )  # fmt: skip
+            return quiet(tool.cmd_templates, args, self.docs, self.s3)
+
+        self.run_cmd(tool.cmd_first_contact, mode="rudi_first", org_name="Kliniek")
+        for var in ("nl:1={goal}", "nl:1={persona_name}", "nl:1=Hallo"):
+            with self.subTest(var=var), self.assertRaises(tool.ToolError):
+                templates(var)
+        out = templates("nl:1={org}")
+        stored = self.stored()["templates"]["after_call"]["nl"]
+        self.assertEqual(stored["variables"], {"1": "{org}"})
+        self.assertTrue(stored["template_key"].startswith("after-call-"))
+        self.assertIn("after_call@nl:", out)
+        args = tool._parser().parse_args(
+            ["templates", "healthiest", "--template", f"en={self.SID}", "--purpose", "after_call"]
+        )
+        self.assertEqual(args.purpose, "after_call")
 
     def test_bootstrap_keeps_the_outreach_settings(self) -> None:
         mod = types.SimpleNamespace(**vars(fake_module()), TENANT_NAME="Healthiest")

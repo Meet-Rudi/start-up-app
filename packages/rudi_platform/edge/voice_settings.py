@@ -60,7 +60,13 @@ OUTCOMES = (
     "not-connected",  # answered, but our socket never opened (or Twilio ended it first)
     "ours",  # our side failed (models down): not their fault, not a check-in
 )
-KINDS = ("scheduled", "retry", "test")
+# A get-to-know call (edge/get_to_know.py; its settings are the get-to-know skill's) is its own
+# kind: booked by the person in the chat, never one of the week's check-in calls (weekly_max),
+# though a connected one is the day's proactive contact like any call.
+GET_TO_KNOW = "get_to_know"
+KINDS = ("scheduled", "retry", "test", GET_TO_KNOW)
+# The weekly check-in calls (voice_calls.decide counts and retries these only).
+CHECK_IN_KINDS = ("scheduled", "retry")
 
 
 # ------------------------------------------------------------------------------------- records
@@ -347,6 +353,9 @@ class CallAttempt:
     turns: int = 0
     error: str = ""  # an error kind or Twilio error code, never content
     synthetic: bool = False
+    # When the call's end was handed to the WhatsApp edge (its call_event "ended" job: the
+    # follow-up and the memory learned from the call); "" until then. Handed over once.
+    followed_up: str = ""
 
     @property
     def name(self) -> str:
@@ -355,8 +364,15 @@ class CallAttempt:
 
     @property
     def counts(self) -> bool:
-        """A check-in: a call (not a test) where they picked up and Rudi talked with them."""
+        """The day's proactive contact: a call (not a test) where they picked up and Rudi
+        talked with them. A check-in call is one of the week's check-ins too; a get-to-know
+        call is not (voice_calls.decide counts CHECK_IN_KINDS only)."""
         return self.kind != "test" and self.outcome == "connected"
+
+    @property
+    def over(self) -> bool:
+        """Its outcome is known (or it was never placed)."""
+        return bool(self.outcome) or self.status == "not-placed"
 
     def done(self, now: datetime.datetime, stale_after: datetime.timedelta) -> bool:
         if self.outcome or self.status in TERMINAL or self.status == "not-placed":

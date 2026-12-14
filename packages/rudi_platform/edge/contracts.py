@@ -37,6 +37,14 @@ FIRST_CONTACTS = (PERSON_FIRST, RUDI_FIRST)
 # What an inbound message can escalate to the tenant's team (edge/escalation.py), in the order
 # they are checked: safety before everything.
 ESCALATION_KINDS = ("safety", "asks-for-person", "medical-question", "unhappy")
+# What the edge itself puts in front of the team, beside what a message escalates: a booked
+# get-to-know call that did not reach the person after its tries (edge/get_to_know.py).
+UNREACHED = "unreached"
+# Every kind the team can be alerted about (settings escalation.kinds, the cockpit's board).
+ALERT_KINDS = (*ESCALATION_KINDS, UNREACHED)
+# Numbers no person has: simulated conversations only (admin simulate / simulate_call / forget).
+# Never dialled, never alerted on.
+SIMULATED_PREFIXES = ("+1000", "+999")
 ESCALATION_DETECTORS = (
     "lexicon",
     "model",
@@ -123,7 +131,7 @@ class EscalationSettings:
     alert_hours: tuple[str, str] | None = None
     # kind -> on. Off: recorded only (no e-mail, no hand-over line). Safety cannot be off.
     kinds: Mapping[str, bool] = field(
-        default_factory=lambda: dict.fromkeys(ESCALATION_KINDS, True)
+        default_factory=lambda: dict.fromkeys(ALERT_KINDS, True)
     )
 
     def is_on(self, kind: str) -> bool:
@@ -259,6 +267,19 @@ class ConsentRecord:
     recorded_via: str  # form | chat | api | operator | migration
     recorded_at: str
     form_version: str | None = None
+    # What a consent covers inside its purpose, when not all of it: "get_to_know" for the one
+    # get-to-know call a person booked in the chat (purpose "calls"), which is never the weekly
+    # calls' consent. "" = the whole purpose.
+    scope: str = ""
+    message_id: str = ""  # msg_… of the message that gave it, for a consent given in a chat
+
+    @property
+    def mirror_purpose(self) -> str:
+        """runtime_consents.purpose: the purpose, narrowed by the scope ("calls-get-to-know"),
+        so the table's latest row per purpose is never a scoped consent read as the whole."""
+        if not self.scope:
+            return self.purpose
+        return f"{self.purpose}-{self.scope.replace('_', '-')}"
 
 
 @dataclass(frozen=True)
@@ -268,7 +289,7 @@ class EscalationRecord:
 
     id: str  # esc_…
     conversation_id: str
-    kind: str  # one of ESCALATION_KINDS
+    kind: str  # one of ALERT_KINDS
     created_at: str
     turn_id: str | None = (
         None  # the turn it came with; None when no AI turn ran (safety)

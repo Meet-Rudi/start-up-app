@@ -522,6 +522,34 @@ class ApplyTests(EnableBase):
         )
         self.assertIsNone(calls["action"])
 
+    def test_the_clones_get_to_know_skill_is_shown_beside_the_choice(self):
+        """Contract C7: whether a call is offered is the clone's get-to-know skill, shown
+        read-only; a note for a person when it differs from the tenant's choice."""
+        calls = self.item(self.page(), "calls")  # chose chat; the edge does not say
+        self.assertEqual(calls["get_to_know"]["tenant"], "chat")
+        self.assertIsNone(calls["get_to_know"]["clone_offers_call"])
+        self.assertIn("unknown", calls["detail"])
+        self.edge.module = {**self.edge.module,
+                            "get_to_know": {"present": True, "offer_call": False}}  # fmt: skip
+        calls = self.item(self.page(), "calls")
+        self.assertFalse(calls["get_to_know"]["differs"])
+        self.assertIn("does not offer a call", calls["detail"])
+        self.put_submission(
+            SUB_2, ONB_2, answers(get_to_know="call", voices={"nl": "nl-lisa"})
+        )
+        calls = self.item(self.page(), "calls")
+        self.assertEqual(
+            (calls["get_to_know"]["tenant"], calls["get_to_know"]["differs"]),
+            ("call", True),
+        )
+        self.assertIn("differs from the tenant's choice", calls["detail"])
+        self.edge.module["get_to_know"] = {"present": True, "offer_call": True}
+        calls = self.item(self.page(), "calls")
+        self.assertFalse(calls["get_to_know"]["differs"])
+        self.assertIn("offers a call", calls["detail"])
+        self.edge.module["get_to_know"] = {"present": False, "offer_call": False}
+        self.assertIn("no get-to-know skill", self.item(self.page(), "calls")["detail"])
+
 
 class TemplateTests(EnableBase):
     def test_statuses_per_template_and_own_texts_to_meta(self):

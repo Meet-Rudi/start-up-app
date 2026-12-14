@@ -1432,6 +1432,8 @@ class Enabling:
             "window": list(v.window) if v else [],
             "enabled": bool(v and v.enabled),
         }
+        clone_line, gtk_info = _get_to_know_line(st, asked)
+        base["get_to_know"] = gtk_info  # read-only: the clone's skill decides (contract C7)
         enable_cmd = {
             "text": f"python tools/edge_voice.py enable {t['slug']}",
             "note": "Only after a real test call, and for people who agreed to calls. Never "
@@ -1441,7 +1443,7 @@ class Enabling:
             return {
                 **base,
                 "state": "off",
-                "detail": "The tenant chose chat to get to know Rudi; no calls.",
+                "detail": "The tenant chose chat to get to know Rudi; no calls." + clone_line,
                 "commands": [],
             }
         if st.config.voice_problems:
@@ -1466,7 +1468,42 @@ class Enabling:
         else:
             state, detail = "ok", "Voices, days and hours as chosen."
         detail += " Calls are {}.".format("on" if v and v.enabled else "off")
-        return {**base, "state": state, "detail": detail, "commands": [enable_cmd]}
+        return {
+            **base,
+            "state": state,
+            "detail": detail + clone_line,
+            "commands": [enable_cmd],
+        }
+
+
+def _get_to_know_line(st: _State, asked: bool) -> tuple[str, dict[str, Any]]:
+    """The tenant's get-to-know choice beside the clone's get-to-know skill, as the edge's
+    check_tenant reports it (read-only: offer_call is the clone's setting, never written from
+    here), with a note for a person when the two differ."""
+    c = st.check.get("clone") if st.check.get("ok") else None
+    facts = c.get("get_to_know") if isinstance(c, dict) and c.get("present") else None
+    choice = ("call" if asked else "chat") if st.plan is not None else ""
+    info: dict[str, Any] = {
+        "tenant": choice,
+        "clone_skill": facts.get("present") is True if isinstance(facts, dict) else None,
+        "clone_offers_call": facts.get("offer_call") is True if isinstance(facts, dict) else None,
+        "differs": False,
+    }
+    if not isinstance(facts, dict):
+        return " The clone's get-to-know skill is unknown (the edge did not say).", info
+    if not info["clone_skill"]:
+        line = " The clone has no get-to-know skill."
+    elif info["clone_offers_call"]:
+        line = " The clone's get-to-know skill offers a call."
+    else:
+        line = " The clone's get-to-know skill does not offer a call."
+    info["differs"] = bool(choice) and (choice == "call") != bool(info["clone_offers_call"])
+    if info["differs"]:
+        line += (
+            " This differs from the tenant's choice: a person changes the clone's get-to-know "
+            "skill (offer_call) or agrees another way with the tenant."
+        )
+    return line, info
 
 
 def _submission_brief(st: _State) -> dict[str, Any] | None:

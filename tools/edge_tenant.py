@@ -8,7 +8,7 @@ Run on the operator's machine, always with the rudi-deployer profile (any other 
     python tools/edge_tenant.py templates <slug> --check-in <locale>=<HX…>[:<template_key>] ...
                                           [--var <locale>:<name>=<value> ...]
                                           [--purpose check_in|check_in_no_goal|first_touch|
-                                                     re_engagement]
+                                                     re_engagement|after_call]
                                           (--template is the same flag as --check-in)
     python tools/edge_tenant.py admission <slug> open|enrolled
     python tools/edge_tenant.py pause <slug> [--checkins-only]
@@ -30,6 +30,8 @@ days, re-engagement, first-contact, first-message (docs/platform/edge.md §5, "O
 Rudi reaches out, the nudges when someone goes quiet, who writes first and the reply a new
 contact gets when they write first ({org} = the organisation's name, org_name). The first_touch
 and re_engagement templates are set with `templates --purpose first_touch|re_engagement`.
+The after_call template (the thank-you after a get-to-know call when the 24-hour window has
+closed; no variables, or {org} only) is set with `templates --purpose after_call`.
 
 import: the tenant's participants from a local CSV (columns number, locale, form_version,
 recorded_at, calls), checked here first, then sent to the edge's admin function
@@ -39,7 +41,8 @@ ignores (imports/); numbers are printed masked only, and only for rows with a pr
 alerts (docs/platform/edge.md, "Alerts and hand-back"): where escalation e-mails go (the tenant
 team's address; none: Rudi support), the hand-over line's team name and response time per
 language ("I've passed this on to <team>; someone will get back to you <when>."), the local hours
-for e-mails other than safety, and which kinds are on (safety cannot be turned off).
+for e-mails other than safety, and which kinds are on (safety cannot be turned off; `unreached`,
+a get-to-know call nobody answered, is one of them).
 
 bootstrap, idempotent (a rerun changes only what changed):
   a. the cockpit has the tenant: if no cockpit record has the slug, it is created from the sent
@@ -88,8 +91,8 @@ from registry import Registry, RegistryError
 from rudi_platform import naming
 from rudi_platform.edge import outreach
 from rudi_platform.edge.contracts import (
+    ALERT_KINDS,
     CHANNEL_WHATSAPP,
-    ESCALATION_KINDS,
     FIRST_CONTACTS,
     PERSON_FIRST,
     RUDI_FIRST,
@@ -105,6 +108,7 @@ from rudi_platform.edge.contracts import (
 from rudi_platform.edge.enabling import outreach_purposes
 from rudi_platform.edge.routing import ROUTES_KEY, normalize_address, parse_routes
 from rudi_platform.edge.settings import (
+    AFTER_CALL,
     CHECK_IN,
     CHECK_IN_NO_GOAL,
     CHECK_IN_PURPOSES,
@@ -148,6 +152,8 @@ ESCALATION_DEFAULTS = {
 }
 CONTENT_TYPES = {".md": "text/markdown; charset=utf-8", ".txt": "text/plain; charset=utf-8",
                  ".json": "application/json"}
+# What `templates --purpose` sets: check-ins, outreach and the after-call thank-you.
+TEMPLATE_COMMAND_PURPOSES = (*CHECK_IN_PURPOSES, *OUTREACH_PURPOSES, AFTER_CALL)
 
 
 class ToolError(Exception):
@@ -390,7 +396,7 @@ def apply_alerts(s: TenantSettings, args: argparse.Namespace) -> TenantSettings:
     if on & off:
         raise ToolError(f"--on and --off both name {', '.join(sorted(on & off))}")
     kinds = {kind: (kind in on) or (e.is_on(kind) and kind not in off)
-             for kind in ESCALATION_KINDS}
+             for kind in ALERT_KINDS}
     email = s.alert_email
     if args.no_alert_email:
         email = ""
@@ -793,7 +799,7 @@ def cmd_templates(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
         return dataclasses.replace(s, templates=templates)
 
     _old, new = change_settings(docs, args.slug, fn)
-    for p in CHECK_IN_PURPOSES + OUTREACH_PURPOSES:
+    for p in TEMPLATE_COMMAND_PURPOSES:
         for loc, t in sorted(new.templates.get(p, {}).items()):
             print(f"{p}@{loc}: {t.content_sid} as {t.template_key}"
                   + (f", variables {dict(sorted(t.variables.items()))}" if t.variables else ""))
@@ -847,7 +853,7 @@ def cmd_alerts(args: argparse.Namespace, docs: Docs, s3: Any) -> None:
     hours = f"{e.alert_hours[0]}-{e.alert_hours[1]} {new.timezone}" if e.alert_hours else "any"
     print("alert hours      :", hours, "(safety: any hour)")
     print("kinds            :", ", ".join(f"{k} {'on' if e.is_on(k) else 'off'}"
-                                          for k in ESCALATION_KINDS))
+                                          for k in ALERT_KINDS))
     for loc in new.locales:
         team, when = e.team_name.get(loc, ""), e.response_text.get(loc, "")
         if team and when:
@@ -1078,11 +1084,13 @@ def _parser() -> argparse.ArgumentParser:
     )
     t.add_argument(
         "--purpose",
-        choices=CHECK_IN_PURPOSES + OUTREACH_PURPOSES,
+        choices=TEMPLATE_COMMAND_PURPOSES,
         default=CHECK_IN,
         help=f"{CHECK_IN} (default; tried first), {CHECK_IN_NO_GOAL} (used when "
         f"the {CHECK_IN} template cannot be filled, e.g. no goal yet), "
-        f"{FIRST_TOUCH} (Rudi writes first) or {RE_ENGAGEMENT} (the nudge)",
+        f"{FIRST_TOUCH} (Rudi writes first), {RE_ENGAGEMENT} (the nudge) or "
+        f"{AFTER_CALL} (the thank-you after a get-to-know call once the 24-hour window "
+        f"has closed; no variables, or {ORG_TOKEN} only)",
     )
     a = sub.add_parser("admission", help="open: anyone who writes; enrolled: invitation code")
     a.add_argument("slug")
@@ -1106,8 +1114,8 @@ def _parser() -> argparse.ArgumentParser:
     hours.add_argument("--alert-hours", metavar="HH:MM-HH:MM",
                        help="local hours for e-mails other than safety")
     hours.add_argument("--any-hour", action="store_true", help="e-mails at any hour")
-    al.add_argument("--on", action="append", choices=ESCALATION_KINDS)
-    al.add_argument("--off", action="append", choices=ESCALATION_KINDS,
+    al.add_argument("--on", action="append", choices=ALERT_KINDS)
+    al.add_argument("--off", action="append", choices=ALERT_KINDS,
                     help="recorded only: no e-mail, no hand-over line (not safety)")
     s = sub.add_parser("show", help="identity, settings and route (our number masked)")
     s.add_argument("slug")

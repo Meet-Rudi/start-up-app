@@ -613,6 +613,26 @@ class CloneFactsTests(unittest.TestCase):
         self.assertEqual(facts["locales"], list(rudi_tenants.module("cm").LOCALES))
         self.assertEqual(_clone_facts("demo-clinic"), {"present": False})
 
+    def test_whether_the_clones_get_to_know_skill_offers_a_call(self):
+        """Contract C7: the Enable step shows the clone's choice beside the tenant's."""
+        from unittest import mock
+
+        from rudi_platform.edge import service
+
+        facts = service._get_to_know_facts
+        self.assertEqual(facts(None), {"present": False, "offer_call": False})
+        self.assertEqual(facts({"skills": [{"skill": "goal-setting", "major": 1}]}),
+                         {"present": False, "offer_call": False})  # fmt: skip
+        own = {"skills": [{"skill": "get-to-know", "major": 1,
+                           "settings": {"offer_call": True}}]}  # fmt: skip
+        self.assertEqual(facts(own), {"present": True, "offer_call": True})
+        bare = {"skills": [{"skill": "get-to-know", "major": 1}]}
+        with mock.patch.object(service, "_skill_default", return_value=None):
+            self.assertEqual(facts(bare), {"present": True, "offer_call": False})
+        with mock.patch.object(service, "_skill_default", return_value=True):
+            self.assertEqual(facts(bare), {"present": True, "offer_call": True})
+        self.assertIn("get_to_know", service._clone_facts("cm"))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -38,7 +38,9 @@ from .admission import is_admitted
 from .cadence import awaiting_first_touch
 from .contracts import Contact, TenantSettings
 from .voice_settings import (
+    CHECK_IN_KINDS,
     DAYS,
+    GET_TO_KNOW,
     CallAttempt,
     Slot,
     VoiceSettings,
@@ -91,11 +93,14 @@ def week_start(now: datetime.datetime, tz: str) -> datetime.datetime:
     return datetime.datetime.combine(monday, datetime.time(), tzinfo=local.tzinfo)
 
 
-def may_start(local: datetime.datetime, v: VoiceSettings) -> bool:
-    """Inside the window with room for a whole call before it closes."""
+def may_start(
+    local: datetime.datetime, v: VoiceSettings, minutes: int | None = None
+) -> bool:
+    """Inside the window with room for a whole call (`minutes`, else a check-in call's
+    max_minutes) before it closes."""
     minute = local.hour * 60 + local.minute
     start, end = minutes_of(v.window[0]), minutes_of(v.window[1])
-    return start <= minute <= end - v.max_minutes
+    return start <= minute <= end - (v.max_minutes if minutes is None else minutes)
 
 
 def planned(
@@ -182,9 +187,17 @@ def decide(
     tz = whatsapp.timezone or settings.timezone
     local = local_time(now, tz)
     today = local.date()
-    real = [a for a in attempts if a.kind != "test"]
+    # The week's check-in calls; a get-to-know call (or a test) is not one of them, but any
+    # connected call is the day's proactive contact.
+    real = [a for a in attempts if a.kind in CHECK_IN_KINDS]
     if sum(1 for a in real if a.counts) >= v.weekly_max:
         return _no("weekly_max")
+    if any(
+        a.counts and _local_date(a.created_at, tz) == today
+        for a in attempts
+        if a.kind == GET_TO_KNOW
+    ):
+        return _no("called_today")
     on_day = [a for a in real if _local_date(a.created_at, tz) == today]
     if any(a.counts for a in on_day):
         return _no("called_today")

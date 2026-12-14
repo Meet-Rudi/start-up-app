@@ -17,7 +17,7 @@ edge layer of `meetrudi-tenant-prod-pool-edge-whatsapp`):
 
 | Function | Trigger | Job |
 |---|---|---|
-| `…-edge-voice-placer` | every 15 min (EventBridge) | applies the call flags of used invitation codes, then places the calls that are due; nothing outside every tenant's window; stops at 240 s |
+| `…-edge-voice-placer` | every 15 min (EventBridge) | applies the call flags of used invitation codes, then places the calls that are due: check-ins, and get-to-know calls booked in the chat (§10); nothing outside every tenant's window; stops at 240 s |
 | `…-edge-voice-relay` | API Gateway WebSocket, stage `live` | Twilio ConversationRelay: `setup` opens the call, each `prompt` is one turn, `$disconnect` closes it |
 | `…-edge-voice-status` | Function URL | Twilio's status callback (signature checked first) |
 | `…-edge-voice-admin` | direct invoke | `enable_calls`, `disable_calls`, `flag_codes`, `call_now`, `simulate_call`, `forget`, `check_voice`, `plan` |
@@ -47,6 +47,10 @@ from_number}`), placed through Twilio's Ireland region. Healthiest has no inboun
   day, then nothing until next week. Only a connected call that is not a test counts.
 
 `call_now` (a team test call) keeps consent, the statuses and the window, and is never counted.
+
+A **get-to-know call** the person booked in the chat follows its own rules (§10): it needs no
+weekly calls consent, no slot and no room under `weekly_max`, and it comes first. While one is
+booked, no check-in call is planned for that person.
 
 **Consent** (purpose `calls`, `recorded_via` `operator`, a `ConsentRecord` in S3 and
 `runtime_consents`) comes from either:
@@ -225,3 +229,197 @@ edge-whatsapp`, then `python deploy.py edge-scheduler` (same layer version), the
 `tools/edge_tenant.py bootstrap healthiest …` (a new clone version for the changed content hash),
 then `python deploy.py edge-voice`. Calls start only once voice.json says `enabled: true` and a
 participant agreed to calls.
+
+The call Lambdas send to the WhatsApp edge's inbound queue (`INBOUND_QUEUE_URL`, set in the
+template's globals): memory jobs (§4) and, for get-to-know calls, `call_event` jobs (§10). The
+queue's policy already lets `meetrudi-lambda-runner` send, so there is no IAM change and no new
+stack parameter.
+
+## 10. Get-to-know calls
+
+Added 2026-12-13. Code: `edge/get_to_know.py` (pure: the times, the booking, the tries),
+`edge/service.py` (the chat) and `edge/voice_service.py` (the call); the skill is
+`packages/rudi_skills/get_to_know` (its own pack, `get-to-know`). The user's flow (2026-12-12): a
+new participant writes on WhatsApp; Rudi offers a short call to get to know them and agrees a
+time in the chat, if possible inside the 24-hour window. The call asks a few basic questions,
+for at most `call_minutes`. No pickup: tried again, then the team is told and the chat gets to
+know them instead. A no to the call: the chat does it. **A clone without the get-to-know skill
+gets none of this**, and nothing changes for it.
+
+**Who decides.** The get-to-know skill is the tenant's choice, and its settings rule the call
+(read from the loaded clone, `clone.composed.skill("get-to-know")`; a value out of bounds falls
+back to the default). The skill's other settings (which questions, how many, skipping) are in its
+`skill.json`.
+
+| Setting | Default | Bounds | What it does |
+|---|---|---|---|
+| `offer_call` | false | | offer the call in the chat |
+| `call_minutes` | 10 | 3–15 | the call's length (the brief's `max_minutes`); every start offered leaves room for it |
+| `call_tries` | 2 | 1–3 | tries in all when they do not pick up |
+| `retry_after_minutes` | 30 | 15–240 | the next try, counted from when the last one was placed, if still inside the call window; else the next start |
+| `prefer_within_window` | true | | offer starts whose call ends inside the 24-hour window first |
+| `alert_when_unreached` | true | | the team's `unreached` alert after the last try |
+| `chat_when_declined` | true | | the skill's own: the chat asks the questions after a no |
+
+`voice.json` keeps the tenant's call channel: `enabled`, `window`, `days`, `voices`. A call is
+offered only when both say yes (`offer_call` and `enabled`), the tenant is not paused and the
+person is admitted and active. The cockpit's Enable step shows the clone's choice beside the
+tenant's, read-only ([cockpit.md](cockpit.md), "Enabling a tenant").
+
+**The memory field** `get_to_know` (the WhatsApp state; the skill declares it):
+
+```json
+{"status": "new | offered | scheduled | calling | done | declined | unreached",
+ "answers": {"<question key>": "<at most 200 characters>"}, "skipped": ["<question key>"],
+ "call_options": {"…": "…"}, "call": {"at": "2026-12-09T13:15+01:00", "tries": 0}}
+```
+
+The skill writes `offered`, `declined` and `done`, the answers and the skipped keys; the edge
+writes `scheduled`, `calling` and `unreached`, `call` and `call_options`.
+
+**Offering times.** Before each WhatsApp turn in stage `get_to_know` with status `new` or
+`offered`, the edge writes `call_options` (and takes them away when a call may not be offered):
+
+```json
+{"ranges": [{"from": "2026-12-09T13:15+01:00", "to": "2026-12-09T19:45+01:00"},
+            {"from": "2026-12-10T09:00+01:00", "to": "2026-12-10T12:15+01:00"}],
+ "suggest": ["2026-12-09T13:15+01:00", "2026-12-09T16:15+01:00", "2026-12-10T09:00+01:00"],
+ "minutes": 10, "within_window": true}
+```
+
+That is for someone who wrote at 12:50 on Wednesday 9 December, with the window 09:00–20:00 on
+Monday to Friday. Starts are on the
+quarter hour, at least 15 minutes ahead, on the call days, inside the window with room for the
+whole call, looked for up to 14 days ahead. Those whose call ends before the 24-hour window closes
+(last inbound + 24 h − 15 min) are offered; when there are none (or `prefer_within_window` is
+off), the next two call days' starts, with `within_window` false. `ranges` gives the first and
+last start of each run (both included); `suggest` the earliest, one at least 3 hours later the
+same day and the first of the next day. Times are the person's (their time zone, else the
+tenant's), ISO 8601 with the offset.
+
+**Booking** (after a turn that started in `get_to_know`; not when the leak guard blocked the
+reply). The skill's signal `call_at` (an ISO time; without an offset, the person's local time;
+moved up to the quarter hour):
+
+- **A time offered** (while one is booked: a time open now):
+  - a `ConsentRecord`: purpose `calls`, scope `get_to_know`, `recorded_via` `chat`, `message_id`
+    the `msg_` that booked it (S3, and `runtime_consents` under the purpose
+    `calls-get-to-know`). It covers this one call and is **not** the weekly calls' consent
+    (`extra.calls.consent` stays as it is);
+  - the booking on the person's voice conversation (made when they have none), by
+    compare-and-swap: `extra["get_to_know"] = {"status": "scheduled", "at": UTC, "local_at",
+    "tries": 0, "attempt": "", "consent": cns_…, "message": msg_…, "booked_at", "updated_at",
+    "handled"}`;
+  - the field: status `scheduled`, `call = {"at": local, "tries": 0}`, no `call_options`; log
+    `call_booked` (`rescheduled` true when it moved a booked time);
+  - a new `call_at` while one is booked moves it (a new consent record with it); the same time
+    again (a redelivered message) changes nothing.
+- **Unreadable, or not offered:** the fixed line `get_to_know_time_refused` follows the reply in
+  the same message; the status stays `offered` (or `scheduled`); log `call_at_refused`.
+- **Ignored** (log `call_at_ignored` with the reason): calls off, a try ringing or the call done,
+  the voice conversation not active (a stop on a call), or the booking moved on meanwhile.
+- **`call_declined`** while booked: the booking becomes `cancelled` (kept, never deleted), `call`
+  leaves the field; log `call_cancelled`. The skill records `declined` itself.
+
+A write that fails raises before anything is sent, so the queue retries the message.
+
+**Placing** (the placer, every 15 minutes; `get_to_know.decide`). A booked call comes before the
+check-in decision. It is placed when the booking is `scheduled` and: calls on (voice.json and the
+skill's `offer_call`); the tenant not paused; the WhatsApp conversation admitted and `active`;
+the voice conversation `active`; the scoped consent recorded; at most a minute before the booked
+time; inside the window and days with room for `call_minutes`; no call of theirs ringing; tries
+left. A placer that runs late places it late, within the window. It does not look at the chat's
+stage: a booked call goes ahead unless they cancel it. The try is claimed first (`scheduled` →
+`calling`, `tries` + 1, `attempt`; compare-and-swap, so two placers never both dial), then
+dialled as a check-in is (kind `get_to_know`, `retry_of` the previous try), then the chat hears
+of it (`call_event` "placed": the field's status becomes `calling`). A try Twilio refuses is over
+at once. **Synthetic numbers (`+1000…`, `+999…`) are never dialled.**
+
+A get-to-know call does not count against `weekly_max`. A connected one is the day's proactive
+contact (no check-in call that day) and carries the call marker on the WhatsApp contact, so the
+WhatsApp cadence counts it as it counts a check-in call (edge.md §5).
+
+**The call.** The brief: `call_goal` `GET_TO_KNOW`, `start_phase` `get_to_know`, `max_minutes` =
+`call_minutes`, the note "This is the short get-to-know call they booked in the WhatsApp chat …"
+(no topic). The opening is a check-in's (the AI disclosure, the memory seed, §4) and only greets;
+then the answers and skipped keys the chat already has are copied into the call's state (status
+`calling`), each restored with WhatsApp's vault and masked again with the call's, so the call
+does not ask them again. The skill asks the open questions one at a time, steers to a close near
+the end and says the chat goes on; its `done` concludes the voice journey and ends the call. The
+call never writes the WhatsApp state.
+
+**After a try** (whichever finish drops the call: the engine's end, a hang-up, Twilio's status, or
+the placer settling a try whose callbacks were lost):
+
+1. What was said goes to the memory job, as for every call (§4).
+2. A get-to-know call's answers and skipped keys, de-identified with the call's aliases, wait on
+   the voice contact: `extra["handoff"] = {"attempt", "get_to_know": {"answers", "skipped"}}`
+   (no words of the call).
+3. The booking moves (`get_to_know.after_try`): connected → `done`; else the next try at
+   `retry_after_minutes` after this one was placed (never before now) if that is inside the
+   window, else the next start; after the last try, or with no start in 14 days, `unreached`.
+   Log `get_to_know_try_over`.
+4. A `call_event` "ended" job goes on the WhatsApp edge's queue, in the person's conversation
+   group (never racing their messages, since it writes the WhatsApp state), dedupe
+   `{sch_…}-ended`. The attempt's `followed_up` is claimed first and given back when the queue
+   refuses; the placer sends any try over for 5 minutes and not followed up.
+
+The WhatsApp processor, once per try (the attempt names are kept in `extra["calls_followed"]`):
+
+- **Connected:** the call's answers over the chat's (an alias becomes "someone"; an answer
+  holding a redacted identifier is dropped whole), the skipped keys added (an answered key is not
+  skipped), status `done`, `call` and `call_options` gone. The stage moves on
+  (`journey.next("get_to_know", "done")`) only if the chat is still in `get_to_know`. Inside the
+  24-hour window, a generated message (`TurnEngine.resume`, with the person's hot memory as a turn
+  reads it, and the cue "they just had the get-to-know call; thank them in one sentence and
+  continue towards their first goal"); outside it, the approved `after_call` template for their
+  language (edge.md §5); none: nothing sent, log `no_template`. A paused tenant or a frozen person:
+  nothing sent. The handoff is cleared.
+- **No answer, another try:** status `scheduled`, `call = {"at": next try, "tries": n}`; inside
+  the window `get_to_know_missed_1` ("I'll try again at {time}") or `get_to_know_missed_1_later`
+  ("on {day} at {time}") when the next try is another day.
+- **No answer, last try:** status `unreached`, `call` gone; inside the window
+  `get_to_know_missed_2` ("Let's get to know each other here instead"); the skill then asks the
+  questions in the chat. With `alert_when_unreached`, the escalation `unreached` is recorded
+  (`detected_by` `operator`) and the team e-mailed under the alert rules (edge.md §6; never for a
+  synthetic person).
+
+The fixed lines go only inside the window (outside it WhatsApp allows templates alone): log
+`call_line_not_sent`. A check-in call has no `call_event`; the memory job is all that follows it.
+
+**Trying it** (synthetic numbers only, nothing dialled). The WhatsApp admin's `simulate` takes
+`"version": "staging"` (the clone's staging version) and `"offer_call": true` (the call offered
+whatever the skill's `offer_call` and voice.json say; the clone still needs the skill) and returns
+the turn's `signals` and the `get_to_know` field. A time booked there is booked for the synthetic
+person and never dialled:
+
+```bat
+aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-whatsapp-admin ^
+  --cli-binary-format raw-in-base64-out ^
+  --payload "{\"action\":\"simulate\",\"tenant\":\"healthiest\",\"version\":\"staging\",\"offer_call\":true,\"text\":\"Hallo Rudi\"}" ^
+  --region eu-central-1 --profile rudi-deployer %TEMP%\edge-admin.json
+type %TEMP%\edge-admin.json
+```
+
+The voice admin's `simulate_call` takes `"start": "get_to_know"` (a get-to-know call: its brief,
+stage and length; the clone version must have the skill and the stage, else `bad_start`) and
+`"version": "staging"`, and returns what the call learned (`get_to_know`, masked):
+
+```bat
+aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-voice-admin ^
+  --cli-binary-format raw-in-base64-out ^
+  --payload "{\"action\":\"simulate_call\",\"tenant\":\"healthiest\",\"version\":\"staging\",\"start\":\"get_to_know\",\"locale\":\"nl\",\"texts\":[\"Hallo\",\"Ik werk in een bakkerij, vroeg op\",\"Wandelen vind ik fijn\"]}" ^
+  --region eu-central-1 --profile rudi-deployer %TEMP%\edge-voice.json
+type %TEMP%\edge-voice.json
+```
+
+**Log events** (ids and labels only): `call_booked`, `call_at_refused`, `call_at_ignored`,
+`call_cancelled` (WhatsApp processor); `get_to_know_claim_lost`, `get_to_know_settled`,
+`get_to_know_try_over`, `call_event_queued`, `call_event_not_queued`, `call_event_failed`,
+`call_follow_up_failed` (call Lambdas); `call_event` (processor: the job's outcome and reason),
+`call_line_not_sent`, `after_call_failed`, `no_template`.
+
+Open: moving a booked time is checked against the times open now, but `call_options` are only
+written while the status is `new` or `offered`, so the skill tells a person with a booked call
+that it cannot be moved from the chat. Offering times while `scheduled` too would let them move
+it; that is the contract's to change (the edge already accepts it).
