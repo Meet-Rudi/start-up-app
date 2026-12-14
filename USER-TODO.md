@@ -113,6 +113,23 @@
 - Tell Claude when done: Claude submits both templates again (`submit_template`) and reports
   Meta's answer.
 
+### 13. Create the data janitor's role (the only role that deletes)
+
+- **Blocks:** erasing an end-user (right to erasure, CLAUDE.md §5) and removing the synthetic
+  test conversations the edge's `forget` cannot delete (decision #52: the runner never deletes).
+  Until it exists, those stay in Healthiest's S3; nothing else is affected.
+- **How:** [infra/iam/README.md](infra/iam/README.md) §12, three console steps:
+  1. Role **`meetrudi-internal-prod-janitor`** from
+     [`meetrudi-internal-prod-janitor.trust.json`](infra/iam/meetrudi-internal-prod-janitor.trust.json),
+     with the inline policy
+     [`meetrudi-internal-prod-janitor.permissions.json`](infra/iam/meetrudi-internal-prod-janitor.permissions.json).
+  2. Managed policy **`meetrudi-deployer-pass-janitor`** from
+     [`rudi-deployer.passrole-janitor-add.json`](infra/iam/rudi-deployer.passrole-janitor-add.json),
+     attached to the user `rudi-deployer`.
+- Tell Claude when done: Claude deploys `edge-whatsapp`, `edge-scheduler`, `edge-voice` and
+  `janitor`, previews one synthetic conversation, sweeps Healthiest's synthetic conversations
+  and reports the receipts.
+
 ## Later (not needed before Phase 2)
 
 - **Meta Tech Provider enrolment** (via Twilio's ISV programme) — blocks onboarding a tenant's

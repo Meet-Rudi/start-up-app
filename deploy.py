@@ -25,6 +25,9 @@ Components:
                                           socket, status callback, admin; deploy after every
                                           edge-whatsapp deploy: same layer version)
                     (setup order: services/edge-whatsapp/README.md, docs/platform/edge-voice.md)
+    janitor -> stack meetrudi-internal-prod-janitor : the data janitor, the only deleter (runs
+                                          the edge layer: deploy after edge-whatsapp; its role
+                                          is console-made, infra/iam/README.md §12)
 
 Runs `sam build` (where needed) + `sam deploy` with every flag pre-filled. No manual steps.
 Deploy `base` once before `ask-ai`.
@@ -283,6 +286,25 @@ COMPONENTS = {
             "DbName": {"from_config": "planetscale_database"},
             "AlertMailFrom": {"from_config": "tester_mail_from"},
             "AlertMailTo": {"from_config": "tester_support_email"},
+        },
+    },
+    # The data janitor (docs/platform/janitor.md, decision #52): erasure with a receipt and the
+    # cleanup of synthetic conversations, under its own console-made role, the only one that
+    # may delete tenant data. Runs the layer edge-whatsapp deployed last (rudi_platform.janitor
+    # is in it), so deploy it after every edge-whatsapp deploy.
+    "janitor": {
+        "stack": "meetrudi-internal-prod-janitor",
+        "template": "services/janitor/template.yaml",
+        "build": True,
+        "params": {
+            "Release": {"from_git": True},
+            "EdgeLayerArn": {
+                "from_stack": ("meetrudi-tenant-prod-pool-edge-whatsapp", "EdgeLayerArn"),
+                "required": "deploy edge-whatsapp first: python deploy.py edge-whatsapp",
+            },
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
         },
     },
 }

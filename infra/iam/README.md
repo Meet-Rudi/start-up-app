@@ -290,3 +290,34 @@ that one call, for API Gateway's service only:
 2. Claude redeploys the cockpit (`python deploy.py cockpit`); API Gateway creates the role then.
 
 The role is created once per account; the statement can stay (it allows nothing else).
+
+## 12. Data janitor — its own role, the only one that deletes (USER-TODO #13)
+
+`meetrudi-internal-prod-janitor` (docs/platform/janitor.md, decision #52) erases an end-user
+everywhere the edge keeps them and removes the edge's synthetic conversations. Every other role
+(today `meetrudi-lambda-runner`) writes and appends but never deletes, so this role is made in
+the console like the runner, until the platform boundary (§0) exists.
+
+1. **Role.** Console → IAM → Roles → **Create role** → **Custom trust policy** → paste
+   [`meetrudi-internal-prod-janitor.trust.json`](meetrudi-internal-prod-janitor.trust.json) →
+   Next → skip managed policies → name it exactly **`meetrudi-internal-prod-janitor`** → Create.
+   Open it → **Add permissions** → **Create inline policy** → JSON → paste
+   [`meetrudi-internal-prod-janitor.permissions.json`](meetrudi-internal-prod-janitor.permissions.json)
+   → name `meetrudi-internal-prod-janitor-inline` → Create.
+2. **Pass-role.** Console → IAM → Policies → **Create policy** → JSON → paste
+   [`rudi-deployer.passrole-janitor-add.json`](rudi-deployer.passrole-janitor-add.json) → name
+   **`meetrudi-deployer-pass-janitor`** → Create. Then IAM → Users → `rudi-deployer` → **Add
+   permissions** → *Attach policies directly* → tick it. A managed policy, because the user's
+   inline policies share one 2,048-character limit.
+
+What the role may do, and nothing else:
+
+| Sid | Why |
+| --- | --- |
+| `JanitorLogs` | its own log group |
+| `JanitorListTenantFolders` | list `tenants/…` in the data bucket (a person's folder, the escalation index, codes) |
+| `JanitorTenantData` | read, write and **delete** below `tenants/`: the person's objects go; codes and markers are rewritten; the request and receipt are written |
+| `JanitorTenantKeys` | use the tenant keys (`alias/meetrudi-tenant-*`): records are SSE-KMS under them. The key policies already let IAM grant this (their account statement), so no key changes |
+| `JanitorSecrets` | the PlanetScale writer (deletes) and reader (finds conversations, counts what is left), and the tenants' pseudonym salts (an erasure by phone number) |
+
+No `platform/…`, no CM's legacy `conversations/…`, no other bucket, no queue, no invoke.

@@ -1,0 +1,64 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "JanitorLogs",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup",
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": "arn:aws:logs:eu-central-1:949753869755:log-group:/aws/lambda/meetrudi-internal-prod-janitor:*"
+    },
+    {
+      "Sid": "JanitorListTenantFolders",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:aws:s3:::meetrudi-ai-data-949753869755",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": [
+            "tenants/*"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "JanitorTenantData",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:PutObject",
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::meetrudi-ai-data-949753869755/tenants/*"
+    },
+    {
+      "Sid": "JanitorTenantKeys",
+      "Effect": "Allow",
+      "Action": [
+        "kms:Decrypt",
+        "kms:Encrypt",
+        "kms:GenerateDataKey",
+        "kms:DescribeKey"
+      ],
+      "Resource": "arn:aws:kms:eu-central-1:949753869755:key/*",
+      "Condition": {
+        "ForAnyValue:StringLike": {
+          "kms:ResourceAliases": "alias/meetrudi-tenant-*"
+        }
+      }
+    },
+    {
+      "Sid": "JanitorSecrets",
+      "Effect": "Allow",
+      "Action": "secretsmanager:GetSecretValue",
+      "Resource": [
+        "arn:aws:secretsmanager:eu-central-1:949753869755:secret:meetrudi/planetscale-backbone/primary-main-write-*",
+        "arn:aws:secretsmanager:eu-central-1:949753869755:secret:meetrudi/planetscale-backbone/primary-main-read-*",
+        "arn:aws:secretsmanager:eu-central-1:949753869755:secret:meetrudi/tenant/prod/*/pseudonym-salt-*"
+      ]
+    }
+  ]
+}
