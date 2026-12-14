@@ -82,6 +82,9 @@ CALL_NOTE = (
 # The queue job the call edge sends the WhatsApp edge (service.py, kind "call_event").
 CALL_EVENT = "call_event"
 PLACED, ENDED = "placed", "ended"
+# The voice contact's extra key where a finished call's de-identified transcript and a
+# get-to-know call's answers wait for the WhatsApp edge (cleared once it took them over).
+HANDOFF = "handoff"
 
 
 # ---------------------------------------------------------------------------------- the settings

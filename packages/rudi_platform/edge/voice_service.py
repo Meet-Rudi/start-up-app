@@ -188,7 +188,7 @@ USER_MEMORY = "user_memory"
 FOLLOW_UP_GRACE = datetime.timedelta(minutes=5)
 # The call's de-identified words kept for the chat (the transcript the memory reflects on).
 TRANSCRIPT_KEEP = 80
-HANDOFF = "handoff"  # the voice contact's extra key the transcript waits in for the chat
+HANDOFF = gtk.HANDOFF  # the voice contact's extra key the transcript waits in for the chat
 
 # The opening says that Rudi is an AI. The call skill (call-opening-and-greeting) asks the model
 # to say it on its first reply unless the call's memory says it was given (DISCLOSED); without
