@@ -15,7 +15,12 @@
  *   draft never holds the agreements' ticks (consent is given fresh when sending) or other
  *   people's addresses (the DPA signer, invited colleagues): those are asked again.
  * - Without a slug (web/onboarding/index.html as it is) this is the MOCK-UP: no way in, nothing
- *   sent or saved. Later: strings from the i18n catalogue. Design: docs/onboarding/welcome-zone.md.
+ *   sent or saved. Design: docs/onboarding/welcome-zone.md.
+ * - Texts: English, Dutch, French and German, one catalogue each (i18n/*.js, en.js the source).
+ *   The page's elements name their keys (data-i18n, data-i18n-attr); the script asks tr(). The
+ *   zone opens in ?lang=, else the language chosen in this tab (the header's switcher), else the
+ *   request's (the rudi-lang meta tag), else English. What is sent stays language-free: keys and
+ *   the clone's own texts, never the zone's wording.
  */
 (() => {
   "use strict";
@@ -27,20 +32,7 @@
   const LIVE = Boolean(SLUG && API);
   const ACCOUNT_EXAMPLE = "you@example.org";
   const ACCESS_KEY = `rudi-welcome-zone:${SLUG}`;
-  const TEXT = {
-    checking: "Checking…",
-    refused:
-      "That address doesn’t match the request. Use the address the request was sent from, or reply to your invitation e-mail.",
-    unavailable: "We couldn’t check that just now. Try again in a moment.",
-    sending: "Sending…",
-    sendRefused: "That address no longer matches the request. Reply to your invitation e-mail and we’ll help.",
-    sendStored: "Your answers reached us, but the last part didn’t finish. Press “Confirm and send” again in a moment.",
-    sendFailed: "That didn’t go through. Everything you entered is still here: try again in a moment.",
-    saveFailed: "We couldn’t save that step just now. Your answers are still on this page; we’ll save them with the next step.",
-    savedForLater: "Saved. Close this page whenever you like: come back with the same address and you’ll carry on here.",
-    restored: (when) => `Welcome back. Your answers from ${when} are here: carry on where you stopped.`,
-    restoredSent: (when) => `You sent your answers on ${when}. Change anything and send again from the last step.`,
-  };
+  const LANG_KEY = "rudi-welcome-zone-lang";
 
   // The offer shown in step 6 (index.html, .ob-plan): keep the two alike.
   const PLAN = {
@@ -54,22 +46,17 @@
   // The read-only test card of step 6: what the payment provider would hand back. Never a number.
   const TEST_CARD = { provider: "test", brand: "visa", last4: "4242", expiry: "12/29", test_mode: true };
 
-  const STEPS = [
-    { key: "welcome", label: "Welcome" },
-    { key: "character", label: "Rudi, as agreed" },
-    { key: "languages", label: "Languages and hello" },
-    { key: "rhythm", label: "When Rudi reaches out" },
-    { key: "voice", label: "Getting to know and voice" },
-    { key: "agreements", label: "Payment and agreements" },
-  ];
+  // The steps; each one's name is the text "step.<key>".
+  const STEPS = ["welcome", "character", "languages", "rhythm", "voice", "agreements"].map((key) => ({ key }));
   const DONE = STEPS.length;
 
+  // The languages Rudi speaks, by their own names (the tiles, tabs and voice groups); in a
+  // sentence a language goes by its name in the zone's language (langName).
   const LANGS = { nl: "Nederlands", en: "English", fr: "Français", de: "Deutsch" };
   const LANG_ORDER = ["nl", "en", "fr", "de"];
-  const DAYS = [
-    ["mon", "Mon"], ["tue", "Tue"], ["wed", "Wed"], ["thu", "Thu"],
-    ["fri", "Fri"], ["sat", "Sat"], ["sun", "Sun"],
-  ];
+  // The zone's own languages and the formats each one's dates and times follow.
+  const LOCALE = { en: "en-GB", nl: "nl-BE", fr: "fr-BE", de: "de-DE" };
+  const DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
   // The platform's phrase library (registry_phrases): first messages.
   const GREETINGS = {
@@ -120,7 +107,8 @@
   };
 
   // The call voices (services/welcome-zone/src/voices.json; registry_voices). Each one says the
-  // same sentence, recorded on a real call; the sample comes from the welcome-zone service.
+  // same sentence, recorded on a real call; the sample comes from the welcome-zone service. The
+  // note shows as the text "voice.<key>", this English one where the catalogue has none.
   const VOICES = {
     nl: [
       { key: "nl-luk", name: "Luk", note: "Flemish, warm, male", suggested: true },
@@ -135,64 +123,26 @@
     de: [],
   };
 
+  // When someone goes quiet: the windows (named "window.<key>"), and the page's options for how
+  // long and how often, by the texts they show.
   const NUDGE_WINDOWS = [
-    { key: "morning", label: "in the morning", from: "09:00", to: "12:00" },
-    { key: "midday", label: "around midday", from: "12:00", to: "14:00" },
-    { key: "afternoon", label: "in the afternoon", from: "14:00", to: "17:00" },
-    { key: "evening", label: "in the early evening", from: "17:00", to: "20:00" },
-    { key: "any", label: "at any time", from: null, to: null },
+    { key: "morning", from: "09:00", to: "12:00" },
+    { key: "midday", from: "12:00", to: "14:00" },
+    { key: "afternoon", from: "14:00", to: "17:00" },
+    { key: "evening", from: "17:00", to: "20:00" },
+    { key: "any", from: null, to: null },
   ];
-  const QUIET_LABEL = { 24: "a day", 48: "2 days", 72: "3 days", 120: "5 days", 168: "a week" };
-  const NUDGE_COUNT_LABEL = { 1: "once", 2: "at most twice", 3: "at most 3 times" };
+  const QUIET_TEXT = { 24: "a_day", 48: "2_days", 72: "3_days", 120: "5_days", 168: "quiet_a_week" };
+  const NUDGE_COUNT_TEXT = { 1: "once", 2: "at_most_twice", 3: "at_most_3_times" };
 
   // The agreements: version as shown; the SHA-256 of each text once the final texts exist
-  // (welcome-zone.md §8), null until then.
+  // (welcome-zone.md §8), null until then. The summary shown: "doc.<key>.title", ".meta" and
+  // ".p1" up to the number of points.
   const DOCS = {
-    terms: {
-      title: "Terms of service",
-      version: "2026-12",
-      sha256: null,
-      meta: `Version 2026-12 · Meet Rudi and ${ORG}`,
-      points: [
-        "What we deliver: Rudi, his channels, and support from our team.",
-        "What Rudi is not: no medical device, and no medical advice.",
-        "Fees and invoices, as in your plan; usage billed monthly.",
-        "Notice and ending, and an export of your data when you leave.",
-      ],
-    },
-    dpa: {
-      title: "Data processing agreement",
-      version: "2026-12",
-      sha256: null,
-      meta: "Version 2026-12 · GDPR article 28",
-      points: [
-        `${ORG} is the controller; Meet Rudi is the processor.`,
-        "Personal data is processed and stored in the EU only.",
-        "Erasure on request, across every store, with a receipt.",
-        "Our support staff read a conversation only for support or an incident: logged, and visible to you.",
-      ],
-    },
-    "acceptable-use": {
-      title: "Acceptable use policy",
-      version: "2026-12",
-      sha256: null,
-      meta: "Version 2026-12",
-      points: [
-        "Rudi supports follow-through between appointments; he does not diagnose or treat.",
-        "The topics he always hands back to your team, and how your team is reached.",
-        "What Rudi may not be used for.",
-      ],
-    },
-    "sub-processors": {
-      title: "Sub-processors",
-      version: "2026-12",
-      sha256: null,
-      meta: "Version 2026-12 · we tell you before we add one",
-      points: [
-        "The services that host Rudi and carry his messages and calls.",
-        "For each one: what it does, where it keeps data, and its DPA.",
-      ],
-    },
+    terms: { version: "2026-12", sha256: null, points: 4 },
+    dpa: { version: "2026-12", sha256: null, points: 4 },
+    "acceptable-use": { version: "2026-12", sha256: null, points: 3 },
+    "sub-processors": { version: "2026-12", sha256: null, points: 2 },
   };
 
   // ------------------------------------------------------------------------------ state
@@ -206,7 +156,7 @@
     greeting: {}, // locale -> phrase key | "own"
     ownGreeting: {}, // locale -> text
     helloTab: "nl",
-    days: DAYS.map(([d]) => d),
+    days: [...DAYS],
     start: "09:00",
     end: "20:00",
     weekMin: 2,
@@ -254,6 +204,86 @@
     return svg;
   };
   const flag = (loc, cls = "ob-flag") => icon("flag-" + loc, cls);
+
+  // --------------------------------------------------------------------------- texts
+  const CATALOGUE = self.RudiZoneStrings || {};
+  const pickLang = () => {
+    let kept = "";
+    try {
+      kept = sessionStorage.getItem(LANG_KEY) || "";
+    } catch {
+      /* storage off: the request's language */
+    }
+    const asked = new URLSearchParams(location.search).get("lang");
+    return [asked, kept, meta("rudi-lang")].find((l) => l && LOCALE[l] && CATALOGUE[l]) || "en";
+  };
+  let uiLang = pickLang();
+  const locale = () => LOCALE[uiLang];
+  const has = (key) => key in (CATALOGUE.en || {});
+  // A text in the zone's language, English where it has none; {name} takes vars.name.
+  function tr(key, vars) {
+    let text = (CATALOGUE[uiLang] || {})[key] ?? (CATALOGUE.en || {})[key] ?? key;
+    if (vars) text = text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? String(vars[k]) : m));
+    return text;
+  }
+  // An element's text. A text with {0}, {1} puts the element's child elements (a name in a
+  // sentence) in those places; any other changes its one text node and keeps its icons and
+  // child elements, and the spaces around the text.
+  function put(node, text) {
+    if (/\{\d+\}/.test(text)) {
+      const kids = [...node.children];
+      node.textContent = "";
+      for (const part of text.split(/(\{\d+\})/)) {
+        const slot = /^\{(\d+)\}$/.exec(part);
+        if (!slot) {
+          if (part) node.append(part);
+        } else if (kids[Number(slot[1])]) {
+          node.append(kids[Number(slot[1])]);
+        }
+      }
+      return;
+    }
+    const own = [...node.childNodes].find((n) => n.nodeType === Node.TEXT_NODE && n.nodeValue.trim());
+    if (!own) {
+      node.append(text);
+      return;
+    }
+    const [, lead, , trail] = /^(\s*)([\s\S]*?)(\s*)$/.exec(own.nodeValue);
+    own.nodeValue = lead + text + trail;
+  }
+  function applyTexts() {
+    document.documentElement.lang = uiLang;
+    $$("[data-i18n]").forEach((n) => put(n, tr(n.dataset.i18n)));
+    $$("[data-i18n-attr]").forEach((n) => {
+      for (const pair of n.dataset.i18nAttr.split(";")) {
+        const [attr, key] = pair.split(":").map((s) => s.trim());
+        if (attr && key) n.setAttribute(attr, tr(key));
+      }
+    });
+    document.title = tr("title", { org: ORG });
+    $("#ob-lang").value = uiLang;
+  }
+  // A weekday's short name (2024-01-01 was a Monday), a language's name and a list, each in the
+  // zone's language.
+  const dayName = (key) =>
+    new Intl.DateTimeFormat(locale(), { weekday: "short", timeZone: "UTC" }).format(Date.UTC(2024, 0, 1 + DAYS.indexOf(key)));
+  function langName(loc, capital = false) {
+    let named = LANGS[loc];
+    try {
+      named = new Intl.DisplayNames([locale()], { type: "language" }).of(loc) || named;
+    } catch {
+      /* an older browser: the language's own name */
+    }
+    return capital ? named.charAt(0).toLocaleUpperCase(locale()) + named.slice(1) : named;
+  }
+  const listOf = (items) => {
+    try {
+      return new Intl.ListFormat(locale(), { type: "conjunction" }).format(items);
+    } catch {
+      return items.join(", ");
+    }
+  };
+
   const reduceMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   const fill = (text) => text.replaceAll("{org}", ORG);
   const minutes = (t) => {
@@ -286,7 +316,7 @@
       box.hidden = true;
     }, 6000);
   }
-  const now = () => new Date().toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+  const now = () => new Date().toLocaleTimeString(locale(), { hour: "2-digit", minute: "2-digit" });
 
   // -------------------------------------------------------------- the one progress bar
   const furthest = () => {
@@ -307,11 +337,14 @@
         seg.dataset.goto = String(i);
       }
       if (current) seg.setAttribute("aria-current", "step");
-      seg.append(el("span", { class: "r-visually-hidden", text: `${i + 1}. ${s.label}${done ? ", saved" : ""}` }));
+      const label = tr("step." + s.key);
+      seg.append(el("span", { class: "r-visually-hidden", text: tr(done ? "step.item_saved" : "step.item", { n: i + 1, label }) }));
       list.append(el("li", {}, seg));
     });
     $("#ob-step-label").textContent =
-      state.current === DONE ? "Done" : `Step ${state.current + 1} of ${STEPS.length} · ${STEPS[state.current].label}`;
+      state.current === DONE
+        ? tr("step.done")
+        : tr("step.of", { n: state.current + 1, total: STEPS.length, label: tr("step." + STEPS[state.current].key) });
   }
 
   function show(index, focus = true) {
@@ -339,11 +372,9 @@
     const button = $("#ob-confirm-character");
     const asked = state.persona === "change_asked";
     note.hidden = !asked;
-    if (asked)
-      note.textContent = LIVE
-        ? `Change noted at ${state.changeAskedAt}. It reaches us with your answers at the last step; carry on meanwhile.`
-        : `Change asked at ${state.changeAskedAt}. We reply within two working days; carry on meanwhile.`;
-    button.firstChild.textContent = asked ? "Continue " : "Looks right ";
+    if (asked) note.textContent = tr(LIVE ? "character.noted" : "character.asked", { time: state.changeAskedAt });
+    button.dataset.i18n = asked ? "continue" : "looks_right";
+    put(button, tr(button.dataset.i18n));
   }
 
   // ----------------------------------------------------------- 3 languages and hello
@@ -403,7 +434,7 @@
       return el("label", { class: "ob-option" }, input, extra, el("span", { text: label }));
     };
     GREETINGS[loc].forEach((g) => box.append(option(g.key, g.label)));
-    box.append(option("own", "Write your own", icon("i-pencil", "ob-i ob-i--sm")));
+    box.append(option("own", tr("hello.own"), icon("i-pencil", "ob-i ob-i--sm")));
     const own = state.greeting[loc] === "own";
     $("#ob-own-wrap").hidden = !own;
     const area = $("#ob-own-greeting");
@@ -419,10 +450,10 @@
     bubble.textContent = text || "…";
     bubble.lang = loc;
     const checks = [
-      ["Says he is an AI", /\b(AI|KI|IA)\b/.test(text)],
-      [`Names ${ORG}`, text.includes(ORG)],
-      ["Ends with a question", /\?\s*$/.test(text)],
-      ["Short", text.length > 0 && text.length <= 400],
+      [tr("check.ai"), /\b(AI|KI|IA)\b/.test(text)],
+      [tr("check.org", { org: ORG }), text.includes(ORG)],
+      [tr("check.question"), /\?\s*$/.test(text)],
+      [tr("check.short"), text.length > 0 && text.length <= 400],
     ];
     const list = $("#ob-hello-checks");
     list.textContent = "";
@@ -431,23 +462,20 @@
     }
     const own = state.greeting[loc] === "own";
     const rudiFirst = state.firstContact === "rudi_first";
-    $("#ob-hello-approval").textContent = own
-      ? rudiFirst
-        ? "We check your text, then Meta approves it, usually within a day."
-        : "We check your text within two working days."
-      : rudiFirst
-        ? "Approved by Meta. Rudi writes to no one until their numbers are in, with consent."
-        : "Ready to use: Rudi sends it as his first reply.";
+    $("#ob-hello-approval").textContent = tr(
+      own ? (rudiFirst ? "approval.own_rudi_first" : "approval.own") : rudiFirst ? "approval.rudi_first" : "approval.ready",
+    );
   }
 
   // ------------------------------------------------------------------------ 4 rhythm
   function buildRhythmControls() {
     const days = $("#ob-days");
-    for (const [key, label] of DAYS) {
+    for (const key of DAYS) {
       const input = el("input", { type: "checkbox", name: "days", value: key });
       // The check shows only on a chosen day (CSS, :checked); the checkbox says it to readers.
-      days.append(el("label", { class: "ob-day" }, input, icon("i-check", "ob-i ob-i--sm ob-day__check"), el("span", { text: label })));
+      days.append(el("label", { class: "ob-day" }, input, icon("i-check", "ob-i ob-i--sm ob-day__check"), el("span", { "data-day": key })));
     }
+    renderDayNames();
     const start = $("#ob-start");
     const end = $("#ob-end");
     for (let m = minutes("08:00"); m <= minutes("21:00"); m += 30) {
@@ -457,6 +485,12 @@
     for (const box of [$("#ob-week-min"), $("#ob-week-max")]) {
       for (let n = 1; n <= 7; n += 1) box.append(el("option", { value: String(n), text: String(n) }));
     }
+  }
+
+  function renderDayNames() {
+    $$("#ob-days [data-day]").forEach((n) => {
+      n.textContent = dayName(n.dataset.day);
+    });
   }
 
   function nudgeSpan() {
@@ -484,7 +518,7 @@
       const fits =
         !w.from || Math.max(minutes(state.start), minutes(w.from)) < Math.min(minutes(state.end), minutes(w.to));
       if (!fits && state.nudgeWindow === w.key) state.nudgeWindow = "any";
-      win.append(el("option", { value: w.key, text: w.label, disabled: !fits }));
+      win.append(el("option", { value: w.key, text: tr("window." + w.key), disabled: !fits }));
     }
     win.value = state.nudgeWindow;
 
@@ -511,6 +545,8 @@
   }
 
   const nudgeOptions = (loc) => [...NUDGES[loc], ...state.ownNudges[loc]];
+  // A library nudge goes by its name in its own language; one of theirs is "Your nudge 2".
+  const nudgeLabel = (o) => (o.own ? tr("nudge.own", { n: o.key.slice("own-".length) }) : o.label);
 
   function renderNudges() {
     const loc = state.nudgeTab;
@@ -521,18 +557,18 @@
     for (let i = 0; i < state.nudgeMax; i += 1) {
       const id = `ob-nudge-${i}`;
       const select = el("select", { class: "r-select", id, "data-slot": String(i) });
-      for (const o of options) select.append(el("option", { value: o.key, text: o.label }));
+      for (const o of options) select.append(el("option", { value: o.key, text: nudgeLabel(o) }));
       select.value = state.nudges[loc][i] || options[Math.min(i, options.length - 1)].key;
       state.nudges[loc][i] = select.value;
       const chosen = options.find((o) => o.key === select.value);
       const tag = chosen.own
-        ? el("span", { class: "ob-tag ob-tag--wait" }, icon("i-clock", "ob-i ob-i--sm"), el("span", { text: "Waiting for Meta" }))
-        : el("span", { class: "ob-tag ob-tag--ok" }, icon("i-check", "ob-i ob-i--sm"), el("span", { text: "Approved" }));
+        ? el("span", { class: "ob-tag ob-tag--wait" }, icon("i-clock", "ob-i ob-i--sm"), el("span", { text: tr("nudge.waiting") }))
+        : el("span", { class: "ob-tag ob-tag--ok" }, icon("i-check", "ob-i ob-i--sm"), el("span", { text: tr("nudge.approved") }));
       box.append(
         el(
           "div",
           { class: "ob-slot" },
-          el("div", { class: "ob-slot__head" }, el("label", { class: "r-label", for: id, text: `Nudge ${i + 1}` }), tag),
+          el("div", { class: "ob-slot__head" }, el("label", { class: "r-label", for: id, text: tr("nudge.slot", { n: i + 1 }) }), tag),
           select,
           el("p", { class: "r-bubble", text: chosen.text }),
         ),
@@ -550,18 +586,19 @@
     for (const loc of ordered(state.locales)) {
       const group = el("div", { class: "ob-voice-lang", lang: loc }, el("p", { class: "ob-voice-lang__h" }, flag(loc), el("span", { text: LANGS[loc] })));
       if (!VOICES[loc].length) {
-        group.append(el("p", { class: "ob-later", text: "Calls in this language come later; Rudi chats in it on WhatsApp." }));
+        group.append(el("p", { class: "ob-later", text: tr("voice.later") }));
         groups.append(group);
         continue;
       }
-      const grid = el("div", { class: "ob-voices", role: "radiogroup", "aria-label": `Voice for ${LANGS[loc]}` });
+      const grid = el("div", { class: "ob-voices", role: "radiogroup", "aria-label": tr("voice.for", { lang: langName(loc) }) });
       for (const v of VOICES[loc]) {
         const id = `voice-${v.key}`;
         const input = el("input", { type: "radio", name: `voice-${loc}`, value: v.key, id, checked: state.voices[loc] === v.key });
         input.dataset.locale = loc;
-        const play = el("button", { type: "button", class: "ob-play", "data-listen": v.key, "aria-pressed": "false", "aria-label": `Listen to ${v.name}` });
+        const play = el("button", { type: "button", class: "ob-play", "data-listen": v.key, "aria-pressed": "false", "aria-label": tr("voice.listen", { name: v.name }) });
         play.append(icon("i-play", "ob-i ob-i--go"), icon("i-stop", "ob-i ob-i--stop"));
-        const label = el("label", { for: id }, el("strong", { text: v.name }), el("small", { text: v.note }));
+        const note = has("voice." + v.key) ? tr("voice." + v.key) : v.note;
+        const label = el("label", { for: id }, el("strong", { text: v.name }), el("small", { text: note }));
         grid.append(el("div", { class: "ob-voice" }, play, input, label));
       }
       group.append(grid);
@@ -590,7 +627,7 @@
     stopSample();
     if (again) return;
     if (!API) {
-      say("Voice samples are not connected in this copy.");
+      say(tr("msg.samples_off"));
       return;
     }
     state.playing = key;
@@ -610,7 +647,7 @@
       await audio.play();
     } catch {
       if (state.playing === key) stopSample();
-      say("That sample didn’t load. Try again in a moment.");
+      say(tr("msg.sample_failed"));
     }
   }
   audio.addEventListener("timeupdate", () => {
@@ -621,81 +658,92 @@
 
   // ------------------------------------------------------------------------- summary
   function daysText() {
-    if (state.days.length === 7) return "Every day";
-    const weekdays = ["mon", "tue", "wed", "thu", "fri"];
-    if (state.days.length === 5 && weekdays.every((d) => state.days.includes(d))) return "Weekdays";
-    return DAYS.filter(([d]) => state.days.includes(d)).map(([, l]) => l).join(", ");
+    if (state.days.length === 7) return tr("days.every");
+    const weekdays = DAYS.slice(0, 5);
+    if (state.days.length === 5 && weekdays.every((d) => state.days.includes(d))) return tr("days.weekdays");
+    return DAYS.filter((d) => state.days.includes(d))
+      .map((d) => dayName(d))
+      .join(", ");
   }
 
   function renderSummary() {
     const langs = ordered(state.locales);
-    const per = (fn) => langs.map((loc) => `${LANGS[loc]}: ${fn(loc)}`).join("\n");
-    const w = NUDGE_WINDOWS.find((x) => x.key === state.nudgeWindow);
+    const per = (fn) => langs.map((loc) => tr("sum.per_lang", { lang: langName(loc, true), value: fn(loc) })).join("\n");
     const span = nudgeSpan();
     const limit = $("#ob-limit").value;
     const perPerson = $("#ob-per-person").value;
     const atLimit = $('input[name="at_limit"]:checked').value;
     const voiceName = (loc) => {
       const v = VOICES[loc].find((x) => x.key === state.voices[loc]);
-      return v ? v.name : "later";
+      return v ? v.name : tr("sum.voice_later");
     };
+    const today = new Date().toLocaleDateString(locale(), { day: "numeric", month: "long", year: "numeric" });
     const rows = [
-      ["Rudi", state.persona === "change_asked" ? "Change asked; we’ll get back to you" : "As agreed", 1],
-      ["Languages", langs.map((l, i) => LANGS[l] + (i === 0 && langs.length > 1 ? " (starts)" : "")).join(", "), 2],
-      ["Who writes first", state.firstContact === "person_first" ? "Participants" : "Rudi, once numbers are in with consent", 2],
+      ["sum.rudi", tr(state.persona === "change_asked" ? "sum.change_asked" : "sum.as_agreed"), 1],
       [
-        "First message",
+        "sum.languages",
+        langs
+          .map((l, i) => (i === 0 && langs.length > 1 ? tr("sum.starts", { lang: langName(l, true) }) : langName(l, i === 0)))
+          .join(", "),
+        2,
+      ],
+      ["sum.who_first", tr(state.firstContact === "person_first" ? "sum.participants" : "sum.rudi_first"), 2],
+      [
+        "sum.first_message",
         per((loc) =>
-          state.greeting[loc] === "own" ? "Your own text" : GREETINGS[loc].find((g) => g.key === state.greeting[loc]).label,
+          state.greeting[loc] === "own" ? tr("sum.own_text") : GREETINGS[loc].find((g) => g.key === state.greeting[loc]).label,
         ),
         2,
       ],
-      ["Days and hours", `${daysText()}, ${state.start} to ${state.end}`, 3],
-      ["Check-ins", `${state.weekMin} to ${state.weekMax} a week`, 3],
+      ["sum.days_hours", tr("sum.days_hours_value", { days: daysText(), start: state.start, end: state.end }), 3],
+      ["sum.check_ins", tr("sum.check_ins_value", { min: state.weekMin, max: state.weekMax }), 3],
       [
-        "When someone goes quiet",
-        `After ${QUIET_LABEL[state.quietAfter]}, ${w.label}` +
-          (span ? ` (${hhmm(span[0])} to ${hhmm(span[1])})` : "") +
-          `, ${NUDGE_COUNT_LABEL[state.nudgeMax]}`,
+        "sum.quiet",
+        tr("sum.quiet_value", {
+          after: tr(QUIET_TEXT[state.quietAfter]),
+          window: tr("window." + state.nudgeWindow),
+          span: span ? tr("sum.span", { from: hhmm(span[0]), to: hhmm(span[1]) }) : "",
+          count: tr(NUDGE_COUNT_TEXT[state.nudgeMax]),
+        }),
         3,
       ],
       [
-        "Nudges",
+        "sum.nudges",
         per((loc) =>
           state.nudges[loc]
             .slice(0, state.nudgeMax)
-            .map((k) => nudgeOptions(loc).find((o) => o.key === k).label)
+            .map((k) => nudgeLabel(nudgeOptions(loc).find((o) => o.key === k)))
             .join(", "),
         ),
         3,
       ],
-      ["Getting to know", state.getToKnow === "chat" ? "WhatsApp chat" : "5-minute call", 4],
-      ["Voices", per(voiceName), 4],
+      ["sum.get_to_know", tr(state.getToKnow === "chat" ? "sum.chat" : "sum.call"), 4],
+      ["sum.voices", per(voiceName), 4],
       [
-        "Payment",
-        `Test card ending 4242 · €${limit} a month, alert at ${$("#ob-alert").value}%` +
-          (atLimit === "alert" ? "" : ", check-ins pause at the limit") +
-          (perPerson ? `\nAt most €${perPerson} per participant a month` : ""),
+        "sum.payment",
+        tr("sum.payment_value", { limit, alert: $("#ob-alert").value }) +
+          (atLimit === "alert" ? "" : tr("sum.pause_at_limit")) +
+          (perPerson ? "\n" + tr("sum.per_person", { amount: perPerson }) : ""),
         5,
       ],
       [
-        "Agreements",
-        (state.dpaSigner ? `Accepted; DPA to sign by ${state.dpaSigner}` : "Accepted") +
-          `\n${state.account || ACCOUNT_EXAMPLE}, ${$("#ob-role").value}, ${new Date().toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" })}`,
+        "sum.agreements",
+        (state.dpaSigner ? tr("sum.accepted_dpa", { email: state.dpaSigner }) : tr("sum.accepted")) +
+          "\n" +
+          tr("sum.signed_by", { email: state.account || ACCOUNT_EXAMPLE, role: $("#ob-role").value, date: today }),
         5,
       ],
     ];
     const dl = $("#ob-summary");
     dl.textContent = "";
-    for (const [label, value, step] of rows) {
-      const change = el("button", { type: "button", class: "ob-link ob-link--sm", "data-goto": String(step), text: "Change" });
-      change.setAttribute("aria-label", `Change: ${label}`);
+    for (const [key, value, step] of rows) {
+      const label = tr(key);
+      const change = el("button", { type: "button", class: "ob-link ob-link--sm", "data-goto": String(step), text: tr("sum.change") });
+      change.setAttribute("aria-label", tr("sum.change_label", { label }));
       dl.append(el("div", {}, el("dt", { text: label }), el("dd", { text: value }), change));
     }
     $("#ob-sent-tag").hidden = !LIVE;
-    $("#ob-sent-text").textContent = LIVE
-      ? `at ${state.sentAt}. The Rudi team has your answers.`
-      : "Mock-up: nothing was sent.";
+    $("#ob-sent-text").textContent = LIVE ? tr("sum.sent", { time: state.sentAt }) : tr("sum.mock");
   }
 
   // --------------------------------------------------------------- what "send" sends
@@ -718,7 +766,7 @@
       first_contact: state.firstContact,
       first_messages: perLocale((loc) => ({ choice: state.greeting[loc], text: greetingText(loc).trim() })),
       rhythm: {
-        days: DAYS.map(([d]) => d).filter((d) => state.days.includes(d)),
+        days: DAYS.filter((d) => state.days.includes(d)),
         hours: { start: state.start, end: state.end },
         check_ins_per_week: { min: state.weekMin, max: state.weekMax },
         when_quiet: {
@@ -844,7 +892,7 @@
 
   const when = (iso) => {
     const d = new Date(iso);
-    return isNaN(d) ? iso : d.toLocaleString("en-GB", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
+    return isNaN(d) ? iso : d.toLocaleString(locale(), { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" });
   };
 
   // Back through the way in: the draft, if there is one, and the step to do next.
@@ -853,15 +901,15 @@
     if (found && restore(found.draft)) {
       (found.saved || []).forEach((k) => STEPS.some((s) => s.key === k) && state.saved.add(k));
       if (found.sent_at) {
-        state.sentAt = found.sent_at;
+        state.sentAt = when(found.sent_at);
         state.saved.add("agreements"); // sending is the last step's save
         openZone(focus, DONE);
-        say(TEXT.restoredSent(when(found.sent_at)));
+        say(tr("msg.restored_sent", { when: state.sentAt }));
         return;
       }
       const at = STEPS.findIndex((s) => s.key === found.current);
       openZone(focus, at === -1 ? furthest() : Math.min(at, furthest()));
-      say(TEXT.restored(when(found.saved_at)));
+      say(tr("msg.restored", { when: when(found.saved_at) }));
       return;
     }
     openZone(focus);
@@ -872,7 +920,7 @@
     button.disabled = true;
     const ok = await saveDraft(key, key);
     button.disabled = false;
-    say(ok ? TEXT.savedForLater : TEXT.saveFailed);
+    say(tr(ok ? "msg.saved_for_later" : "msg.save_failed"));
   }
 
   // ------------------------------------------------- the service: way in and sending
@@ -929,7 +977,7 @@
     input.removeAttribute("aria-invalid");
     if (!form.reportValidity() || button.disabled) return;
     button.disabled = true;
-    message(box, TEXT.checking);
+    message(box, tr("msg.checking"));
     let outcome = "unavailable";
     try {
       const res = await post("/access", { slug: SLUG, email: input.value });
@@ -947,14 +995,14 @@
       return;
     }
     if (outcome === "refused") input.setAttribute("aria-invalid", "true");
-    message(box, outcome === "refused" ? TEXT.refused : TEXT.unavailable, true);
+    message(box, tr(outcome === "refused" ? "msg.refused" : "msg.unavailable"), true);
     input.focus();
   }
 
   async function send(form) {
     if (!LIVE) {
       state.saved.add("agreements");
-      say(`Sent at ${now()}. Mock-up: nothing left this page.`);
+      say(tr("msg.sent_mock", { time: now() }));
       show(DONE);
       return;
     }
@@ -962,7 +1010,7 @@
     const box = $("#ob-send-msg");
     if (button.disabled) return;
     button.disabled = true;
-    message(box, TEXT.sending);
+    message(box, tr("msg.sending"));
     let res = null;
     let body = {};
     try {
@@ -980,21 +1028,21 @@
       return;
     }
     const refused = res && (res.status === 400 || res.status === 403);
-    message(box, refused ? TEXT.sendRefused : body.stored ? TEXT.sendStored : TEXT.sendFailed, true);
+    message(box, tr(refused ? "msg.send_refused" : body.stored ? "msg.send_stored" : "msg.send_failed"), true);
   }
 
   // ---------------------------------------------------------------------- validation
   function validate(key, form) {
     if (key === "languages") {
       const first = $('#ob-locales input[name="locales"]');
-      first.setCustomValidity(state.locales.length ? "" : "Choose at least one language.");
+      first.setCustomValidity(state.locales.length ? "" : tr("v.one_language"));
       if (!state.locales.length) {
         first.reportValidity();
         return false;
       }
       const own = state.locales.filter((l) => state.greeting[l] === "own" && !state.ownGreeting[l].trim());
       const area = $("#ob-own-greeting");
-      area.setCustomValidity(own.length ? `Write the first message in ${own.map((l) => LANGS[l]).join(" and ")}, or pick one of ours.` : "");
+      area.setCustomValidity(own.length ? tr("v.own_greeting", { langs: listOf(own.map((l) => langName(l))) }) : "");
       if (own.length) {
         state.helloTab = own[0];
         renderLanguages();
@@ -1004,11 +1052,44 @@
     }
     if (key === "rhythm") {
       const firstDay = $('#ob-days input[name="days"]');
-      firstDay.setCustomValidity(state.days.length ? "" : "Choose at least one day.");
-      $("#ob-end").setCustomValidity(minutes(state.start) < minutes(state.end) ? "" : "The end comes after the start.");
-      $("#ob-week-max").setCustomValidity(state.weekMin <= state.weekMax ? "" : "At most can’t be lower than at least.");
+      firstDay.setCustomValidity(state.days.length ? "" : tr("v.one_day"));
+      $("#ob-end").setCustomValidity(minutes(state.start) < minutes(state.end) ? "" : tr("v.end_after_start"));
+      $("#ob-week-max").setCustomValidity(state.weekMin <= state.weekMax ? "" : tr("v.max_min"));
     }
     return form.reportValidity();
+  }
+
+  // The DPA's line once someone else signs it.
+  function renderSigner() {
+    if (!state.dpaSigner) return;
+    $('[data-doc-accept="dpa"]').closest("label").querySelector("small").textContent = tr("doc.signer", { email: state.dpaSigner });
+  }
+
+  // The zone in another language: the page's texts and everything drawn from state, kept for
+  // this tab. What is sent stays the same in every language.
+  function setLang(next) {
+    if (!LOCALE[next] || !CATALOGUE[next] || next === uiLang) return;
+    uiLang = next;
+    try {
+      sessionStorage.setItem(LANG_KEY, next);
+    } catch {
+      /* storage off: the request's language after a reload */
+    }
+    const url = new URL(location.href);
+    if (url.searchParams.has("lang")) {
+      url.searchParams.set("lang", next); // a reload keeps the language chosen last
+      history.replaceState(null, "", url);
+    }
+    stopSample();
+    applyTexts();
+    renderDayNames();
+    renderCharacter();
+    renderLanguages();
+    renderRhythm();
+    renderVoices();
+    renderSigner();
+    renderSteps();
+    if (state.current === DONE) renderSummary();
   }
 
   // ------------------------------------------------------------------------- events
@@ -1034,7 +1115,7 @@
     // "Finish later": kept on the service as they go; the page does not wait for it.
     if (LIVE) {
       saveDraft(key, next >= DONE ? STEPS[STEPS.length - 1].key : STEPS[next].key).then((ok) => {
-        if (!ok) say(TEXT.saveFailed);
+        if (!ok) say(tr("msg.save_failed"));
       });
     }
   });
@@ -1059,18 +1140,20 @@
     if (open) {
       const dlg = $("#" + open.dataset.open);
       dlg.returnValue = "";
-      if (dlg.id === "dlg-nudge") $("#ob-own-nudge-lang").textContent = `· ${LANGS[state.nudgeTab]}`;
+      if (dlg.id === "dlg-nudge") $("#ob-own-nudge-lang").textContent = `· ${langName(state.nudgeTab)}`;
       dlg.showModal();
       return;
     }
     const doc = t.closest("[data-doc]");
     if (doc) {
-      const d = DOCS[doc.dataset.doc];
-      $("#dlg-doc-h").textContent = d.title;
-      $("#dlg-doc-meta").textContent = d.meta;
+      const key = doc.dataset.doc;
+      const d = DOCS[key];
+      const vars = { version: d.version, org: ORG };
+      $("#dlg-doc-h").textContent = tr(`doc.${key}.title`, vars);
+      $("#dlg-doc-meta").textContent = tr(`doc.${key}.meta`, vars);
       const ul = $("#dlg-doc-points");
       ul.textContent = "";
-      d.points.forEach((p) => ul.append(el("li", { text: p })));
+      for (let i = 1; i <= d.points; i++) ul.append(el("li", { text: tr(`doc.${key}.p${i}`, vars) }));
       $("#dlg-doc").showModal();
       return;
     }
@@ -1098,7 +1181,9 @@
 
   document.addEventListener("change", (e) => {
     const t = e.target;
-    if (t.name === "locales") {
+    if (t.id === "ob-lang") {
+      setLang(t.value);
+    } else if (t.name === "locales") {
       state.locales = LANG_ORDER.filter((l) => $(`#ob-locales input[value="${l}"]`).checked);
       t.setCustomValidity("");
       state.locales.forEach(ensureLocale);
@@ -1119,7 +1204,7 @@
       renderHello();
       if (t.value === "own") $("#ob-own-greeting").focus();
     } else if (t.name === "days") {
-      state.days = DAYS.map(([d]) => d).filter((d) => $(`#ob-days input[value="${d}"]`).checked);
+      state.days = DAYS.filter((d) => $(`#ob-days input[value="${d}"]`).checked);
       t.setCustomValidity("");
     } else if (t.id === "ob-start" || t.id === "ob-end") {
       state.start = $("#ob-start").value;
@@ -1165,7 +1250,7 @@
     state.changeRequest = $("#ob-change-text").value.trim();
     $("#ob-change-text").value = "";
     renderCharacter();
-    say(LIVE ? "Noted. It goes to the Rudi team with your answers." : "Sent to the Rudi team. Mock-up: nothing left this page.");
+    say(tr(LIVE ? "msg.change_noted" : "msg.change_sent_mock"));
   });
   $("#dlg-nudge").addEventListener("close", (e) => {
     const area = $("#ob-own-nudge-text");
@@ -1177,7 +1262,7 @@
     state.ownNudges[loc].push({ key: `own-${n}`, label: `Your nudge ${n}`, text, own: true });
     state.nudges[loc][Math.min(state.nudgeMax - 1, state.nudges[loc].length - 1)] = `own-${n}`;
     renderNudges();
-    say(`Added for ${LANGS[loc]}; it goes to Meta once you finish.`);
+    say(tr("msg.nudge_added", { lang: langName(loc) }));
   });
   $("#dlg-signed").addEventListener("close", (e) => {
     const input = $("#ob-signer-email");
@@ -1187,13 +1272,9 @@
       box.checked = false;
       box.required = false;
       box.disabled = true;
-      box.closest("label").querySelector("small").textContent = `A copy to sign goes to ${state.dpaSigner}`;
+      renderSigner();
       $("#ob-dpa-copy").hidden = true;
-      say(
-        LIVE
-          ? `Noted: the DPA goes to ${state.dpaSigner} to sign once you send this.`
-          : `A DPA to sign goes to ${state.dpaSigner}. Mock-up: no e-mail goes out.`,
-      );
+      say(tr(LIVE ? "msg.signer_live" : "msg.signer_mock", { email: state.dpaSigner }));
     }
     input.value = "";
   });
@@ -1202,7 +1283,7 @@
     const address = input.value.trim().toLowerCase();
     if (e.target.returnValue === "send" && address) {
       if (!state.invites.includes(address)) state.invites.push(address);
-      say(LIVE ? `Noted: we invite ${address} once you send this.` : `Invitation ready for ${address}. Mock-up: no e-mail goes out.`);
+      say(tr(LIVE ? "msg.invite_live" : "msg.invite_mock", { email: address }));
     }
     input.value = "";
   });
@@ -1220,7 +1301,8 @@
     n.textContent = ORG;
   });
   $("#ob-legal-name").value = ORG;
-  document.title = `Welcome, ${ORG} · Rudi`;
+  if (LIVE) $(".ob-mock").dataset.i18n = "test_copy";
+  applyTexts();
   state.locales.forEach(ensureLocale);
   renderLocales();
   buildRhythmControls();
@@ -1232,13 +1314,17 @@
     show(startIndex(), false);
   } else {
     // A tenant's copy: the address of the request opens it, once per tab.
-    $(".ob-mock").textContent = "Test copy · nothing is charged";
     // "Finish later" beside every step's buttons from step 2 on (a tenant's copy only).
     $$(".ob-step .ob-actions").forEach((row) => {
       const form = row.closest(".ob-step");
       if (!form || form.dataset.step === "welcome") return;
       const submit = row.querySelector('button[type="submit"]');
-      const later = el("button", { class: "ob-link", type: "button", "data-finish-later": "" }, icon("i-clock"), document.createTextNode("Finish later"));
+      const later = el(
+        "button",
+        { class: "ob-link", type: "button", "data-finish-later": "", "data-i18n": "finish_later" },
+        icon("i-clock"),
+        document.createTextNode(tr("finish_later")),
+      );
       row.insertBefore(later, submit);
     });
     state.account = remembered();
