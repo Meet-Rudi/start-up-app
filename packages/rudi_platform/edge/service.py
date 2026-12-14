@@ -1532,7 +1532,11 @@ class EdgeService:
             return rt.text("get_to_know_time_refused", locale, contact.persona_key)
         at_utc, local_at = iso(at), gtk.local_iso(at, tz)
         if booking.get("status") == gtk.SCHEDULED and booking.get("at") == at_utc:
-            return ""  # booked already (a retried message)
+            # Booked already (a retried message): the chat's field says so too.
+            field.pop("call_options", None)
+            field.update(status=gtk.SCHEDULED, call=gtk.call_of(booking))
+            _set_gtk_field(state, field)
+            return ""
         consent = ConsentRecord(
             id=new_id(Cat.CONSENT),
             user_id=user,
@@ -1685,7 +1689,9 @@ class EdgeService:
         tz = contact.timezone or rt.settings.timezone
         if attempt.outcome == "connected":
             outcome, error = call_memory.reflect_call(
-                clone=rt.clone, gateway=rt.engine.gateway, cascade=rt.engine.cascade,
+                clone=rt.clone,
+                gateway=getattr(rt.engine, "gateway", None),
+                cascade=getattr(rt.engine, "cascade", ()),
                 memory=state.memory, transcript=call_memory.transcript_of(
                     handoff.get("transcript")),
                 end_user=user_id, locale=locale, tz=tz, stage=state.stage,
@@ -1803,10 +1809,9 @@ class EdgeService:
         inside the window a model-written thank-you that carries on (TurnEngine.resume with
         AFTER_CALL_CUE), outside it the after_call template; neither: logged."""
         transition = None
-        if state.stage == gtk.STAGE:
-            transition = rt.clone.journey.for_channel(CHANNEL_WHATSAPP).next(
-                gtk.STAGE, "done"
-            )
+        journey = rt.clone.journey.for_channel(CHANNEL_WHATSAPP)
+        if state.stage == gtk.STAGE and gtk.STAGE in journey.stages:
+            transition = journey.next(gtk.STAGE, "done")
         to = transition.to if transition is not None else None
         if transition is not None and transition.clear_history:
             state.history = []
