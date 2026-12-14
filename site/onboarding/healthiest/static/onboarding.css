@@ -1049,6 +1049,24 @@ button.ob-progress__seg:focus-visible {
   margin-top: 20px;
 }
 
+/* "Finish later" (onboarding.js adds it to a tenant's copy): between Back and the main button,
+   on its own line under them on small screens so no label wraps. */
+.ob-actions [data-finish-later] {
+  margin-left: auto;
+  white-space: nowrap;
+}
+@media (max-width: 480px) {
+  .ob-actions:has([data-finish-later]) {
+    flex-wrap: wrap;
+  }
+  .ob-actions [data-finish-later] {
+    order: 3;
+    flex-basis: 100%;
+    justify-content: center;
+    margin-left: 0;
+  }
+}
+
 /* ---------------------------------------------------------------------- motion, print */
 @media (prefers-reduced-motion: reduce) {
   *,
