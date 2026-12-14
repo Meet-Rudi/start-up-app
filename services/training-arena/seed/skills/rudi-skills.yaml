@@ -156,6 +156,7 @@ skills:
       - care_owner, chat_channel_name
     tests:
       - packages/rudi_platform/tests/test_get_to_know.py
+      - evals/get-to-know/simulate.py
     arena: none
     gaps: >-
       Composed only by Healthiest's staging version so far; not exercised by the arena's chat
