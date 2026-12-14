@@ -13,6 +13,8 @@ Components:
                                           (needs `whatsapp` deployed first, for meetrudi-engine-turn)
     db-migrate -> stack meetrudi-internal-prod-db-migrate : the platform database's migration
                                           runner (then: python db/migrate.py plan)
+    db-testbed -> stack meetrudi-internal-prod-db-testbed : the synthetic testbed tenant on the
+                                          platform database (then: python db/testbed.py seed)
     prospect-intake -> stack meetrudi-internal-prod-prospect-intake : the adoption request
                                           form's endpoint; rebuilds web/adoption-request's page
 
@@ -196,6 +198,22 @@ COMPONENTS = {
         "params": {
             "Release": {"from_git": True},
             # The secrets hold only user and password; where the database is comes from here.
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
+        },
+    },
+    # The testbed tenant (decision #57): meetrudi-internal-prod-db-testbed seeds and checks the
+    # synthetic tenant rudi-testbed on PlanetScale and writes no other tenant's rows. Its layer
+    # carries packages/rudi_platform (the seeders), so redeploy after adding a seeder, then run
+    # `python db/testbed.py seed`.
+    "db-testbed": {
+        "stack": "meetrudi-internal-prod-db-testbed",
+        "template": "services/db-testbed/template.yaml",
+        "build": True,
+        "prebuild": "services/db-testbed/build_layer.py",
+        "params": {
+            "Release": {"from_git": True},
             "DbHost": {"from_config": "planetscale_host"},
             "DbPort": {"from_config": "planetscale_port"},
             "DbName": {"from_config": "planetscale_database"},
@@ -488,6 +506,12 @@ def main():
         print("     python db/migrate.py check      connect with each PlanetScale secret")
         print("     python db/migrate.py plan       applied, unfinished, pending, drift")
         print("     python db/migrate.py apply      apply pending migrations (you, not Claude)")
+    elif name == "db-testbed":
+        print("Function    :", _stack_output("meetrudi-internal-prod-db-testbed", "FunctionName"))
+        print(">> The testbed tenant rudi-testbed (synthetic; each one command):")
+        print("     python db/testbed.py status     does it exist, its rows per seeded table")
+        print("     python db/testbed.py seed       create the testbed and its rows where missing")
+        print("     python db/testbed.py check      seed, then the live scenario, step by step")
     elif name == "voice-bench":
         print("Function URL:", _stack_output("meetrudi-voice-bench", "FunctionUrl"))
         print("Data bucket :", _stack_output("meetrudi-base", "DataBucketName"))

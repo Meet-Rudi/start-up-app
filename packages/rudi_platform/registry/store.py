@@ -12,9 +12,10 @@ connection is bound to (rudi_platform.db.TenantBound, decision #47):
     PlanetScale it still reads a tenant's rows tenant by tenant, with a guard bound to that
     tenant; routing uses the guard's resolvers.
 
-Two implementations are planned: InMemoryRegistryStore (memory.py, for tests and local runs) and
-a PlanetScale (Vitess) store once the database exists (USER-TODO #3). tests/test_registry.py is
-written as a contract both must pass.
+Two implementations: InMemoryRegistryStore (memory.py, for tests and local runs) and
+PlanetScaleRegistryStore (planetscale.py, every statement through the tenant guard).
+tests/test_registry.py is the contract both pass, the PlanetScale one on the SQLite fake
+(tests/sqlite_db.py) first and then on the testbed tenant (conventions §8).
 """
 
 from __future__ import annotations
