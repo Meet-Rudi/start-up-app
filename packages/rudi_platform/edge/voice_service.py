@@ -2445,8 +2445,10 @@ class VoiceService:
     def _admin_simulate_call(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """A call, text only, for a made-up number: the real opening and turns and records,
         nothing dialled or spoken. Returns what Rudi would have said, with each turn's time.
-        `version` "staging" runs the clone's staging version; `kind` "get_to_know" a
-        get-to-know call (its brief, start stage and length) instead of a check-in."""
+        `version` "staging" runs the clone's staging version. `start` "get_to_know" (or `kind`
+        "get_to_know") is a get-to-know call: its brief, start stage and length, the clone's
+        get-to-know skill required (else bad_start); otherwise a check-in from goal, or from
+        commit or committed when a goal is given."""
         slug = _arg(event, "tenant")
         handle = str(event.get("handle") or SIMULATED_HANDLE).strip()
         if not handle.startswith(SIMULATED_PREFIXES) or not E164_RE.match(handle):
@@ -2461,18 +2463,30 @@ class VoiceService:
         version = str(event.get("version") or LIVE)
         if version not in VERSIONS:
             raise AdminError("bad_version", f"version must be one of {', '.join(VERSIONS)}")
-        kind = str(event.get("kind") or "test")
+        stage = str(event.get("start") or "")
+        default_kind = GET_TO_KNOW if stage == gtk.STAGE else "test"
+        kind = str(event.get("kind") or default_kind)
         if kind not in ("test", GET_TO_KNOW):
             raise AdminError("bad_kind", f"kind must be test or {GET_TO_KNOW}")
+        stage = stage or (gtk.STAGE if kind == GET_TO_KNOW else "goal")
+        if stage not in (*CALL_STAGES, gtk.STAGE):
+            raise AdminError(
+                "bad_start", f"start must be one of {', '.join((*CALL_STAGES, gtk.STAGE))}"
+            )
+        if (kind == GET_TO_KNOW) != (stage == gtk.STAGE):
+            raise AdminError(
+                "bad_start", f"a {GET_TO_KNOW} call starts at {gtk.STAGE}, and only it does"
+            )
         rt, vs, records = self._tenant(slug, version)
+        if kind == GET_TO_KNOW and not (
+            gtk.policy_of(rt.clone).present and gtk.STAGE in rt.clone.journey.stages
+        ):
+            raise AdminError(
+                "bad_start", f"this clone version has no get-to-know skill ({version})"
+            )
         locale = str(event.get("locale") or rt.settings.default_locale)
         if locale not in rt.settings.locales:
             raise AdminError("bad_locale", "locale must be one of the tenant's")
-        stage = str(event.get("start") or "goal")
-        if stage not in CALL_STAGES:
-            raise AdminError(
-                "bad_start", f"start must be one of {', '.join(CALL_STAGES)}"
-            )
         now = self.clock()
         user_id = pseudonym_id(
             rt.salt, CHANNEL_WHATSAPP, handle, scope=rt.identity.clone_id
@@ -2531,7 +2545,7 @@ class VoiceService:
         if not reports[-1].ended:
             self._finish(call, "simulation-end")
         hung_up = [f for _, f in sink.frames if f.get("type") == "end"]
-        return {
+        out = {
             "tenant": slug,
             "user_id": user_id,
             "voice": dataclasses.asdict(vs.voices.get(locale, VoiceChoice(""))),
@@ -2540,7 +2554,12 @@ class VoiceService:
             "synthetic": True,
             "version": version,
             "kind": kind,
+            "start": stage,
         }
+        if kind == GET_TO_KNOW:  # what the call learned (masked: the call's own aliases)
+            after = records.get_contact(user_id)
+            out["get_to_know"] = gtk.field_of(after.state if after is not None else {})
+        return out
 
     def _admin_forget(self, event: Mapping[str, Any]) -> dict[str, Any]:
         """Remove a synthetic call conversation (and the synthetic person) from both stores,

@@ -603,5 +603,116 @@ class Staging(Flow):
         self.assertIn("call_options", gtk.field_of(staged.state))
 
 
+# --------------------------------------------------- with the get-to-know skill itself (staging)
+STAGED: Any = None
+
+
+def staged_clone() -> Any:
+    """Healthiest's STAGING clone version (it composes get-to-know with offer_call on), once."""
+    global STAGED
+    if STAGED is None:
+        import rudi_tenants
+
+        STAGED = rudi_tenants.load(SLUG, tv.IDENTITY, tv.assets(), version="staging")
+    return STAGED
+
+
+class WithTheSkill(Flow):
+    """The real engine and the real get-to-know skill (Healthiest's staging version), the
+    model scripted: the edge and the skill keep to the contract together."""
+
+    def setUp(self) -> None:
+        super().setUp()
+
+        def load(slug: str, ident: Any, **kw: Any) -> Any:
+            self.loaded.append(kw)
+            return staged_clone() if kw.get("version") == "staging" else tv.CLONE
+
+        self.runtimes._load_clone = load
+        self.runtimes._make_engine = self.runtimes._default_engine
+        self.runtimes._built.clear()
+
+    def run_turn(self, text: str, reply: str, **signals: Any) -> dict[str, Any]:
+        self.transport.replies.append(tv.env(reply, **signals))
+        return self.service_admin_simulate(text)
+
+    def service_admin_simulate(self, text: str) -> dict[str, Any]:
+        from rudi_platform.edge.service import AdminService
+
+        admin = AdminService(
+            config=self.config, routes=RouteTable(self.s3, BUCKET),
+            tenant_config=self.tenant_config, runtimes=self.runtimes,
+            records_for=lambda slug: self.runtimes.get(slug).records,
+            twilio_admin=lambda: None, s3=self.s3, clock=lambda: self.now,
+        )  # fmt: skip
+        return admin.handle({"action": "simulate", "tenant": SLUG, "handle": SIM,
+                             "text": text, "locale": "nl", "version": "staging"})  # fmt: skip
+
+    def staged_field(self) -> dict[str, Any]:
+        rt = self.runtimes.get(SLUG, version="staging")
+        return gtk.field_of(rt.records.get_contact(uid(SIM)).state)
+
+    def test_the_offer_and_a_booking_in_the_chat(self):
+        self.newcomer(SIM, extra={"synthetic": True})
+        out = self.run_turn("Hoi!", "Zullen we even kort bellen? Om 11:15 kan ik.",
+                            call_offered=True)  # fmt: skip
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["signals"], {"call_offered": True})
+        self.assertEqual(out["version"], "staging")
+        # The skill saw the times the edge offered, and set the offer's status.
+        system = self.transport.calls[-1]["messages"][0]["content"]
+        self.assertIn("2026-12-09T11:15+01:00", system)
+        self.assertEqual(out["get_to_know"]["status"], "offered")
+        self.assertEqual(out["get_to_know"]["call_options"]["minutes"], 10)
+        out = self.run_turn("Ja, 11:15 is goed", "Top, dan bel ik je om 11:15!",
+                            call_at="2026-12-09T11:15+01:00")  # fmt: skip
+        self.assertEqual(out["signals"], {"call_at": "2026-12-09T11:15+01:00"})
+        field = self.staged_field()
+        self.assertEqual(field["status"], "scheduled")
+        self.assertEqual(field["call"], {"at": "2026-12-09T11:15+01:00", "tries": 0})
+        self.assertNotIn("call_options", field)
+        self.assertEqual(self.booking(SIM)["status"], "scheduled")
+        # A synthetic number: booked, never dialled.
+        self.now = datetime.datetime(2026, 12, 9, 10, 15, tzinfo=UTC)
+        self.service.place_due()
+        self.assertEqual(self.twilio.placed, [])
+
+    def test_a_simulated_get_to_know_call_from_its_stage(self):
+        self.transport.replies = [
+            "Hoi, met Rudi!",
+            tv.env("Fijn. Hoe wil je dat ik met je praat, kort en zakelijk of uitgebreid?",
+                   answers={"focus": "More energy for walks with the kids"}),
+            tv.env("Dank je! Ik ga verder op WhatsApp.",
+                   answers={"tone": "Short and to the point"}, get_to_know_done=True),
+        ]  # fmt: skip
+        out = self.service.admin({
+            "action": "simulate_call", "tenant": SLUG, "handle": SIM, "locale": "nl",
+            "start": "get_to_know", "version": "staging",
+            "texts": ["Hallo", "Meer energie om met de kinderen te wandelen", "Kort graag"],
+        })  # fmt: skip
+        self.assertTrue(out["ok"], out)
+        self.assertEqual((out["kind"], out["start"], out["version"]),
+                         ("get_to_know", "get_to_know", "staging"))  # fmt: skip
+        stages = [t["stage"] for t in out["turns"]]
+        self.assertEqual(stages[0], "get_to_know")
+        self.assertEqual(stages[-1], "concluded")
+        self.assertTrue(out["hung_up"])
+        self.assertEqual(out["get_to_know"]["answers"],
+                         {"focus": "More energy for walks with the kids",
+                          "tone": "Short and to the point"})  # fmt: skip
+        self.assertEqual(self.twilio.placed, [])
+        # The call was told its length: the skill's call_minutes.
+        system = self.transport.calls[0]["messages"][0]["content"]
+        self.assertIn("10", system)
+
+    def test_a_get_to_know_call_needs_the_skill(self):
+        out = self.service.admin({"action": "simulate_call", "tenant": SLUG, "handle": SIM,
+                                  "start": "get_to_know", "texts": []})  # fmt: skip
+        self.assertEqual(out["error"], "bad_start")  # live Healthiest has no get-to-know yet
+        out = self.service.admin({"action": "simulate_call", "tenant": SLUG, "handle": SIM,
+                                  "start": "goal", "kind": "get_to_know", "texts": []})  # fmt: skip
+        self.assertEqual(out["error"], "bad_start")
+
+
 if __name__ == "__main__":
     unittest.main()

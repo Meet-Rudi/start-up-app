@@ -442,10 +442,14 @@ class TurnResult:
     # updated | unchanged | skipped | failed | timeout; and the error type when it failed.
     memory: str = ""
     memory_error: str = ""
+    # The turn's signals as the model gave them (masked text): simulate returns them; never
+    # logged, like the reply.
+    signals: dict[str, Any] = dataclasses.field(default_factory=dict)
 
     def log_fields(self) -> dict[str, Any]:
         out = dataclasses.asdict(self)
         out.pop("reply")
+        out.pop("signals")
         return {k: v for k, v in out.items() if v not in ("", None)}
 
 
@@ -992,6 +996,7 @@ class EdgeService:
             )  # fmt: skip
 
         settings = rt.settings
+        result.signals = copy.deepcopy(dict(o.signals or {}))
         lang = o.lang if o.lang in settings.locales else None
         record = self._record_escalation(rt, contact, detection, turn_id, now)
         told, reply = "Rudi's usual reply", o.reply
@@ -2934,6 +2939,7 @@ class AdminService:
             "memory_error": result.memory_error,
             "user_memory": sheet,
             "get_to_know": get_to_know,
+            "signals": result.signals,  # the model's (masked); a synthetic conversation's only
             "version": version,
         }
 

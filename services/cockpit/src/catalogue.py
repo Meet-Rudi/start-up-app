@@ -54,6 +54,7 @@ SKILL_CATEGORY = {
     "check-in-follow-up": "journey",
     "check-in-promise": "journey",
     "short-term-user-memory": "journey",
+    "get-to-know": "journey",
     "acceptable-use": "safety",
     "medical-advice-refusal": "safety",
     "crisis-signposting": "safety",
