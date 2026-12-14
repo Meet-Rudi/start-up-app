@@ -224,13 +224,17 @@ AWS kills a Lambda at 15 minutes. **No instance does work past 13 minutes.**
   policies, persona, style, stage, call, memory, stage_note, budget, channel, language, check_in,
   time), ordered by `order` inside a slot. Safety text goes in `rules` or `policies`, never later.
   `memory` holds what the clone remembers about the person (the short-term user memory).
-- **Reflection:** a skill that declares the hooks `reflect` and `on_reflection` (both or neither)
-  gets every inbound message once more: `reflect` returns the model messages to send (or
-  nothing), the engine makes that one JSON call through the gateway, tagged with the skill's ref,
-  and `on_reflection` turns the answer into memory writes. `timing` "parallel" (default) runs it
-  beside the reply, so the turn waits no longer; "before" lets the same turn's prompt see the
-  result. A reflection that fails or runs out of time never fails the turn
-  (`TurnOutcome.reflection`: updated, unchanged, skipped, failed, timeout).
+- **Reflection (decision #56):** a skill that declares the hooks `reflect` and `on_reflection`
+  (both or neither) reflects on what was said **outside the turn**: `TurnEngine.reflect(memory,
+  history, …)` asks `reflect` for the model messages (or nothing), makes that one JSON call
+  through the gateway, tagged with the skill's ref, and `on_reflection` turns the answer into
+  memory writes. It returns `ReflectionOutcome(memory, status, error, generations)`, status
+  updated, unchanged, skipped or failed; a failure keeps the memory as it was. A turn never
+  reflects and never waits for a reflection: the edge runs it in a background memory job
+  (edge.md §5).
+- **History cap:** a skill's `contribute` may return `history_chars`; the reply then sees the
+  newest history entries that fit in that many characters (the newest one always), within the
+  channel's `max_history`. The smallest cap of all skills wins (`engine.turn.window`).
 - **Composition:** a clone version's `composition` pins `{skill, major}` with optional
   `settings`, `prompt_overrides` and `channels` (narrowing where the skill runs in this clone)
   per skill, plus `channels` and `locales`. The default language comes first.
@@ -255,14 +259,19 @@ pattern, behind the `MemoryStore` seam:
   is live and migrated.
 - **Fast memory:** a pre-built per-conversation snapshot in S3, written by a background skill
   and read by real-time skills in one GET, with no database round trip.
-- **Short-term user memory** (skill `short-term-user-memory`, the Memory pack; decision #53): a
-  bounded fact sheet about the person (field `user_memory` of the conversation state: kind,
-  topic, one sentence, the day noted and, for a passing situation, until when), updated by a
-  reflection on every inbound message and rendered into every reply's prompt. It lives in the
-  conversation's state, so it is stored, mirrored and erased with it; it carries no names
-  (roles only) and, by default, no medical details. Settings: `timing`, `max_facts`, `window`,
-  `categories`, `exclude_medical`, `reflect_channels`, `max_fact_chars`. A clone switches it on
-  by composing the pack; calls read the WhatsApp sheet and do not write it yet.
+- **Short-term user memory** (skill `short-term-user-memory`, the Memory pack; decisions #53,
+  #56): a bounded fact sheet about the person (kind, topic, one sentence, the day noted and, for
+  a passing situation, until when) plus its **hot summary**, the lines a reply's prompt shows,
+  pre-made with absolute dates. On the edge the record is `memory.json` beside the contact
+  (`tenants/{slug}/conversations/{usr}/memory.json`, tenant KMS key, `memory.user_memory`): every
+  turn reads it and shows the hot summary as it is (no model call); the memory job is its one
+  writer, after each chat reply and once after a call. It is derived and rebuildable, not
+  mirrored, and erased with the conversation's folder. It carries no names (roles only) and, by
+  default, no medical details. The reply's own history is capped at `window_chars` (default
+  2000). Settings: `window_chars`, `max_facts`, `window`, `categories`, `exclude_medical`,
+  `reflect_channels` (whatsapp, voice), `max_fact_chars`; `timing` is still accepted and has no
+  effect. A clone switches it on by composing the pack. A version 1 record (in the WhatsApp
+  state, no hot summary) is rendered from its facts and moves to memory.json on the first job.
 - **PlanetScale (Vitess, MySQL 8; decision #46)** is the system of record once live, reached
   only through the tenant guard (§8).
 - Derived stores (snapshots, vectors, summaries) must be rebuildable from the record and covered

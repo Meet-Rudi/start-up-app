@@ -1,9 +1,11 @@
 """
-Live eval of the short-term user memory (decision #53), through the edge's real inbound path.
+Live eval of the short-term user memory (decisions #53, #56), through the edge's real inbound
+path.
 
 A scripted, synthetic conversation goes to the edge admin's `simulate` action (a made-up number
-in the +1000 range, a channel that sends nothing, no alert e-mails), turn by turn, and the
-synthetic person's fact sheet is checked after each turn and at the end:
+in the +1000 range, a channel that sends nothing, no alert e-mails), turn by turn. A synthetic
+run reflects inline (a real one queues the memory job), so the synthetic person's record
+(memory.json: facts and hot summary) is checked after each turn and at the end:
 
   1. facts from the introductory talk are kept, and survive the move from learn to goal
      (the history is cleared there);
@@ -110,11 +112,15 @@ def main(argv: list[str] | None = None) -> int:
         print(
             f"    stage={result.get('stage')} outcome={result.get('outcome')} "
             f"memory={result.get('memory')} {result.get('memory_error') or ''} "
-            f"latency_ms={result.get('latency_ms')} model={result.get('model')}"
+            f"latency_ms={result.get('latency_ms')} memory_ms={result.get('memory_ms')} "
+            f"model={result.get('model')}"
         )
         print(f"    reply: {result.get('reply')}")
         for text in facts_of(sheet):
             print(f"    fact: {text}")
+        hot = sheet.get("hot") if isinstance(sheet, dict) else None
+        for line in hot or []:
+            print(f"    hot: {line.get('line')}")
         facts = " | ".join(facts_of(sheet))
         for pattern in step.get("expect_facts", []):
             if not re.search(pattern, facts, re.IGNORECASE):
