@@ -353,8 +353,8 @@ class CallAttempt:
     turns: int = 0
     error: str = ""  # an error kind or Twilio error code, never content
     synthetic: bool = False
-    # When the call's end was handed to the WhatsApp edge (its "call_ended" job: the follow-up
-    # and the memory learned from the call); "" until then. Handed over once.
+    # When the call's end was handed to the WhatsApp edge (its call_event "ended" job: the
+    # follow-up and the memory learned from the call); "" until then. Handed over once.
     followed_up: str = ""
 
     @property

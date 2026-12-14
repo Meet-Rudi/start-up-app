@@ -9,7 +9,10 @@ MEET_RUDI platform — one tenant's runtime on the edge, built once per warm con
                          tenant runs degraded (S3 under the bucket default, no envelope, so the
                          mirror skips personal columns)
     clone                rudi_tenants.load(slug, identity, S3AssetStore(…)), the version the
-                         identity names; rebuilt when the identity changes
+                         identity names; rebuilt when the identity changes. `get(slug,
+                         version="staging")` (admin simulate / simulate_call, synthetic numbers
+                         only) builds the staging clone, `load(…, version="staging")`, cached
+                         apart: the cache is keyed by (slug, version)
     engine               TurnEngine(clone, gateway, cascade). The cascade is
                          config/ai_endpoints.json filtered to settings.model_endpoints, in that
                          order, with nothing appended (no Groq fallback: a tenant's allow-list is
@@ -38,6 +41,8 @@ DEFAULT_REGION = "eu-central-1"
 DEFAULT_ENDPOINTS_KEY = "config/ai_endpoints.json"
 TIER = "coach"
 SALT_NAME = "pseudonym-salt"
+LIVE, STAGING = "live", "staging"
+VERSIONS = (LIVE, STAGING)  # the clone versions a runtime serves (rudi_tenants.load)
 
 log = logging.getLogger(__name__)
 
@@ -291,21 +296,27 @@ class TenantRuntimes:
         self._load_clone = clone_loader or self._default_clone
         self._make_records = records_factory or self._default_records
         self._make_engine = engine_factory or self._default_engine
-        self._built: dict[str, _Built] = {}
+        self._built: dict[tuple[str, str], _Built] = {}
         self._warned: set[tuple[str, str]] = set()
 
     # ------------------------------------------------------------------------------ public api
-    def get(self, slug: str) -> TenantRuntime:
+    def get(self, slug: str, version: str = LIVE) -> TenantRuntime:
+        """The tenant's runtime. `version` "staging": the clone as rudi_tenants.load builds
+        its staging version (admin simulate and simulate_call, synthetic numbers only); the
+        cache keeps each (slug, version) apart."""
+        if version not in VERSIONS:
+            raise ValueError(f"version must be one of {', '.join(VERSIONS)}")
         settings = self.tenant_config.settings(slug)
         identity = self.tenant_config.identity(slug)
-        built = self._built.get(slug)
+        key = (slug, version)
+        built = self._built.get(key)
         if (
             built is None
             or built.identity != identity
             or built.clone_slug != settings.clone_slug
         ):
-            built = self._build(slug, settings, identity)
-            self._built[slug] = built
+            built = self._build(slug, settings, identity, version)
+            self._built[key] = built
         cascade = self.endpoints.cascade(settings.model_endpoints)
         names = tuple(ep.name for ep in cascade)
         if built.engine is None or names != built.cascade_names:
@@ -336,17 +347,27 @@ class TenantRuntimes:
 
     # ------------------------------------------------------------------------------- building
     def _build(
-        self, slug: str, settings: TenantSettings, identity: TenantIdentity
+        self,
+        slug: str,
+        settings: TenantSettings,
+        identity: TenantIdentity,
+        version: str = LIVE,
     ) -> _Built:
         started = time.monotonic()
         salt = self.salt(identity.tenant_id)
         key_id = self.tenant_key(slug, identity.tenant_id)
-        clone = self._load_clone(slug, identity)
+        # The version is named only when it is not the live one (loaders that know no
+        # versions keep working).
+        if version == LIVE:
+            clone = self._load_clone(slug, identity)
+        else:
+            clone = self._load_clone(slug, identity, version=version)  # type: ignore[call-arg]
         records = self._make_records(slug, identity, salt, key_id)
         log_event(
             log,
             "runtime_built",
             tenant=slug,
+            version=version,
             clone_version=identity.version_id,
             degraded=key_id is None,
             mirror=self.config.mirror,
@@ -386,13 +407,16 @@ class TenantRuntimes:
             self._warned.add((slug, event))
             log_event(log, event, level=logging.WARNING, tenant=slug, degraded=True)
 
-    def _default_clone(self, slug: str, identity: TenantIdentity) -> Any:
+    def _default_clone(
+        self, slug: str, identity: TenantIdentity, version: str = LIVE
+    ) -> Any:
         import rudi_tenants
 
         from ..engine.clone import S3AssetStore
 
+        extra = {} if version == LIVE else {"version": version}
         return rudi_tenants.load(
-            slug, identity, S3AssetStore(self.clients.s3, self.config.bucket)
+            slug, identity, S3AssetStore(self.clients.s3, self.config.bucket), **extra
         )
 
     def _default_records(

@@ -359,7 +359,7 @@ class Booking(unittest.TestCase):
             ("scheduled", "2026-12-09T14:30+01:00", 1),
         )
         second_at = timeline_parse(later["at"])
-        self.assertEqual(self.decide(second_at, later).retry_of, first.name)
+        self.assertEqual(self.decide(second_at, later).retry_of, first.id)
         second = attempt(second_at, outcome="busy")
         calling = dict(later, status="calling", tries=2, attempt=second.name)
         self.assertEqual(

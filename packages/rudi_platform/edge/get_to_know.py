@@ -379,7 +379,8 @@ def decide(
     tries = int(booking.get("tries") or 0)
     if tries >= policy.call_tries:
         return CallDecision(False, "tries_used", kind=GET_TO_KNOW)
-    retry_of = str(booking.get("attempt") or "") if tries else ""
+    last = str(booking.get("attempt") or "")  # {stamp}_{sch_…}: the attempt's id after it
+    retry_of = last.split("_", 1)[1] if tries and "_" in last else ""
     return CallDecision(True, "get_to_know", kind=GET_TO_KNOW, retry_of=retry_of)
 
 
