@@ -368,6 +368,16 @@ button.ob-progress__seg:focus-visible {
   gap: 2px;
   padding-right: 24px;
 }
+/* On a phone, row tiles (step 6's "at the limit") stack one per row at full width, so each
+   label stays on one line; the check sits in the middle of the row. Wider screens keep two. */
+@media (max-width: 479px) {
+  .ob-tiles--2:has(> .ob-tile--row) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ob-tile--row:has(input:checked)::after {
+    top: calc(50% - 10px);
+  }
+}
 /* The flag above the name, the check beside the flag: the name keeps the tile's full width. */
 .ob-tile--lang {
   grid-template-columns: minmax(0, 1fr);
