@@ -294,7 +294,9 @@ Resources:
       Description: Tenant edge - operator actions, direct invoke only.
       Handler: admin.handler
       CodeUri: src/
-      Timeout: 60
+      # 300 s for latency_probe (it stops itself by budget_s, at most 260 s); every other
+      # action ends in seconds.
+      Timeout: 300
       Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
 
   # The cockpit's Enable step (meetrudi-internal-prod-cockpit, role meetrudi-lambda-runner)

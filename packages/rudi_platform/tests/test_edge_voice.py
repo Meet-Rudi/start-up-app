@@ -106,6 +106,7 @@ MODEL_SECRET = "meetrudi/test/fake-model"
 KMS_ARN = "arn:aws:kms:eu-central-1:000000000000:key/test"
 WS_URL = "wss://abc123.execute-api.eu-central-1.amazonaws.com/live"
 STATUS_URL = "https://status.lambda-url.eu-central-1.on.aws/"
+QUEUE = "https://sqs.eu-central-1.amazonaws.com/000000000000/edge-inbound.fifo"
 IDENTITY = TenantIdentity(
     new_id(Cat.TENANT),
     new_id(Cat.CLONE),
@@ -260,6 +261,16 @@ class FakeMail:
         self.sent.append(kw)
 
 
+class FakeQueue:
+    """The WhatsApp edge's inbound queue: a finished call's memory job goes there."""
+
+    def __init__(self) -> None:
+        self.sent: list[dict[str, Any]] = []
+
+    def send_message(self, **kw: Any) -> None:
+        self.sent.append(kw)
+
+
 class FakeDb:
     """Records every statement; the test checks each against the tenant guard."""
 
@@ -317,15 +328,16 @@ NOTHING_NEW = '{"new_information": false, "add": [], "update": [], "remove": []}
 
 
 def is_reflection(messages: list[dict[str, Any]]) -> bool:
-    """The short-term user memory's reflection (Healthiest composes the Memory pack): it runs
-    beside the reply, so a scripted model answers it apart from the reply queue."""
+    """The short-term user memory's reflection (Healthiest composes the Memory pack). It runs in
+    the background memory job (decision #56), never in a turn or a call; a scripted model
+    answers it apart from the reply queue."""
     return bool(messages) and str(messages[0].get("content", "")).startswith("You keep")
 
 
 class Transport:
     """The model: scripted replies ("FAIL" raises); records the endpoint and messages.
-    Reflections of the short-term memory are answered apart (nothing new) and kept in
-    `reflections`."""
+    Reflections of the short-term memory (the memory job's, test_edge_memory.py) are answered
+    apart (nothing new) and kept in `reflections`."""
 
     def __init__(self) -> None:
         self.replies: list[str] = []
@@ -402,10 +414,12 @@ class Harness(unittest.TestCase):
             stage="prod",
             cell="pool",
             bucket=BUCKET,
+            queue_url=QUEUE,
             alert_from="alerts@example.test",
             alert_to="support@example.test",
             mirror=True,
         )
+        self.sqs = FakeQueue()
         clients = AwsClients(
             s3=self.s3, secrets=secrets_client, kms=FakeKms(), ses=self.ses
         )
@@ -449,6 +463,7 @@ class Harness(unittest.TestCase):
             twilio=self.twilio,
             relay=self.relay_out,
             ses=self.ses,
+            sqs=self.sqs,
             database=lambda: self.db,
             records_factory=self.make_records,
             clock=lambda: self.now,

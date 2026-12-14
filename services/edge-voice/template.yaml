@@ -82,6 +82,9 @@ Globals:
         TWILIO_REGION: ie1
         WS_URL: !Sub "wss://${RelayApi}.execute-api.${AWS::Region}.amazonaws.com/live"
         WS_MANAGEMENT_URL: !Sub "https://${RelayApi}.execute-api.${AWS::Region}.amazonaws.com/live"
+        # The WhatsApp edge's FIFO queue: a finished call's words go to its memory job there
+        # (decision #56). Its queue policy already lets the runner role send.
+        INBOUND_QUEUE_URL: !Sub "https://sqs.${AWS::Region}.amazonaws.com/${AWS::AccountId}/meetrudi-tenant-${Stage}-${Cell}-edge-whatsapp-inbound.fifo"
     Tags:
       env: !Ref Stage
       service: edge-voice

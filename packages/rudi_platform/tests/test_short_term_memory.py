@@ -2,8 +2,8 @@
 The short-term user memory skill (rudi_skills.short_term_user_memory) and the check-in promise's
 kept promise (rudi_skills.check_in_promise, `keep_promise`).
 
-The hooks are called directly with the input the Turn Engine gives them; two tests run whole turns
-through the engine with a scripted model. All data is synthetic.
+The hooks are called directly with the input the Turn Engine gives them; the last tests run the
+background reflection and a turn through the engine with a scripted model. All data is synthetic.
 
 Run:  python -m unittest discover -s packages/rudi_platform/tests -v
 """
@@ -43,6 +43,8 @@ from rudi_skills.check_in_promise.skill import Skill as CheckInPromise
 from rudi_skills.short_term_user_memory.skill import (
     FIELD,
     MAX_NEW,
+    NEW_CHARS,
+    NEW_TOTAL_CHARS,
     is_medical,
     load_record,
     parse_answer,
@@ -57,6 +59,7 @@ NOW = datetime.datetime(
     2026, 12, 10, 9, 0, tzinfo=datetime.UTC
 )  # Thursday, 10:00 in Brussels
 TODAY = "2026-12-10"
+NEW = "New in the chat"  # the reflection material's heading of what is new (a call: "New in the call")
 MEMORY = ShortTermMemory(os.path.join(rudi_skills.HERE, "short_term_user_memory"))
 PROMISE = CheckInPromise(os.path.join(rudi_skills.HERE, "check_in_promise"))
 
@@ -123,6 +126,7 @@ def fact(fid: str, kind: str, text: str, noted: str = TODAY, until=None, topic="
 
 
 def record(*facts, through=None, following=None) -> dict[str, Any]:
+    """A version 1 record (no hot summary), as the first release stored it."""
     numbers = [int(f["id"][1:]) for f in facts]
     return {
         "v": 1,
@@ -162,7 +166,7 @@ def merge(reply: str, rec: dict[str, Any] | None = None, **kw: Any) -> SkillResu
 class Manifest(unittest.TestCase):
     def test_the_manifest(self):
         m = MEMORY.manifest
-        self.assertEqual((m.slug, m.version), ("short-term-user-memory", (1, 0, 0)))
+        self.assertEqual((m.slug, m.version), ("short-term-user-memory", (1, 1, 0)))
         self.assertEqual(m.hooks, {"contribute", "reflect", "on_reflection"})
         self.assertEqual(MEMORY.implemented_hooks(), m.hooks)
         self.assertEqual(m.channels, {"whatsapp", "api", "widget", "telegram", "voice"})
@@ -175,13 +179,14 @@ class Manifest(unittest.TestCase):
         self.assertEqual(
             defaults,
             {
-                "timing": "parallel",
+                "timing": "parallel",  # accepted for clones that set it; changes nothing
                 "max_facts": 20,
+                "window_chars": 2000,
                 "window": 8,
                 "categories": ["person", "routine", "preference", "motivation",
                                "obstacle", "progress", "situation", "intent"],
                 "exclude_medical": True,
-                "reflect_channels": ["whatsapp", "api", "widget", "telegram"],
+                "reflect_channels": ["whatsapp", "api", "widget", "telegram", "voice"],
                 "max_fact_chars": 200,
             },
         )  # fmt: skip
@@ -207,8 +212,9 @@ class Render(unittest.TestCase):
         return MEMORY.contribute(req).output["prompt"]
 
     def test_an_empty_sheet_contributes_nothing(self):
+        # Nothing in the prompt; the history cap holds all the same.
         self.assertEqual(MEMORY.contribute(request(MEMORY, "contribute")).output,
-                         {"prompt": []})  # fmt: skip
+                         {"prompt": [], "history_chars": 2000})  # fmt: skip
         expired = record(fact("f1", "situation", "Is on holiday", "2026-12-01",
                               until="2026-12-09"))  # fmt: skip
         self.assertEqual(self.parts(expired), [])
@@ -230,11 +236,12 @@ class Render(unittest.TestCase):
         self.assertEqual(
             facts,
             [
-                '- [person] "Lives with their partner and two teenagers" (noted today)',
-                '- [routine] "Works night shifts three nights a week" (noted yesterday)',
-                '- [situation] "Has a work deadline this week" (noted 3 Dec, until 12 Dec)',
+                '- [person] "Lives with their partner and two teenagers" (noted 10 Dec 2026)',
+                '- [routine] "Works night shifts three nights a week" (noted 9 Dec 2026)',
+                '- [situation] "Has a work deadline this week" (noted 3 Dec 2026, until 12 Dec 2026)',
             ],
-        )  # the expired fact is not shown; kinds in the order of `categories`
+        )  # the expired fact is not shown; kinds in the order of `categories`; absolute days,
+        # because the summary is made ahead and read on later days
         self.assertIn("never mention notes", parts[0]["text"])
 
     def test_a_clone_may_append_hints(self):
@@ -244,7 +251,7 @@ class Render(unittest.TestCase):
         }
         text = self.parts(rec, overrides=hint)[0]["text"]
         self.assertIn("Running facts matter most.", text)
-        self.assertTrue(text.rstrip().endswith("(noted today)"))
+        self.assertTrue(text.rstrip().endswith("(noted 10 Dec 2026)"))
 
     def test_a_medical_fact_on_file_is_not_shown(self):
         rec = record(
@@ -261,6 +268,26 @@ class Render(unittest.TestCase):
         rec = record(fact("f1", "routine", "Works night shifts"))
         self.assertEqual(len(self.parts(rec, channel="voice")), 1)
 
+    def test_the_stored_hot_summary_is_shown_as_it_is(self):
+        # A version 2 record carries its summary made ahead: shown without remaking it (here it
+        # differs from its facts on purpose), a line past its `until` left out.
+        rec = {**record(fact("f1", "routine", "Works night shifts")), "v": 2,
+               "hot": [{"line": '- [routine] "Made ahead"', "until": None},
+                       {"line": '- [situation] "Over"', "until": "2026-12-09"},
+                       {"line": '- [situation] "Holds today"', "until": TODAY}]}  # fmt: skip
+        facts = [ln for ln in self.parts(rec)[0]["text"].splitlines() if ln.startswith("- [")]
+        self.assertEqual(facts, ['- [routine] "Made ahead"', '- [situation] "Holds today"'])
+        # An empty summary (everything forgotten) shows nothing, also with facts on file.
+        self.assertEqual(self.parts({**rec, "hot": []}), [])
+
+    def test_the_history_cap_is_a_setting(self):
+        out = MEMORY.contribute(request(MEMORY, "contribute",
+                                        settings={"window_chars": 500})).output  # fmt: skip
+        self.assertEqual(out["history_chars"], 500)
+        off = MEMORY.contribute(request(MEMORY, "contribute",
+                                        settings={"window_chars": 0})).output  # fmt: skip
+        self.assertNotIn("history_chars", off)  # 0: the channel's own history length
+
 
 # ------------------------------------------------------------------------------------- reflect
 class Reflect(unittest.TestCase):
@@ -269,7 +296,9 @@ class Reflect(unittest.TestCase):
         return MEMORY.reflect(request(MEMORY, "reflect", **kw)).output
 
     def test_skips(self):
-        self.assertEqual(self.plan(channel="voice"), {})  # not in reflect_channels
+        self.assertEqual(  # not in reflect_channels
+            self.plan(channel="voice", settings={"reflect_channels": ["whatsapp"]}), {}
+        )
         self.assertEqual(
             self.plan(channel="api", settings={"reflect_channels": ["whatsapp"]}), {}
         )
@@ -311,20 +340,19 @@ class Reflect(unittest.TestCase):
         out = self.plan(history=later, text="I work nights")
         self.assertIn("ABCD-EFGH", out["messages"][1]["content"])
 
-    def test_this_turns_message_always_counts(self):
-        done = record(through=at(0))  # e.g. a retried turn
-        self.assertTrue(self.plan(memory={FIELD: done}))
+    def test_a_message_reflected_on_is_not_read_again(self):
+        done = record(through=at(0))  # e.g. a memory job delivered twice
+        self.assertEqual(self.plan(memory={FIELD: done}), {})
 
     def test_the_request(self):
         out = self.plan(
             memory={FIELD: record(fact("f1", "routine", "Works night shifts"))}
         )
-        self.assertEqual(
-            (out["timing"], out["max_tokens"], out["budget_s"]),
-            ("parallel", 1200, 15.0),
-        )
-        self.assertEqual(self.plan(channel="api")["budget_s"], 8.0)
-        self.assertEqual(self.plan(settings={"timing": "before"})["timing"], "before")
+        # In the background: the same budget on every channel, no timing.
+        self.assertEqual((out["max_tokens"], out["budget_s"]), (1600, 40.0))
+        self.assertNotIn("timing", out)
+        self.assertEqual(self.plan(channel="api")["budget_s"], 40.0)
+        self.assertEqual(self.plan(settings={"timing": "before"}), self.plan())
         system, user = out["messages"]
         self.assertEqual((system["role"], user["role"]), ("system", "user"))
         s = system["content"]
@@ -358,7 +386,7 @@ class Reflect(unittest.TestCase):
                          through=at(25))  # fmt: skip
         user = self.plan(memory={FIELD: on_file})["messages"][1]["content"]
         self.assertIn('{"id": "f1", "kind": "routine"', user)
-        before, new = user.split("New messages")
+        before, new = user.split(NEW)
         # Rudi's question is the context that makes "around 1am" mean something.
         self.assertIn("Rudi: When do you usually go to bed after a shift?", before)
         self.assertIn("Person: I work night shifts and sleep badly", before)
@@ -379,32 +407,47 @@ class Reflect(unittest.TestCase):
     def test_every_unreflected_message_is_read(self):
         # Nothing reflected on yet (the memory was just switched on): the whole intro talk is new.
         user = self.plan()["messages"][1]["content"]
-        new = user.split("New messages")[1]
+        new = user.split(NEW)[1]
         self.assertIn("Person: I work night shifts and sleep badly", new)
         self.assertIn("Rudi: When do you usually go to bed", new)
         self.assertIn("Person: around 1am", new)
-        self.assertIn("Rudi: Hi, I'm Rudi!", user.split("New messages")[0])
+        self.assertIn("Rudi: Hi, I'm Rudi!", user.split(NEW)[0])
 
-    def test_at_most_the_last_six(self):
+    def test_at_most_max_new_messages(self):
+        # A long call's worth: the newest MAX_NEW of the person's messages are new.
+        extra = 3
         history = []
-        for n in range(9):
+        for n in range(MAX_NEW + extra):
             history += [
-                {
-                    "role": "assistant",
-                    "content": f"question {n}",
-                    "at": at(100 - 10 * n),
-                },
-                {"role": "user", "content": f"answer {n}", "at": at(95 - 10 * n)},
-            ]
+                {"role": "assistant", "content": f"question {n}", "at": at(1000 - 10 * n)},
+                {"role": "user", "content": f"answer {n}", "at": at(995 - 10 * n)},
+            ]  # fmt: skip
         user = self.plan(history=history)["messages"][1]["content"]
-        before, new = user.split("New messages")
+        before, new = user.split(NEW)
         self.assertEqual(new.count("Person: answer"), MAX_NEW)
-        self.assertIn("Person: answer 2", before)
-        self.assertNotIn("answer 2", new)
+        self.assertIn(f"Person: answer {extra - 1}", before)
+        self.assertNotIn(f"answer {extra - 1}\n", new)
+
+    def test_at_most_new_total_chars(self):
+        # Long messages: the newest that fit in NEW_TOTAL_CHARS (each counted up to NEW_CHARS).
+        fit = NEW_TOTAL_CHARS // NEW_CHARS
+        history = [
+            {"role": "user", "content": f"long {n} " + "word " * 600, "at": at(100 - n)}
+            for n in range(fit + 2)
+        ]
+        new = self.plan(history=history)["messages"][1]["content"].split(NEW)[1]
+        self.assertEqual(new.count("Person: long"), fit)
+        self.assertIn(f"Person: long {fit + 1} ", new)
+        self.assertNotIn("Person: long 1 ", new)
 
     def test_without_history_this_message_alone(self):
         out = MEMORY.reflect(request(MEMORY, "reflect", text="I cycle to work")).output
         self.assertIn("Person: I cycle to work", out["messages"][1]["content"])
+
+    def test_a_call_is_material_as_a_whole(self):
+        user = self.plan(channel="voice")["messages"][1]["content"]
+        self.assertIn("New in the call", user)
+        self.assertNotIn(NEW, user)
 
     def test_time_markers_place_older_messages(self):
         history = [
@@ -438,7 +481,14 @@ class Merge(unittest.TestCase):
                      topic="deadline"),
             ],
         )  # fmt: skip
-        self.assertEqual((rec["v"], rec["next"], rec["through"]), (1, 3, at(0)))
+        self.assertEqual((rec["v"], rec["next"], rec["through"]), (2, 3, at(0)))
+        # The hot summary is made with the facts, ready for the next turns.
+        self.assertEqual(
+            [h["line"] for h in rec["hot"]],
+            ['- [routine] "Goes to bed around 1am after a night shift" (noted 10 Dec 2026)',
+             '- [situation] "Has a deadline at work" (noted 10 Dec 2026, until 11 Dec 2026)'],
+        )  # fmt: skip
+        self.assertEqual([h["until"] for h in rec["hot"]], [None, "2026-12-11"])
         json.dumps(rec)  # stored as JSON
 
     def test_update_and_remove(self):
@@ -601,7 +651,7 @@ class Merge(unittest.TestCase):
             request(MEMORY, "reflect", memory={FIELD: written}, history=history,
                     now=NOW + datetime.timedelta(minutes=5))
         ).output  # fmt: skip
-        new = plan["messages"][1]["content"].split("New messages")[1]
+        new = plan["messages"][1]["content"].split(NEW)[1]
         self.assertIn("I also nap at 3pm", new)
         self.assertNotIn("around 1am", new)
 
@@ -609,13 +659,23 @@ class Merge(unittest.TestCase):
         out = self.merge(answer(new=False))
         self.assertEqual(out.output, {"changed": False})
         self.assertEqual(
-            reflected(out), {"v": 1, "facts": [], "next": 1, "through": at(0)}
+            reflected(out),
+            {"v": 2, "facts": [], "next": 1, "through": at(0), "hot": []},
         )
 
-    def test_not_on_voice(self):
-        out = self.merge(answer(add=[{"kind": "routine", "topic": "t", "text": "Runs"}]),
-                         channel="voice")  # fmt: skip
-        self.assertEqual((out.output, out.memory_writes), ({"changed": False}, ()))
+    def test_a_call_writes_too_unless_switched_off(self):
+        add = answer(add=[{"kind": "routine", "topic": "t", "text": "Runs"}])
+        self.assertEqual(texts(reflected(self.merge(add, channel="voice"))), ["Runs"])
+        off = self.merge(add, channel="voice", settings={"reflect_channels": ["whatsapp"]})
+        self.assertEqual((off.output, off.memory_writes), ({"changed": False}, ()))
+
+    def test_a_version_1_record_is_carried_over(self):
+        # The first release's record (no hot summary) merges into a version 2 one.
+        rec = record(fact("f1", "routine", "Works night shifts", "2026-12-01"), through=at(25))
+        out = reflected(self.merge(answer(new=False), rec))
+        self.assertEqual((out["v"], texts(out)), (2, ["Works night shifts"]))
+        self.assertEqual([h["line"] for h in out["hot"]],
+                         ['- [routine] "Works night shifts" (noted 1 Dec 2026)'])  # fmt: skip
 
     def test_a_damaged_record_is_repaired(self):
         self.assertEqual(load_record("not json")["facts"], [])
@@ -770,8 +830,9 @@ class Transport:
 
 
 class ThroughTheEngine(unittest.TestCase):
-    """CM's clone with the Memory pack added (a test version; CM's own clone has no memory),
-    the reflection "before" the reply so the scripted model answers in a fixed order."""
+    """CM's clone with the Memory pack added (a test version; CM's own clone has no memory). Its
+    old `timing` setting still composes. The reflection runs on its own (TurnEngine.reflect, as
+    the edge's memory job runs it); a turn makes one model call, the reply."""
 
     def setUp(self):
         store = InMemoryRegistryStore()
@@ -797,34 +858,71 @@ class ThroughTheEngine(unittest.TestCase):
         )
         self.engine = TurnEngine(clone, gateway, [ENDPOINT])
 
-    def test_the_reply_sees_what_was_just_learned(self):
-        state = ConversationState(stage="goal", session=1, history=chat()[:-1])
-        self.transport.replies += [
+    def reply(self, text: str = "Thanks!", **signals: Any) -> str:
+        return json.dumps({"reply": text, "signals": signals})
+
+    def test_reflected_after_the_reply_and_seen_by_the_next_one(self):
+        self.transport.replies.append(
             answer(add=[{"kind": "routine", "topic": "bedtime",
-                         "text": "Goes to bed around 1am after a night shift"}]),
-            json.dumps({"reply": "Thanks!", "signals": {"goal_status": "unclear"}}),
-        ]  # fmt: skip
-        o = self.engine.turn(state, "around 1am", vault=AliasVault(), now=NOW, tz=BRU)
-        self.assertEqual(o.reflection, "updated")
-        reflect_call, reply_call = self.transport.calls
-        self.assertIn("You keep Rudi's notes", reflect_call[0]["content"])
-        self.assertIn('"Goes to bed around 1am after a night shift" (noted today)',
-                      reply_call[0]["content"])  # fmt: skip
-        sheet = o.state.memory[FIELD]
+                         "text": "Goes to bed around 1am after a night shift"}])
+        )  # fmt: skip
+        done = self.engine.reflect({}, chat(), channel="whatsapp", tz=BRU, now=NOW)
+        self.assertEqual((done.status, done.error, len(done.generations)), ("updated", "", 1))
+        self.assertIn("You keep Rudi's notes", self.transport.calls[0][0]["content"])
+        sheet = done.memory[FIELD]
         self.assertEqual(texts(sheet), ["Goes to bed around 1am after a night shift"])
         self.assertEqual(sheet["through"], at(0))
 
+        # The next message: one model call, the reply, with the summary made ahead.
+        self.transport.calls.clear()
+        self.transport.replies.append(self.reply(goal_status="unclear"))
+        state = ConversationState(stage="goal", session=1, history=chat(), memory=done.memory)
+        later = NOW + datetime.timedelta(minutes=2)
+        o = self.engine.turn(state, "I nap at 3pm", vault=AliasVault(), now=later, tz=BRU)
+        self.assertEqual(len(self.transport.calls), 1)
+        self.assertIn('"Goes to bed around 1am after a night shift" (noted 10 Dec 2026)',
+                      self.transport.calls[0][0]["content"])  # fmt: skip
+        self.assertEqual(o.state.memory[FIELD], sheet)  # a turn never writes the memory
+
+        # Reflecting on the same messages again changes nothing (a job delivered twice).
+        again = self.engine.reflect(done.memory, chat(), channel="whatsapp", tz=BRU, now=NOW)
+        self.assertEqual((again.status, again.memory), ("skipped", done.memory))
+
+    def test_a_failed_reflection_keeps_the_memory(self):
+        before = {FIELD: record(fact("f1", "routine", "Works night shifts"))}
+        self.transport.replies.append("not json at all")
+        out = self.engine.reflect(before, chat(), channel="whatsapp", tz=BRU, now=NOW)
+        self.assertEqual(out.status, "unchanged")
+        self.assertEqual(out.memory, before)
+
     def test_the_intro_talk_survives_the_move_to_goal_setting(self):
-        state = ConversationState(stage="learn", session=1, history=chat()[:-1])
-        self.transport.replies += [
-            answer(add=[{"kind": "intent", "topic": "sleep",
-                         "text": "Wants help sleeping better around night shifts"}]),
-            json.dumps({"reply": "Let's start!", "signals": {"want_to_try": True}}),
-        ]  # fmt: skip
+        memory = {FIELD: record(fact("f1", "intent", "Wants help sleeping better"))}
+        state = ConversationState(stage="learn", session=1, history=chat()[:-1],
+                                  memory=memory)  # fmt: skip
+        self.transport.replies.append(self.reply("Let's start!", want_to_try=True))
         o = self.engine.turn(state, "ok let's try", vault=AliasVault(), now=NOW, tz=BRU)
         self.assertEqual((o.state.stage, o.state.history), ("goal", []))
-        self.assertEqual(texts(o.state.memory[FIELD]),
-                         ["Wants help sleeping better around night shifts"])  # fmt: skip
+        self.assertEqual(texts(o.state.memory[FIELD]), ["Wants help sleeping better"])
+        self.assertEqual(len(self.transport.calls), 1)
+
+    def test_the_reply_sees_the_newest_window_chars_of_the_talk(self):
+        # 30 entries of 150 characters: the channel would show 20, the cap (2000) fewer.
+        history = [
+            {"role": "user" if n % 2 else "assistant",
+             "content": f"{n:02d} " + "x" * 147, "at": at(60 - n)}
+            for n in range(30)
+        ]  # fmt: skip
+        state = ConversationState(stage="goal", session=1, history=history)
+        self.transport.replies.append(self.reply(goal_status="unclear"))
+        self.engine.turn(state, "short", vault=AliasVault(), now=NOW, tz=BRU)
+        shown = self.transport.calls[0][1:]
+        # "short" (5) plus 13 of 150 = 1955 <= 2000; a 14th would pass it.
+        self.assertEqual(len(shown), 14)
+        self.assertTrue(shown[-1]["content"].endswith("short"))
+        self.assertIn("17 xxx", shown[0]["content"])
+        self.assertNotIn("16 xxx", "".join(m["content"] for m in shown))
+        roles = {m["role"] for m in shown}
+        self.assertEqual(roles, {"user", "assistant"})  # both sides, as chat turns
 
 
 if __name__ == "__main__":

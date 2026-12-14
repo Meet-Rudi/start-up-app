@@ -15,6 +15,8 @@ MEET_RUDI platform — one tenant's runtime on the edge, built once per warm con
                          order, with nothing appended (no Groq fallback: a tenant's allow-list is
                          its sub-processor list)
     records              DualWrite(TenantS3Records, PlanetScaleMirror or None): S3 is the record
+    memory               UserMemoryStore: each person's memory.json (the short-term user memory's
+                         record, decision #56), S3 only, under the tenant key
 
 The storage, tenant and driver modules are imported inside the builders, so this module (and the
 edge's tests) load without them. AWS clients are injected; nothing here imports boto3.
@@ -227,6 +229,8 @@ class TenantRuntime:
     engine: Any  # engine.turn.TurnEngine
     records: RecordStore
     kms_key_id: str | None = None
+    # Each person's memory record (memory.user_memory.UserMemoryStore); None: not kept.
+    memory: Any = None
 
     def persona_name(self, persona_key: str = "") -> str:
         return str(self.clone.persona(persona_key or None).name)
@@ -255,6 +259,7 @@ class _Built:
     records: RecordStore
     engine: Any = None
     cascade_names: tuple[str, ...] | None = None
+    memory: Any = None
 
 
 CloneLoader = Callable[[str, TenantIdentity], Any]
@@ -280,6 +285,7 @@ class TenantRuntimes:
         clone_loader: CloneLoader | None = None,
         records_factory: RecordsFactory | None = None,
         engine_factory: Callable[[Any, Any, list[ModelEndpoint]], Any] | None = None,
+        memory_factory: Callable[[str, str | None], Any] | None = None,
     ) -> None:
         self.config = config
         self.clients = clients
@@ -291,6 +297,7 @@ class TenantRuntimes:
         self._load_clone = clone_loader or self._default_clone
         self._make_records = records_factory or self._default_records
         self._make_engine = engine_factory or self._default_engine
+        self._make_memory = memory_factory or self._default_memory
         self._built: dict[str, _Built] = {}
         self._warned: set[tuple[str, str]] = set()
 
@@ -322,6 +329,22 @@ class TenantRuntimes:
             engine=built.engine,
             records=built.records,
             kms_key_id=built.kms_key_id,
+            memory=built.memory,
+        )
+
+    def with_gateway(self, gateway: Any) -> TenantRuntimes:
+        """The same tenants, built afresh, with their model calls going through `gateway` (the
+        latency probe's recording gateway); loaders and factories as this one's."""
+        return TenantRuntimes(
+            self.config,
+            self.clients,
+            self.tenant_config,
+            gateway=gateway,
+            endpoints=self.endpoints,
+            clone_loader=self._load_clone,
+            records_factory=self._make_records,
+            engine_factory=self._make_engine,
+            memory_factory=self._make_memory,
         )
 
     @property
@@ -352,7 +375,15 @@ class TenantRuntimes:
             mirror=self.config.mirror,
             ms=int((time.monotonic() - started) * 1000),
         )
-        return _Built(identity, settings.clone_slug, salt, clone, key_id, records)
+        return _Built(
+            identity,
+            settings.clone_slug,
+            salt,
+            clone,
+            key_id,
+            records,
+            memory=self._make_memory(slug, key_id),
+        )
 
     def salt(self, tenant_id: str) -> bytes:
         name = naming.tenant_secret_path(self.config.stage, tenant_id, SALT_NAME)
@@ -419,6 +450,13 @@ class TenantRuntimes:
                 envelope=envelope,
             )
         return DualWrite(primary, mirror, s3=s3, bucket=bucket, tenant_slug=slug)
+
+    def _default_memory(self, slug: str, key_id: str | None) -> Any:
+        from ..memory.user_memory import UserMemoryStore
+
+        return UserMemoryStore(
+            self.clients.s3, self.config.bucket, slug, kms_key_id=key_id
+        )
 
     @staticmethod
     def _default_engine(clone: Any, gateway: Any, cascade: list[ModelEndpoint]) -> Any:

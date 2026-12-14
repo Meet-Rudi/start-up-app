@@ -26,6 +26,8 @@ _CLIENTS = AwsClients(
     secrets=boto3.client("secretsmanager", config=_CONFIG),
     kms=boto3.client("kms", config=_CONFIG),
     ses=boto3.client("ses", config=_CONFIG),
+    # The memory job goes to the WhatsApp edge's queue (INBOUND_QUEUE_URL) when a call ends.
+    sqs=boto3.client("sqs", config=_CONFIG),
 )
 _SOCKET = boto3.client(
     "apigatewaymanagementapi",
