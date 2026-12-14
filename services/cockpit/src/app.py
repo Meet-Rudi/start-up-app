@@ -142,6 +142,11 @@ LOCKED_NOTE = (
 )
 _UID = re.compile(r"[A-Za-z0-9_\-]{1,80}")
 # A welcome-zone submission's S3 key, kept in the audit trail (ids and paths only).
+def welcome_draft_key(slug: str) -> str:
+    """Where the welcome-zone service keeps a tenant's unsent answers ("Finish later")."""
+    return tenant_s3_key(slug, "onboarding", "draft.json")
+
+
 _SUBMISSION_KEY = re.compile(r"[A-Za-z0-9/_.=:+\-]{1,300}")
 
 
@@ -933,6 +938,17 @@ class Cockpit:
                 ),
                 None,
             )
+        # How far the tenant got in its welcome zone ("Finish later"): steps only, no answer.
+        draft = self.docs.read(welcome_draft_key(t["slug"])) if t.get("request_id") else None
+        out["welcome_draft"] = (
+            {
+                "saved_at": str(draft.get("saved_at") or ""),
+                "current": str(draft.get("current") or ""),
+                "saved": [str(s) for s in draft.get("saved") or []],
+            }
+            if isinstance(draft, dict)
+            else None
+        )
         # What PlanetScale holds for this tenant (backbone.py): its row, case, billing account.
         out["database"] = (
             self.backbone.tenant_view(t, self._can(me, "money.read"))
@@ -1842,6 +1858,39 @@ class Cockpit:
             f"onboarding.access slug={_log_slug(slug)} ok={'true' if ok else 'false'}"
         )
         return ok
+
+    def onboarding_progress(self, slug: str, email: str, draft_key: str) -> dict[str, Any]:
+        """The tenant saved a step of its welcome zone ({"onboarding_progress": ...}, sent
+        asynchronously by the welcome-zone service after it stored the draft in S3). With the
+        right address, the draft's progress goes to the case row. Answers ids and outcome only."""
+        found = self._welcome_tenant(slug, email)
+        if found is None:
+            print(f"onboarding.progress refused slug={_log_slug(slug)}")
+            return {"ok": False}
+        t, _r = found
+        key = str(draft_key or "").strip()
+        if key != welcome_draft_key(t["slug"]):
+            return {"ok": False, "why": "no_draft"}
+        draft = self.docs.read(key)
+        if not isinstance(draft, dict) or draft.get("slug") != t["slug"]:
+            return {"ok": False, "why": "no_draft"}
+        outcome = (
+            self.backbone.write_progress(t, draft)
+            if self.backbone is not None and self.backbone.enabled
+            else "off"
+        )
+        self.audit.add(
+            None,
+            "onboarding.progress",
+            tenant_id=t["id"],
+            target=t["id"],
+            decision={
+                "current": str(draft.get("current") or ""),
+                "saved": [str(s) for s in draft.get("saved") or []][:6],
+                "backbone": outcome,
+            },
+        )
+        return {"ok": True, "backbone": outcome}
 
     def onboarding_complete(
         self, slug: str, email: str, submission: str, submitted_at: str

@@ -243,6 +243,36 @@ class Backbone:
               f"billing={out.get('billing', '-')}")
         return out
 
+    def write_progress(self, t: dict[str, Any], draft: dict[str, Any]) -> str:
+        """A saved welcome-zone step ("Finish later"): the case row's current_step and
+        steps_saved, under the tenant's own guard. Step keys only; never raises."""
+        if not self.enabled:
+            return "off"
+        import backbone_case
+
+        clone = self.clone_of(t["slug"])
+        if not clone:
+            outcome = "no_clone"
+        else:
+            try:
+                backbone_case.write_progress(
+                    self.tenant_write(t["id"]),
+                    t["id"],
+                    clone,
+                    str(draft.get("id") or ""),
+                    str(draft.get("current") or ""),
+                    [str(s) for s in draft.get("saved") or []],
+                )
+                outcome = "written"
+            except ValueError:
+                outcome = "refused"
+            except Exception as e:  # noqa: BLE001 - the S3 draft stands
+                print(f"backbone.progress failed tenant={t['id']} error={error_label(e)}")
+                outcome = "error"
+        self._record("progress", t["id"], {"result": outcome,
+                                           "current_step": str(draft.get("current") or "")})
+        return outcome
+
     def confirm_case(self, t: dict[str, Any], actor_id: str) -> str:
         if not self.enabled:
             return "off"

@@ -202,6 +202,48 @@ CONFIRM_SQL = (
     "WHERE tenant_id = %s AND clone_id = %s AND status = %s"
 )
 
+# "Finish later": how far the tenant got before sending. A new row opens with every other column
+# at its DDL default; an existing row (opened earlier, or already sent) only takes the progress,
+# so its status, choices and confirmation stay as they are.
+PROGRESS_SQL = _upsert_sql(
+    "onboarding_cases",
+    ("id", "tenant_id", "clone_id", "status", "current_step", "steps_saved"),
+    ("current_step", "steps_saved"),
+)
+
+
+def write_progress(
+    db: Any,
+    tenant_id: str,
+    clone_id: str,
+    case_id: str,
+    current_step: str,
+    steps_saved: list[str],
+) -> int:
+    """The welcome zone saved a step (welcome-zone service /save). Bad input raises ValueError
+    before anything is sent; the values are step keys only, never an answer."""
+    if not ids.is_id(tenant_id, Cat.TENANT):
+        raise ValueError("tenant_id: not a ten_ id")
+    if not ids.is_id(clone_id, Cat.CLONE):
+        raise ValueError("clone_id: not a cln_ id")
+    if not ids.is_id(case_id, Cat.ONBOARDING):
+        raise ValueError("case_id: not an onb_ id")
+    if current_step not in STEPS:
+        raise ValueError("current_step: not a step")
+    saved = [s for s in STEPS if s in set(steps_saved)]
+    if len(saved) != len(set(steps_saved)):
+        raise ValueError("steps_saved: an unknown step")
+    if "welcome" not in saved:
+        saved.insert(0, "welcome")
+    steps = _json(saved)
+    return int(
+        db.execute(
+            PROGRESS_SQL,
+            (case_id, tenant_id, clone_id, "open", current_step, steps, current_step, steps),
+        )
+    )
+
+
 # Why a billing row is skipped rather than refused.
 NO_INVOICE_EMAIL = (
     "billing.invoice_email: missing; no billing account is written without it"

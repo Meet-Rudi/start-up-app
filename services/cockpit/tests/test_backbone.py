@@ -426,3 +426,86 @@ class SyncTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FinishLaterTests(unittest.TestCase):
+    """A saved welcome-zone step: the draft in S3 is the record; the case row gets the progress."""
+
+    def setUp(self):
+        self.w = World()
+        self.app = self.w.app
+        self.app.act(self.w.me(self.w.boss), {"action": "request.create_tenant",
+                                              "id": self.w.prospect,
+                                              "slug": "synthetic-clinic",
+                                              "name": "Synthetic Clinic"})
+        self.t = self.app.registry.tenant("synthetic-clinic")
+        self.clone = new_id(Cat.CLONE)
+        self.w.docs.put(tenant_s3_key("synthetic-clinic", "config", "identity.json"),
+                        {"tenant_id": self.t["id"], "clone_id": self.clone})
+        self.key = tenant_s3_key("synthetic-clinic", "onboarding", "draft.json")
+        self.case_id = new_id(Cat.ONBOARDING)
+        self.w.docs.put(self.key, {"id": self.case_id, "slug": "synthetic-clinic",
+                                   "saved_at": "2026-12-14T09:00:00Z", "step": "languages",
+                                   "current": "rhythm",
+                                   "saved": ["welcome", "character", "languages"],
+                                   "draft": {"locales": ["nl"]}})
+        self.writer = FakeDb()
+        wire(self.w, self.writer)
+
+    def progress(self, email=PROSPECT_EMAIL, key=None):
+        return self.app.onboarding_progress("synthetic-clinic", email, key or self.key)
+
+    def test_progress_reaches_the_case_row_under_its_tenant(self):
+        out = self.progress()
+        self.assertEqual(out, {"ok": True, "backbone": "written"})
+        sql, params = self.writer.writes("INSERT INTO onboarding_cases")[-1]
+        self.assertIn("ON DUPLICATE KEY UPDATE current_step = %s, steps_saved = %s", sql)
+        self.assertNotIn("status = %s", sql.split("UPDATE", 1)[1])
+        self.assertEqual(params[:5], (self.case_id, self.t["id"], self.clone, "open", "rhythm"))
+        self.assertEqual(json.loads(params[5]), ["welcome", "character", "languages"])
+        events = [e for e in self.app.audit.recent(1) if e["action_key"] == "onboarding.progress"]
+        self.assertEqual(events[0]["decision"]["current"], "rhythm")
+
+    def test_a_wrong_address_or_key_writes_nothing(self):
+        self.assertEqual(self.progress(email="someone@else.example"), {"ok": False})
+        other = tenant_s3_key("cm", "onboarding", "draft.json")
+        self.assertEqual(self.progress(key=other)["why"], "no_draft")
+        self.assertEqual(self.writer.writes("INSERT INTO onboarding_cases"), [])
+
+    def test_a_bad_step_is_refused_before_sending(self):
+        self.w.docs.put(self.key, {"id": self.case_id, "slug": "synthetic-clinic",
+                                   "current": "billing", "saved": ["welcome"]})
+        self.assertEqual(self.progress()["backbone"], "refused")
+        self.assertEqual(self.writer.writes("INSERT INTO onboarding_cases"), [])
+
+    def test_the_tenant_page_shows_the_steps_only(self):
+        page = self.app.page(self.w.me(self.w.boss), "tenant", {"slug": "synthetic-clinic"})
+        self.assertEqual(page["welcome_draft"]["current"], "rhythm")
+        self.assertEqual(len(page["welcome_draft"]["saved"]), 3)
+        self.assertNotIn("draft", page["welcome_draft"])
+        self.assertNotIn("locales", json.dumps(page["welcome_draft"]))
+
+    def test_direct_invoke(self):
+        real = handler.build
+        handler.build = lambda event: (self.w.accounts, self.app)
+        try:
+            out = handler.handler({"onboarding_progress": {"slug": "synthetic-clinic",
+                                                           "email": PROSPECT_EMAIL,
+                                                           "draft": self.key}}, None)
+        finally:
+            handler.build = real
+        self.assertEqual(out["backbone"], "written")
+
+
+class WriteProgressTests(unittest.TestCase):
+    def test_welcome_is_always_saved_and_order_is_the_steps(self):
+        import backbone_case
+
+        tid, clone, case = new_id(Cat.TENANT), new_id(Cat.CLONE), new_id(Cat.ONBOARDING)
+        db = FakeDb()
+        guard = backbone.TenantBound(db, tid)
+        backbone_case.write_progress(guard, tid, clone, case, "voice", ["rhythm", "character"])
+        self.assertEqual(json.loads(db.calls[0][1][5]), ["welcome", "character", "rhythm"])
+        for bad in (("nowhere", ["welcome"]), ("voice", ["welcome", "billing"])):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                backbone_case.write_progress(guard, tid, clone, case, *bad)

@@ -363,6 +363,22 @@ def onboarding_complete(params: dict[str, Any]) -> dict[str, Any]:
         return {"ok": False, "error": type(e).__name__}
 
 
+def onboarding_progress(params: dict[str, Any]) -> dict[str, Any]:
+    """{"onboarding_progress": {"slug", "email", "draft"}} from the welcome zone's Lambda after a
+    saved step (app.Cockpit.onboarding_progress). Direct invoke only, sent asynchronously, like
+    onboarding_complete. Answers ids and outcome only; the address is never logged."""
+    try:
+        _accounts, cockpit = build({})
+        return cockpit.onboarding_progress(
+            str(params.get("slug", "")),
+            str(params.get("email", "")),
+            str(params.get("draft", "")),
+        )
+    except Exception as e:  # noqa: BLE001 - an async save: the S3 draft stands
+        print(f"onboarding.progress_invoke failed error={type(e).__name__}")
+        return {"ok": False, "error": type(e).__name__}
+
+
 def enable_auto(params: dict[str, Any]) -> dict[str, Any]:
     """{"enable_auto": {"slug", "submission"}}: the Enable step's automatic run, started by this
     function for itself after a welcome-zone send with Automate on (app.Cockpit.onboarding_
@@ -468,6 +484,10 @@ def handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         event.get("onboarding_complete"), dict
     ):
         return onboarding_complete(event["onboarding_complete"])
+    if "requestContext" not in event and isinstance(
+        event.get("onboarding_progress"), dict
+    ):
+        return onboarding_progress(event["onboarding_progress"])
     if "requestContext" not in event and isinstance(event.get("enable_auto"), dict):
         return enable_auto(event["enable_auto"])
     out = _route(event)
