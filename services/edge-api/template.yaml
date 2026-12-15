@@ -1,0 +1,110 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Transform: AWS::Serverless-2016-10-31
+Description: >
+  MEET_RUDI tenant edge, chat API (docs/platform/edge-api.md, decision #60). One Function URL,
+  meetrudi-tenant-{stage}-{cell}-edge-api: POST /v1/{tenant}/messages with the tenant's JWT for a
+  signed-in person; the reply is returned. CORS is per tenant, in code (its api.json). Memory
+  jobs go on the edge-whatsapp queue. Runs the edge layer of
+  meetrudi-tenant-prod-pool-edge-whatsapp (deploy that first) and the console-made
+  meetrudi-lambda-runner role; no IAM resources here.
+
+Parameters:
+  Stage:
+    Type: String
+    Default: prod
+    AllowedValues: [dev, prod]
+  Cell:
+    Type: String
+    Default: pool
+    AllowedPattern: "^(pool|d-[a-z0-9]{1,10})$"
+  Release:
+    Type: String
+    Default: ""
+  EdgeStack:
+    Type: String
+    Default: meetrudi-tenant-prod-pool-edge-whatsapp
+  EdgeLayerArn:
+    Type: String
+    AllowedPattern: "^arn:aws:lambda:[a-z0-9-]+:[0-9]{12}:layer:meetrudi-tenant-[a-z0-9-]+-edge:[0-9]+$"
+  DbHost:
+    Type: String
+    Default: ""
+  DbPort:
+    Type: String
+    Default: "3306"
+  DbName:
+    Type: String
+    Default: ""
+  AlertMailFrom:
+    Type: String
+    Default: support@meetrudi.eu
+  AlertMailTo:
+    Type: String
+    Default: support@meetrudi.eu
+  LogLevel:
+    Type: String
+    Default: INFO
+    AllowedValues: [DEBUG, INFO, WARNING, ERROR]
+
+Resources:
+
+  ApiLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/meetrudi-tenant-${Stage}-${Cell}-edge-api"
+      RetentionInDays: 30
+      Tags:
+        - {Key: env, Value: !Ref Stage}
+        - {Key: service, Value: edge-api}
+        - {Key: cost-center, Value: tenant-pool}
+
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    DependsOn: ApiLogGroup
+    Properties:
+      FunctionName: !Sub "meetrudi-tenant-${Stage}-${Cell}-edge-api"
+      Description: Tenant edge - the chat API (tenant JWT, reply in the response).
+      Runtime: python3.12
+      Architectures: [x86_64]
+      Handler: api.handler
+      CodeUri: src/
+      # A turn is a model call (seconds); the API promises a reply within 8 s, 25 s is the cap.
+      Timeout: 25
+      MemorySize: 512
+      # No reserved concurrency: the account's quota is 10, all of it unreserved (USER-TODO #1).
+      Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
+      Layers:
+        - !Ref EdgeLayerArn
+      FunctionUrlConfig:
+        AuthType: NONE  # the tenant's JWT, checked in code, is the credential
+      Environment:
+        Variables:
+          STAGE: !Ref Stage
+          CELL: !Ref Cell
+          RELEASE: !Ref Release
+          DATA_BUCKET: !Sub "meetrudi-ai-data-${AWS::AccountId}"
+          INBOUND_QUEUE_URL:
+            Fn::ImportValue: !Sub "${EdgeStack}-InboundQueueUrl"
+          TWILIO_SECRET: meetrudi/whatsapp/twilio
+          WEBHOOK_URL: ""
+          DB_SECRET: meetrudi/planetscale-backbone/primary-main-write
+          DB_HOST: !Ref DbHost
+          DB_PORT: !Ref DbPort
+          DB_NAME: !Ref DbName
+          AI_ENDPOINTS_KEY: config/ai_endpoints.json
+          ALERT_MAIL_FROM: !Ref AlertMailFrom
+          ALERT_MAIL_TO: !Ref AlertMailTo
+          # The web conversation is S3 only in v1 (edge-api.md §3).
+          MIRROR: "off"
+          LOG_LEVEL: !Ref LogLevel
+      Tags:
+        env: !Ref Stage
+        service: edge-api
+        cost-center: tenant-pool
+
+Outputs:
+  ApiUrl:
+    Description: The chat API's base; a tenant's endpoint is {ApiUrl}v1/{tenant}/messages.
+    Value: !GetAtt ApiFunctionUrl.FunctionUrl
+  FunctionName:
+    Value: !Ref ApiFunction

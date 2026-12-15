@@ -42,7 +42,8 @@ USER_MEMORY = "user_memory"  # the short-term user memory skill's memory field
 MEMORY_CONTEXT = 8  # earlier entries sent with a chat message as context
 MAX_ENTRIES = 120  # entries one job carries (a long call's), newest kept
 MAX_ENTRY_CHARS = 4000  # per entry, as the engine's MAX_INPUT_CHARS
-CHANNELS = ("whatsapp", "voice")
+WEB = "web"  # the chat API (edge-api.md): the job finds the person's web conversation
+CHANNELS = ("whatsapp", "voice", WEB)
 
 log = logging.getLogger(__name__)
 
@@ -192,7 +193,8 @@ def _run(
     outcome = rt.engine.reflect(
         memory,
         clean_entries(body.get("entries")),
-        channel=channel,
+        # The web is a text chat: it reflects as the clone's chat (WhatsApp) variant does.
+        channel="whatsapp" if channel == WEB else channel,
         locale=str(body.get("locale") or contact.locale or ""),
         tz=str(body.get("tz") or contact.timezone or rt.settings.timezone or ""),
         now=now,
