@@ -74,7 +74,11 @@ SIMULATED_PREFIXES = ("+1000", "+999")  # numbers no person has (edge.service's)
 
 KIND_ERASURE = "erasure"  # a person's right to erasure
 KIND_SYNTHETIC = "synthetic"  # a made-up conversation of the edge's simulate
-KINDS = (KIND_ERASURE, KIND_SYNTHETIC)
+KIND_TESTER = "tester"  # a tester's conversation, started from the tenant console
+KINDS = (KIND_ERASURE, KIND_SYNTHETIC, KIND_TESTER)
+# contact.extra["tester"] = {"since": ISO, "via": "console", "by": hash}: set by the edge admin's
+# start_test on the contact it creates, never on a participant who was already there.
+TESTER = "tester"
 VIA = ("api", "console", "operator")  # ops_erasures.requested_via
 
 REQUESTED, RUNNING, DONE, FAILED = "requested", "running", "done", "failed"
@@ -265,6 +269,23 @@ def is_synthetic(contact: Any) -> bool:
     return contact.extra.get("synthetic") is True and str(contact.handle).startswith(
         SIMULATED_PREFIXES
     )
+
+
+def is_tester(contact: Any) -> bool:
+    """A tester's conversation: the tenant console started it (contact.extra["tester"])."""
+    extra = contact.extra if isinstance(contact.extra, Mapping) else {}
+    return isinstance(extra.get(TESTER), Mapping)
+
+
+def tester_since(contact: Any) -> datetime.datetime | None:
+    """When the console started this tester's conversation (UTC); None when the contact is no
+    tester's or the marker's time cannot be read."""
+    if not is_tester(contact):
+        return None
+    try:
+        return _naive_utc(str(contact.extra[TESTER].get("since") or ""))
+    except ValueError:
+        return None
 
 
 def delete_keys(s3: Any, bucket: str, keys: Sequence[str]) -> dict[str, Any]:

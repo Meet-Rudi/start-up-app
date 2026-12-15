@@ -57,6 +57,21 @@ aws lambda invoke --function-name meetrudi-internal-prod-janitor ^
 type %TEMP%\janitor.json
 ```
 
+Erase a tenant's testers (people started from the tenant console's Testing page; real people,
+so `confirm` repeats the tenant's slug). Count first with `dry_run`, then run it without; with
+`started_before`, only testers started before that time:
+
+```cmd
+aws lambda invoke --function-name meetrudi-internal-prod-janitor ^
+  --cli-binary-format raw-in-base64-out --payload "{\"action\":\"sweep_testers\",\"tenant\":\"healthiest\",\"confirm\":\"healthiest\",\"started_before\":\"2027-01-01T00:00:00Z\",\"dry_run\":true}" ^
+  --region eu-central-1 --profile rudi-deployer %TEMP%\janitor.json
+type %TEMP%\janitor.json
+aws lambda invoke --function-name meetrudi-internal-prod-janitor ^
+  --cli-binary-format raw-in-base64-out --payload "{\"action\":\"sweep_testers\",\"tenant\":\"healthiest\",\"confirm\":\"healthiest\",\"started_before\":\"2027-01-01T00:00:00Z\",\"limit\":25}" ^
+  --region eu-central-1 --profile rudi-deployer %TEMP%\janitor.json
+type %TEMP%\janitor.json
+```
+
 A request and its receipt, later:
 
 ```cmd

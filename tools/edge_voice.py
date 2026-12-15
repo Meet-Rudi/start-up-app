@@ -93,6 +93,16 @@ def _module(slug: str) -> None:
         raise ToolError(f"{slug!r} is not a tenant in packages/rudi_tenants") from e
 
 
+def booked_calls(slug: str) -> bool:
+    """Whether the clone books calls of its own, which weekly_max does not limit: its
+    get-to-know skill offers a call (the edge's own reading of the module, as the cockpit's
+    Enable step gets it)."""
+    from rudi_platform.edge.service import _clone_facts
+
+    facts = _clone_facts(slug).get("get_to_know")
+    return isinstance(facts, dict) and facts.get("offer_call") is True
+
+
 # ------------------------------------------------------------------------------------ changing
 def parse_window(value: str) -> tuple[str, str]:
     start, sep, end = value.partition("-")
@@ -165,7 +175,7 @@ def change_voice(
             new = voice_from_dict(voice_to_dict(new))
         except SettingsError as e:
             raise ToolError("refused: " + "; ".join(e.problems)) from e
-        problems = voice_problems(new, locales)
+        problems = voice_problems(new, locales, booked_calls=booked_calls(slug))
         if problems:
             raise ToolError("refused, calls would not work: " + "; ".join(problems))
         doc.clear()
@@ -182,6 +192,7 @@ def _print_change(old: VoiceSettings | None, new: VoiceSettings) -> None:
     changed = [k for k in after if before.get(k) != after[k]]
     print("changed  :", ", ".join(changed) if changed else "nothing (already so)")
     print("calls    :", "ON" if new.enabled else "off")
+    print("check-ins:", f"up to {new.weekly_max} a week" if new.weekly_max else "off")
 
 
 # ------------------------------------------------------------------------------------ commands
@@ -201,10 +212,16 @@ def cmd_show(args: argparse.Namespace, docs: Docs, cfn: Any = None) -> None:
             print("           NOT USABLE (calls are off):", "; ".join(e.problems))
     print(json.dumps(data, indent=2, ensure_ascii=False))
     if usable is not None:
-        problems = voice_problems(usable, locales)
+        booked = booked_calls(slug)
+        problems = voice_problems(usable, locales, booked_calls=booked)
         print("languages:", ", ".join(locales))
         print("ready    :", "yes" if not problems else "no: " + "; ".join(problems))
         print("calls    :", "ON" if usable.enabled else "off")
+        print(
+            "check-ins:",
+            f"up to {usable.weekly_max} a week" if usable.weekly_max else "off",
+        )
+        print("get-to-know call:", "offered" if booked else "not offered by the clone")
     if cfn is not None:
         try:
             status = cfn.describe_stacks(StackName=STACK)["Stacks"][0]["StackStatus"]
@@ -251,7 +268,10 @@ def _parser() -> argparse.ArgumentParser:
         "--days", help="days a call may be planned, e.g. mon,tue,wed,thu,fri"
     )
     s.add_argument(
-        "--weekly-max", dest="weekly_max", type=int, help="calls a week, 0-3"
+        "--weekly-max",
+        dest="weekly_max",
+        type=int,
+        help="check-in calls a week, 0-3; 0 = check-ins off (booked get-to-know calls only)",
     )
     s.add_argument(
         "--max-minutes", dest="max_minutes", type=int, help="call length, 2-15"

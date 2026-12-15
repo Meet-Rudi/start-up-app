@@ -1,5 +1,5 @@
 """
-The short-term user memory on the edge (decision #56; docs/platform/edge.md §5) and the latency
+The short-term user memory on the edge (decision #56; docs/platform/edge.md Â§5) and the latency
 probe (edge/latency_probe.py).
 
 A turn reads the person's hot memory (memory.json) and makes no memory call of its own. What was
@@ -229,6 +229,39 @@ class ChatMemory(wa.Harness):
         self.assertIn('"Works night shifts"', self.transport.calls[0][0]["content"])
         self.assertEqual(self.stored(), stored)  # the turn left memory.json alone
         self.assertNotIn("user_memory", self.contact().state)  # and kept no copy of it
+
+    def test_audit_stamps_on_the_job_and_the_turn(self):
+        """The job carries when it was queued and logs its wait, start and write; each turn
+        logs how long its hot read took and how old the record is (its "through")."""
+        first = self.write(FIRST)
+        self.assertIsNotNone(first.memory_read_ms)
+        self.assertIsNone(first.memory_age_s)  # no record yet
+        body = self.jobs()[0]
+        queued = timeline.parse(body["queued_at"])
+        self.assertEqual(queued, self.now)
+        self.transport.replies.append(answer(add=[NIGHTS]))
+        started = self.now + datetime.timedelta(seconds=3)
+        done = memory_jobs.run(self.runtimes.get(wa.SLUG), body, clock=lambda: started)
+        self.assertEqual(done.status, "updated")
+        self.assertEqual((done.queue_ms, timeline.parse(done.started_at)), (3000, started))
+        self.assertEqual(timeline.parse(done.written_at), started)
+        self.assertEqual(timeline.parse(done.queued_at), queued)
+
+        result = self.later("Still on nights", "Noted.")
+        through = timeline.parse(self.stored()["through"])
+        self.assertEqual(result.memory_age_s, int((self.now - through).total_seconds()))
+        fields = result.log_fields()
+        self.assertIn("memory_read_ms", fields)
+        self.assertIn("memory_age_s", fields)
+
+        # Nothing to say about the wait without a stamp (an older job body).
+        old = {k: v for k, v in body.items() if k != "queued_at"}
+        self.transport.replies.append(answer(add=[NIGHTS]))
+        stale = memory_jobs.run(self.runtimes.get(wa.SLUG), old, clock=lambda: started)
+        self.assertIsNone(stale.queue_ms)
+        self.assertEqual(stale.queued_at, "")
+        self.assertEqual(memory_jobs.record_age_s(None, started), None)
+        self.assertEqual(memory_jobs.record_age_s({"through": None}, started), None)
 
     def test_a_failed_or_repeated_job_changes_nothing(self):
         self.write(FIRST)

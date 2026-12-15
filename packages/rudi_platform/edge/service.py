@@ -446,6 +446,10 @@ class TurnResult:
     memory: str = ""
     memory_error: str = ""
     memory_ms: int | None = None
+    # Audit: the hot memory read before the turn (memory.json), its time and the record's age
+    # (seconds since the last talk it reflected, its "through"; None without one).
+    memory_read_ms: int | None = None
+    memory_age_s: int | None = None
     # The turn's signals as the model gave them (masked text): simulate returns them; never
     # logged, like the reply.
     signals: dict[str, Any] = dataclasses.field(default_factory=dict)
@@ -945,7 +949,11 @@ class EdgeService:
     ) -> TurnResult:
         schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
         state = from_flat(contact.state, schema)
+        read_started = time.monotonic()
         hot = self._load_memory(rt, contact.user_id, schema)
+        if USER_MEMORY in schema:  # audit: how long the hot read took, how old the record is
+            result.memory_read_ms = int((time.monotonic() - read_started) * 1000)
+            result.memory_age_s = memory_jobs.record_age_s(hot, now)
         if hot is not None:
             state.memory[USER_MEMORY] = hot
         context = [dict(e) for e in state.history[-MEMORY_CONTEXT:]]
@@ -1122,6 +1130,7 @@ class EdgeService:
             locale=contact.locale,
             tz=contact.timezone or rt.settings.timezone,
             persona_key=contact.persona_key,
+            queued_at=iso(self.clock()),
         )
         if job.synthetic:
             done = memory_jobs.run(rt, body, clock=self.clock)

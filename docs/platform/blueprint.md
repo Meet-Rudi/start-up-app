@@ -238,7 +238,7 @@ access pattern, behind `MemoryStore`:
   `meetrudi-internal-{stage}-janitor`, and its own function) carries out every deletion: erasure
   requests (recorded by the erasure API, then executed with the receipt), retention, offboarding
   purges and cleanup of synthetic test data. Its role is the only one with `s3:DeleteObject` on
-  tenant data. **Built (decision #57, [janitor.md](janitor.md)):** the request record
+  tenant data. **Built (decision #58, [janitor.md](janitor.md)):** the request record
   (`tenants/{slug}/erasures/{era_…}.json` and `ops_erasures`), the function
   `meetrudi-internal-{stage}-janitor` with `preview`, `erase`, `forget_synthetic`,
   `sweep_synthetic` and `status`, the ordered and resumable erasure and its receipt (only

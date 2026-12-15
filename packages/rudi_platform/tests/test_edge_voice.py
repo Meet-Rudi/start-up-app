@@ -80,6 +80,7 @@ from rudi_platform.edge.voice_settings import (
     parse_attempt_name,
     parse_slot,
     voice_from_dict,
+    voice_problems,
     voice_settings_key,
     voice_to_dict,
 )
@@ -677,6 +678,13 @@ class Decisions(unittest.TestCase):
     def test_due_inside_the_window_at_the_slot(self):
         self.assertEqual(self.decide(), CallDecision(True, "due"))
 
+    def test_weekly_max_0_places_no_check_in_call(self):
+        """weekly_max 0 is "check-in calls off": a consented person at their slot, inside the
+        window, is not called (a booked get-to-know call is decided elsewhere)."""
+        vs = voice_from_dict(voice_to_dict(VoiceSettings(enabled=True, weekly_max=0)))
+        self.assertEqual(self.decide(vs=vs).reason, "weekly_max")
+        self.assertFalse(self.decide(vs=vs).call)
+
     def test_never_outside_the_window_or_at_night(self):
         for hhmm in ("08:59", "19:53", "20:00", "22:30", "03:00"):
             self.assertEqual(self.decide(self.at(hhmm)).reason, "outside_window", hhmm)
@@ -844,6 +852,25 @@ class SettingsAndWire(unittest.TestCase):
                 }
             )
         self.assertGreaterEqual(len(caught.exception.problems), 4)
+
+    def test_weekly_max_0_is_get_to_know_calls_only_when_the_clone_books_calls(self):
+        """weekly_max 0 turns the check-in calls off; a clone whose get-to-know skill offers a
+        call still places those, so calls on with weekly_max 0 is ready for it."""
+        only_booked = VoiceSettings(enabled=True, weekly_max=0)
+        locales = ("nl", "en")
+        self.assertEqual(voice_problems(only_booked, locales, booked_calls=True), [])
+        self.assertEqual(voice_problems(only_booked, locales), [])  # the caller cannot tell
+        self.assertEqual(
+            voice_problems(only_booked, locales, booked_calls=False),
+            ["enabled with weekly_max 0 and no get-to-know call: no call would ever be placed"],
+        )
+        self.assertEqual(  # calls off: nothing to warn about
+            voice_problems(VoiceSettings(weekly_max=0), locales, booked_calls=False), []
+        )
+        self.assertEqual(
+            voice_problems(only_booked, ("nl", "fr"), booked_calls=True),
+            ["no voice for locale fr"],
+        )
 
     def test_twiml_carries_ids_and_the_voice_only(self):
         twiml = build_twiml(
