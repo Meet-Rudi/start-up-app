@@ -1,7 +1,7 @@
 # The data janitor
 
 > The only part of the platform that deletes (decision #52), and how it erases one end-user of
-> one tenant with a receipt (decision #57). Code: `packages/rudi_platform/janitor/`
+> one tenant with a receipt (decision #58). Code: `packages/rudi_platform/janitor/`
 > (`erasure.py`, `service.py`); function: `services/janitor/` (`meetrudi-internal-prod-janitor`);
 > role: `infra/iam/README.md` §12. Operator commands: [services/janitor/README.md](../../services/janitor/README.md).
 
@@ -101,7 +101,7 @@ answers 200 even when it refused every key); `errors` counts S3's refusals by co
 - **PlanetScale.** The deletes go through the edge's writer credential
   (`meetrudi/planetscale-backbone/primary-main-write`): PlanetScale's roles cannot keep `DELETE`
   from a writer, so in the database the separation is by code (only the janitor issues `DELETE`
-  on runtime rows) and by who reads the secret, not by grant (decision #57). The reader
+  on runtime rows) and by who reads the secret, not by grant (decision #58). The reader
   (`…/primary-main-read`) finds the person's conversations and counts what is left, because the
   writer refuses every `SELECT`.
 - **S3** is where the separation is enforced: the runner role has no `s3:DeleteObject`, so the

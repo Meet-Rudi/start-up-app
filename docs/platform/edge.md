@@ -131,7 +131,7 @@ The runner role cannot delete (decision #52), so `forget` reports `s3_delete_fai
 forgotten person's S3 records stay, contact included: any later failed write for that person
 restarts the marker, and the replay then resyncs the person whole, old records with the new,
 back into PlanetScale; the same goes for an operator's `replay_mirror` naming the person once the
-marker is pending again. The data janitor ([janitor.md](janitor.md), decision #57) closes that
+marker is pending again. The data janitor ([janitor.md](janitor.md), decision #58) closes that
 gap: it marks the person forgotten first, removes their rows and records, and deletes the
 markers last; with the records gone, only a person who wrote again has a contact, and only what
 they wrote since is mirrored. `forget` stays until the janitor is live, then retires in favour
