@@ -319,6 +319,13 @@ class Booking(unittest.TestCase):
         due = self.decide(at, booked(at))
         self.assertEqual((due.call, due.kind, due.retry_of), (True, "get_to_know", ""))
 
+    def test_placed_with_the_check_in_calls_off(self):
+        """weekly_max 0 (check-in calls off, get-to-know calls only) does not stop it."""
+        at = local("14:00").astimezone(UTC)
+        only = dataclasses.replace(ON, weekly_max=0)
+        due = self.decide(at, booked(at), vs=only)
+        self.assertEqual((due.call, due.kind), (True, "get_to_know"))
+
     def test_the_same_window_pause_and_status_checks(self):
         at = local("14:00").astimezone(UTC)
         for policy in (gtk.CallPolicy(), gtk.policy_from({})):  # no skill; skill, no calls

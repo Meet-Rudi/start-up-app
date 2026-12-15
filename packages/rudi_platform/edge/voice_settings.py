@@ -251,11 +251,20 @@ def voice_from_dict(data: Any) -> VoiceSettings:
     return out
 
 
-def voice_problems(v: VoiceSettings, locales: tuple[str, ...]) -> list[str]:
-    """What keeps calls from working for a tenant speaking `locales` (empty: ready)."""
+def voice_problems(
+    v: VoiceSettings, locales: tuple[str, ...], *, booked_calls: bool | None = None
+) -> list[str]:
+    """What keeps calls from working for a tenant speaking `locales` (empty: ready).
+
+    `booked_calls`: whether the clone books calls of its own, which weekly_max does not limit
+    (its get-to-know skill offers a call); None when the caller cannot tell. weekly_max 0 turns
+    the weekly check-in calls off: with booked calls that is "get-to-know calls only", without
+    them no call would ever be placed."""
     out = [f"no voice for locale {loc}" for loc in locales if loc not in v.voices]
-    if v.enabled and v.weekly_max < 1:
-        out.append("enabled with weekly_max 0: no call would ever be placed")
+    if v.enabled and v.weekly_max < 1 and booked_calls is False:
+        out.append(
+            "enabled with weekly_max 0 and no get-to-know call: no call would ever be placed"
+        )
     return out
 
 
