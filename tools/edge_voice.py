@@ -217,7 +217,10 @@ def cmd_show(args: argparse.Namespace, docs: Docs, cfn: Any = None) -> None:
         print("languages:", ", ".join(locales))
         print("ready    :", "yes" if not problems else "no: " + "; ".join(problems))
         print("calls    :", "ON" if usable.enabled else "off")
-        print("check-ins:", f"up to {usable.weekly_max} a week" if usable.weekly_max else "off")
+        print(
+            "check-ins:",
+            f"up to {usable.weekly_max} a week" if usable.weekly_max else "off",
+        )
         print("get-to-know call:", "offered" if booked else "not offered by the clone")
     if cfn is not None:
         try:
