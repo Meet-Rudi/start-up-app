@@ -85,6 +85,7 @@ from . import (
     memory_jobs,
     mirror_replay,
     outreach,
+    testers,
 )
 from . import get_to_know as gtk
 from .contracts import (
@@ -1502,6 +1503,10 @@ class EdgeService:
         to, cc = escalation.recipients(rt.settings, kind, self.config.alert_to)
         if not (self.ses and self.config.alert_from and to):
             return "mail_off"
+        # The tenant's own alert address is pointed to its Testing page (TENANT_CONSOLE_URL);
+        # Rudi support keeps the cockpit's war room (and sees it too when in copy on safety).
+        own = rt.settings.alert_email
+        tenant_own = bool(own) and own != self.config.alert_to and to == [own]
         subject, body = escalation.alert_message(
             tenant_slug=rt.slug,
             kind=kind,
@@ -1511,6 +1516,8 @@ class EdgeService:
             timezone=contact.timezone or rt.settings.timezone,
             told=told,
             cockpit_url=self.config.cockpit_url,
+            console_url=self.config.console_url(rt.slug) if tenant_own else "",
+            support_copy=bool(cc),
         )
         destination: dict[str, list[str]] = {"ToAddresses": to}
         if cc:
@@ -2366,6 +2373,15 @@ class EdgeService:
         result.stage = contact.stage
         return result
 
+    def send_first_touch(
+        self, rt: TenantRuntime, contact: Contact, now: datetime.datetime
+    ) -> TurnResult:
+        """Rudi's first message to `contact` now, whatever the tenant's `first_contact`, days and
+        hours say: the approved first-touch template for their language, recorded exactly as
+        the scheduler's first touch (the admin's start_test, edge/testers.py)."""
+        result = TurnResult("", tenant=rt.slug, user_id=contact.user_id)
+        return self._outreach(_Job(), rt, contact, cadence.FIRST_TOUCH, now, result)
+
     def _first_touch_state(
         self, rt: TenantRuntime, contact: Contact, locale: str, now: datetime.datetime
     ) -> None:
@@ -2620,6 +2636,7 @@ class AdminService:
         "set_sender_webhook",
         "issue_codes",
         "import_contacts",
+        "start_test",
         "check_tenant",
         "index_escalations",
         "simulate",
@@ -2642,6 +2659,7 @@ class AdminService:
         s3: Any = None,
         database: Callable[[], Any] | None = None,
         clock: Clock = timeline.now_utc,
+        channel: Callable[[], Any] | None = None,
     ) -> None:
         self.config = config
         self.routes = routes
@@ -2654,6 +2672,9 @@ class AdminService:
         self.s3 = s3
         self.database = database
         self.clock = clock
+        # The WhatsApp channel that really sends (start_test only), made on first use.
+        self._channel_factory = channel
+        self._channel: Any = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], clients: AwsClients) -> AdminService:
@@ -2682,6 +2703,7 @@ class AdminService:
             kms=clients.kms,
             s3=clients.s3,
             database=database,
+            channel=functools.partial(twilio_channel, config, clients),
         )
 
     def handle(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -2871,6 +2893,116 @@ class AdminService:
                        flag_to_dict(flag))  # fmt: skip
 
         return outreach.import_contacts(rt, entries, now, put_flag=put_flag)
+
+    def _start_test(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """The tenant console's Testing page: Rudi writes first to one number, at once, with the
+        approved first-touch template (edge/testers.py). {"tenant", "number", "locale", "by"};
+        answers the outcome (sent | failed | refused), the usr_ id and an error kind only."""
+        slug = _arg(event, "tenant")
+        now = self.clock()
+        by = str(event.get("by") or "").strip()
+        if not testers.BY_RE.match(by):
+            return self._test_answer(slug, testers.REFUSED, "", testers.BAD_BY)
+        number, problem = testers.check_number(event.get("number"))
+        if problem:
+            return self._test_answer(slug, testers.REFUSED, "", problem)
+        rt = self.runtimes.get(slug)
+        settings, identity = rt.settings, rt.identity
+        locale = str(event.get("locale") or "").strip()
+        if locale not in settings.locales:
+            return self._test_answer(slug, testers.REFUSED, "", testers.BAD_LOCALE)
+        if settings.paused:
+            return self._test_answer(slug, testers.REFUSED, "", testers.TENANT_PAUSED)
+        if settings.admission != "open":
+            return self._test_answer(slug, testers.REFUSED, "", testers.NOT_OPEN)
+        user_id = pseudonym_id(
+            rt.salt, CHANNEL_WHATSAPP, number, scope=identity.clone_id
+        )
+        contact = rt.records.get_contact(user_id)
+        if contact is not None:
+            standing = testers.standing(contact)
+            if standing != testers.RETRY:  # known or stopped: nothing changes, nothing is sent
+                return self._test_answer(slug, testers.REFUSED, user_id, standing)
+            contact.locale = locale
+        else:
+            standing = testers.NEW
+            # Exactly as import_contacts makes a contact (edge/outreach.py), admitted as an open
+            # tenant admits a first message, with no consent recorded; plus the tester marker,
+            # only ever on a contact made here (the janitor's sweep_testers erases by it).
+            contact = Contact(
+                user_id=user_id,
+                conversation_id=new_id(Cat.CONVERSATION),
+                tenant_id=identity.tenant_id,
+                clone_id=identity.clone_id,
+                channel=CHANNEL_WHATSAPP,
+                handle=number,
+                locale=locale,
+                timezone=settings.timezone,
+                created_at=iso(now),
+                admitted_via="open",
+                extra={
+                    "first_touch": {"status": cadence.TOUCH_DUE, "since": iso(now)},
+                    testers.TESTER: testers.tester_marker(now, by),
+                },
+            )
+        choice = choose_template(
+            settings.templates, contact, locale, rt.persona_name(contact.persona_key),
+            purposes=(FIRST_TOUCH,), org=settings.org_name,
+        )  # fmt: skip
+        if choice.template is None:  # checked before anything is written or counted
+            return self._test_answer(slug, testers.REFUSED, user_id, testers.NO_TEMPLATE)
+        if not testers.take_start(self.s3, self.config.bucket, slug, now):
+            return self._test_answer(slug, testers.REFUSED, user_id, testers.RATE_LIMITED)
+        if standing == testers.NEW:
+            try:
+                rt.records.create_contact(contact)
+            except FileExistsError:  # they wrote in at this very moment: theirs stands
+                found = rt.records.get_contact(user_id)
+                kind = testers.standing(found) if found is not None else testers.KNOWN
+                kind = testers.KNOWN if kind == testers.RETRY else kind
+                return self._test_answer(slug, testers.REFUSED, user_id, kind)
+            log_event(log, "contact_created", tenant=slug, user=user_id,
+                      via=testers.VIA_CONSOLE)  # fmt: skip
+        if self._channel is None:
+            if self._channel_factory is None:
+                raise AdminError("no_channel", "this admin has no WhatsApp channel")
+            self._channel = self._channel_factory()
+        edge = EdgeService(
+            config=self.config,
+            routes=self.routes,
+            runtimes=self.runtimes,
+            channel=self._channel,
+            clock=self.clock,
+            alerts=False,
+        )
+        try:
+            sent = edge.send_first_touch(rt, contact, now).outcome == "replied"
+        except Exception as e:  # noqa: BLE001 - a provider error is a failed send
+            log_event(log, "start_test_send_error", level=logging.WARNING, tenant=slug,
+                      user=user_id, error=type(e).__name__)  # fmt: skip
+            sent = False
+        if not sent:
+            # A console start is never retried behind the console's back: the scheduler sends
+            # a first touch only while it is "due". The Testing page may start it again.
+            marker = dict(cadence.first_touch_of(contact))
+            marker["status"] = cadence.TOUCH_FAILED
+            contact.extra["first_touch"] = marker
+            rt.records.put_contact(contact)
+            return self._test_answer(slug, testers.FAILED, user_id, testers.SEND_FAILED)
+        return self._test_answer(slug, testers.SENT, user_id, "")
+
+    @staticmethod
+    def _test_answer(slug: str, outcome: str, user_id: str, error: str) -> dict[str, Any]:
+        """start_test's answer and its one log line: outcome, usr_ id, error kind; no number."""
+        level = logging.INFO if outcome == testers.SENT else logging.WARNING
+        log_event(log, "start_test", level=level, tenant=slug, user=user_id,
+                  outcome=outcome, error=error)  # fmt: skip
+        return {
+            "ok": outcome == testers.SENT,
+            "outcome": outcome,
+            "user_id": user_id,
+            "error": error,
+        }
 
     # -------------------------------------------------------------------------------- readiness
     def _check_tenant(self, event: Mapping[str, Any]) -> dict[str, Any]:

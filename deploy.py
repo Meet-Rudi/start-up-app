@@ -150,7 +150,10 @@ COMPONENTS = {
     # The tenant welcome zone's backend (services/welcome-zone, docs/onboarding/welcome-zone.md):
     # the voice line-up and each voice's recorded sample, for the page's play buttons; access by
     # the request's e-mail address and sending the zone, both asked of the cockpit by invoke
-    # (template parameter CockpitFunction, default meetrudi-internal-prod-cockpit).
+    # (template parameter CockpitFunction, default meetrudi-internal-prod-cockpit). Also the
+    # tenant console's Testing page: codes mailed from the SES sender the runner role may send
+    # as, Rudi writing first through the edge admin (EdgeAdminFunction, default
+    # meetrudi-tenant-prod-pool-edge-whatsapp-admin), the tenant's open escalations.
     "welcome-zone": {
         "stack": "meetrudi-internal-prod-welcome-zone",
         "template": "services/welcome-zone/template.yaml",
@@ -158,6 +161,7 @@ COMPONENTS = {
         "prebuild": "services/welcome-zone/build_layer.py",
         "params": {
             "Release": {"from_git": True},
+            "MailFrom": {"from_config": "tester_mail_from"},
         },
     },
     # The platform cockpit (docs/platform/cockpit.md): one Lambda serves its page and API from a

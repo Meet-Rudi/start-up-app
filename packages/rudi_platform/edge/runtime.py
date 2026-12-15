@@ -86,8 +86,18 @@ class EdgeConfig:
     alert_from: str = ""
     alert_to: str = ""
     cockpit_url: str = ""  # alert e-mails link its war room when set (COCKPIT_URL)
+    # A tenant's Testing page, "{slug}" filled in (TENANT_CONSOLE_URL): alert e-mails to the
+    # tenant's own alert address link it instead of the war room. Empty: the war room.
+    tenant_console_url: str = ""
     region: str = DEFAULT_REGION
     log_level: str = "INFO"
+
+    def console_url(self, tenant_slug: str) -> str:
+        """The tenant's Testing page, or "" when TENANT_CONSOLE_URL is unset or names no {slug}."""
+        template = self.tenant_console_url
+        if "{slug}" not in template or not naming.TENANT_SLUG_RE.match(tenant_slug or ""):
+            return ""
+        return template.replace("{slug}", tenant_slug)
 
     @classmethod
     def from_env(
@@ -126,6 +136,7 @@ class EdgeConfig:
             alert_from=get("ALERT_MAIL_FROM"),
             alert_to=get("ALERT_MAIL_TO"),
             cockpit_url=get("COCKPIT_URL"),
+            tenant_console_url=get("TENANT_CONSOLE_URL"),
             region=region_of(queue_url) or client_region or DEFAULT_REGION,
             log_level=get("LOG_LEVEL", "INFO").upper(),
         )

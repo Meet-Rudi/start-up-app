@@ -1,0 +1,88 @@
+/* The Testing page (testing.html): onboarding.css and the brand's tokens, plus its two panels and
+   the escalation list. No new colours, fonts or shapes (docs/design/rudi-brand.md). */
+
+.t-panels {
+  padding: 40px 0 56px;
+}
+.t-panel {
+  margin: 28px 0 0;
+  padding: 24px;
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-panel);
+  background: var(--paper);
+}
+.t-panel > p {
+  margin: 0 0 16px;
+}
+.t-panel .r-field {
+  margin-bottom: 18px;
+}
+.t-panel__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.t-panel__head .ob-h2 {
+  margin: 0;
+}
+.t-langs {
+  margin-bottom: 18px;
+}
+.t-langs .ob-h2 {
+  font-size: 14px;
+}
+.t-h3 {
+  margin: 0 0 8px;
+  font: 600 15px/1.4 var(--font-body);
+}
+.t-code {
+  font-family: var(--font-display);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+/* The escalations, newest first */
+.t-escs {
+  margin: 12px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.t-esc {
+  padding: 12px 0;
+  border-top: 1px solid var(--hairline);
+}
+.t-esc__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.t-esc__kind {
+  font-weight: 600;
+}
+.t-esc__what,
+.t-esc__who {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--ink-muted);
+}
+.t-esc--safety .t-esc__kind {
+  color: var(--danger);
+}
+.t-kinds {
+  margin-top: 16px;
+  font-size: 14px;
+}
+.t-kinds summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.t-kinds dt {
+  margin-top: 10px;
+  font-weight: 600;
+}
+.t-kinds dd {
+  margin: 2px 0 0;
+  color: var(--ink-muted);
+}

@@ -507,6 +507,7 @@ class OutreachHarness(orch.Harness):
             runtimes=self.runtimes, records_for=lambda slug: self.records,
             twilio_admin=lambda: None, secrets_client=self.secrets, kms=self.kms,
             s3=self.s3, database=lambda: Db(), clock=lambda: self.now,
+            channel=lambda: self.channel,
         )  # fmt: skip
         self.scheduler = SchedulerService(
             config=self.config, routes=self.routes, tenant_config=self.tenant_config,

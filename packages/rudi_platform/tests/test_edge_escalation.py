@@ -49,7 +49,7 @@ from rudi_platform.edge.settings import (
 )
 from rudi_platform.i18n import Catalogue
 from rudi_platform.ids import Cat, is_id
-from test_edge_orchestration import ALICE, NOW, SLUG, env, settings, uid
+from test_edge_orchestration import ALICE, BOB, NOW, SLUG, env, settings, uid
 
 SUPPORT = "support@example.test"  # the harness's ALERT_MAIL_TO
 TEAM = "care-team@example.test"
@@ -214,6 +214,25 @@ class AlertHelpers(unittest.TestCase):
         self.assertIn("war room", plain)
         self.assertIn("2026-12-09 10:00 UTC", plain)
 
+    def test_the_teams_message_points_to_its_testing_page(self):
+        testing = "https://pages.example.test/onboarding/testclinic/testing/"
+        def message(**extra):
+            return escalation.alert_message(
+                tenant_slug=SLUG, kind=SAFETY, user_id=uid(), escalation_id="esc_" + "0" * 32,
+                at=NOW, timezone="Europe/Brussels", told="the crisis signposting",
+                cockpit_url="https://admin.example.test/", console_url=testing, **extra,
+            )[1]  # fmt: skip
+
+        body = message(support_copy=True)
+        self.assertIn(f"Where to look: {testing}, under Escalations", body)
+        self.assertIn(
+            "For Rudi support: https://admin.example.test/#warroom?t=" + SLUG, body
+        )
+        alone = message()  # no support in copy
+        self.assertIn(testing, alone)
+        self.assertNotIn("warroom", alone)
+        self.assertNotIn("For Rudi support", alone)
+
 
 # ------------------------------------------------------------------------------------- settings
 class Settings(unittest.TestCase):
@@ -345,6 +364,34 @@ class Flows(orch.Harness):
         self.assertEqual(
             self.records.sent_alerts[contact.user_id], {SAFETY: iso(self.now)}
         )
+
+    def test_the_teams_alert_links_its_testing_page_support_keeps_the_war_room(self):
+        testing = "https://pages.example.test/onboarding/{slug}/testing/"
+        self.edge.config = dataclasses.replace(
+            self.config, cockpit_url="https://admin.example.test/",
+            tenant_console_url=testing,
+        )  # fmt: skip
+        self.hello()
+        self.write("I want to die")  # safety: the team, Rudi support in copy
+        self.now += datetime.timedelta(minutes=1)
+        self.transport.replies.append(env("Sorry to hear that.", lang="en"))
+        self.write("This is a waste of time")  # unhappy: the team only
+        team_safety, team_unhappy = (self.mail_text(m) for m in self.ses.sent)
+        page = testing.replace("{slug}", SLUG)
+        self.assertIn(f"Where to look: {page}, under Escalations", team_safety)
+        self.assertIn("For Rudi support: https://admin.example.test/#warroom", team_safety)
+        self.assertIn(page, team_unhappy)
+        self.assertNotIn("warroom", team_unhappy)
+        # Without a team address the alert goes to Rudi support: the war room, as before.
+        self.configure(alert_email="")
+        self.ses.sent.clear()
+        self.write("Hello", handle=BOB)
+        self.now += datetime.timedelta(minutes=1)
+        self.write("I want to die", handle=BOB)
+        [support] = self.ses.sent
+        self.assertEqual(support["Destination"], {"ToAddresses": [SUPPORT]})
+        self.assertNotIn(page, self.mail_text(support))
+        self.assertIn("#warroom?t=" + SLUG, self.mail_text(support))
 
     def test_safety_in_dutch(self):
         self.configure(default_locale="nl")
