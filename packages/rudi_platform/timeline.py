@@ -11,6 +11,7 @@ had not happened yet. The arithmetic happens here and the model gets labels that
 
   now_note()        the [Now: ...] line every prompt carries
   humanize() due()  a stored timestamp as a human phrase, resolved against now
+  relative_day()    a calendar day (no time) placed from today, the same way
   render()          chat history for the model: stamps become time markers, `at` is stripped
 
 Platform change: no environment variables. The time zone is the end-user's (or the clone's
@@ -95,6 +96,21 @@ def _span(delta: datetime.timedelta) -> str:
     return f"{round(hours / 24)} days"
 
 
+def _day_word(days: int, weekday: int) -> str:
+    """A day `days` away from today, the way a person would place it."""
+    if days == 0:
+        return "today"
+    if days == -1:
+        return "yesterday"
+    if days == 1:
+        return "tomorrow"
+    if -6 <= days < 0:
+        return f"last {_DAYS[weekday]}"
+    if 0 < days <= 6:
+        return f"this coming {_DAYS[weekday]}"
+    return f"{abs(days)} days {'ago' if days < 0 else 'from now'}"
+
+
 def humanize(at: object, now: datetime.datetime | None = None, tz: str = "") -> str:
     """A stored moment the way a person would place it, with its date alongside.
 
@@ -107,20 +123,15 @@ def humanize(at: object, now: datetime.datetime | None = None, tz: str = "") -> 
     z = zone(tz)
     now_local = (now or now_utc()).astimezone(z)
     local = moment.astimezone(z)
-    days = (local.date() - now_local.date()).days
-    if days == 0:
-        word = "today"
-    elif days == -1:
-        word = "yesterday"
-    elif days == 1:
-        word = "tomorrow"
-    elif -6 <= days < 0:
-        word = f"last {_DAYS[local.weekday()]}"
-    elif 0 < days <= 6:
-        word = f"this coming {_DAYS[local.weekday()]}"
-    else:
-        word = f"{abs(days)} days {'ago' if days < 0 else 'from now'}"
+    word = _day_word((local.date() - now_local.date()).days, local.weekday())
     return f"{word} at {local.strftime('%H:%M')} ({_date_words(local, now_local)})"
+
+
+def relative_day(day: datetime.date, today: datetime.date) -> str:
+    """A calendar day with no time of its own (the first day of a trip), placed from `today`
+    (the person's, in their zone) as humanize places a moment: "tomorrow", "this coming
+    Monday", "12 days from now", "last Friday"."""
+    return _day_word((day - today).days, day.weekday())
 
 
 def due(at: object, now: datetime.datetime | None = None, tz: str = "") -> str:
