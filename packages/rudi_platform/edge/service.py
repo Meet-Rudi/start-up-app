@@ -35,11 +35,19 @@ One inbound message, after routing and the tenant runtime (runtime.py):
       asks-for-person              the hand-over line instead of the AI reply
       medical-question             the AI reply with the hand-over line appended
       unhappy                      the AI reply; an alert only
+    the awkward-moment bridge      (bridge.py; a clone with skill awkward-moment-bridge) a reply
+                                   to a declined or awkward turn (a trigger kind, or the
+                                   model's `refused` signal) gets a catalogued bridge line as
+                                   its last paragraph, never on a safety turn or one that ends
+                                   the conversation; the closing waits for the scheduler
       every escalation is recorded (EscalationRecord, ids and kind only), then e-mailed to the
       tenant's team (Rudi support in copy on safety), at most once per person and kind per 12 h,
       never for a synthetic contact
     send from settings.sender, record the reply, the turn and the contact (state, vault, locale,
     stage, commitment time, next check-in)
+
+A bridge_closing job (the scheduler's, bridge.py) sends the catalogued closing when the person
+has not answered the bridge, inside the window and the check-in hours, or drops it.
 
 A check-in job re-checks that it is due; inside the window it opens with TurnEngine.open,
 outside it sends the tenant's approved template for the person's language (or skips, logged).
@@ -71,13 +79,17 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from rudi_skills.awkward_moment_bridge import skill as awkward
+
 from .. import naming, timeline
 from ..gateway import AllRateLimited
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
+from ..journey import CONCLUDED
 from ..memory.state import from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
 from . import (
     admission,
+    bridge,
     cadence,
     escalation,
     forget,
@@ -679,6 +691,10 @@ class EdgeService:
             return self.check_in(
                 str(body.get("tenant") or ""), str(body.get("user_id") or "")
             )
+        if kind == bridge.JOB:
+            return self.bridge_closing(
+                str(body.get("tenant") or ""), str(body.get("user_id") or "")
+            )
         if kind == MEMORY_JOB:
             return self.memory_job(body)
         if kind == gtk.CALL_EVENT:  # from edge-voice: a get-to-know call placed or over
@@ -835,6 +851,8 @@ class EdgeService:
             last = parse_iso(contact.last_inbound_at)
             contact.last_inbound_at = iso(max(at, last) if last else at)
             contact.vault = vault.to_dict()
+            if bridge.answered(contact):  # they wrote: no closing goes
+                log_event(log, "bridge_answered", tenant=rt.slug, user=user_id)
             _remember(contact, "seen", ref)
             rt.records.put_contact(contact)
 
@@ -1038,6 +1056,11 @@ class EdgeService:
         if refused:
             reply = f"{reply}\n\n{refused}" if reply else refused
             _append_to_last_reply(o.state, refused)
+        # The awkward-moment bridge, the reply's last paragraph (bridge.py).
+        bridged = self._bridge_line(rt, contact, o, detection, reply, lang or locale)
+        if bridged:
+            reply = f"{reply}\n\n{bridged}"
+            _append_to_last_reply(o.state, bridged)
         sent = self._send_text(job, rt, contact.handle, reply) if reply else None
         promised = commitment_from_signals(o.signals or {}, now)
         rt.records.add_message(
@@ -1062,6 +1085,8 @@ class EdgeService:
         contact.clone_version_id = str(rt.clone.version_id)
         if sent is not None and sent.ok:
             contact.last_outbound_at = iso(now)
+            if bridged:
+                self._bridge_sent(rt, contact, bridged, detection, now)
         # A new promise replaces the old; one still ahead survives a reply that makes none.
         kept = parse_iso(contact.commitment_at)
         contact.commitment_at = promised or (
@@ -2061,6 +2086,134 @@ class EdgeService:
         if sent.ok:
             contact.last_outbound_at = iso(now)
 
+    # ------------------------------------------------------------ the awkward-moment bridge
+    @staticmethod
+    def _bridge_line(
+        rt: TenantRuntime,
+        contact: Contact,
+        o: Any,
+        detection: escalation.Detection | None,
+        reply: str,
+        locale: str,
+    ) -> str:
+        """The bridge line this reply turn gets (bridge.py), or "": the clone has the skill,
+        the turn is a trigger (its escalation kind or the model's `refused` signal), it is a
+        model reply (not a greeting, not blocked) and the conversation goes on."""
+        if not reply or o.greeted or o.leak_blocked or o.stage == CONCLUDED:
+            return ""
+        kind = detection.kind if detection is not None else None
+        if not awkward.triggered(awkward.bridge_of(rt.clone), kind, o.signals or {}):
+            return ""
+        return awkward.pick(awkward.BRIDGE, locale, bridge.used_lines(contact))
+
+    @staticmethod
+    def _bridge_sent(
+        rt: TenantRuntime,
+        contact: Contact,
+        line: str,
+        detection: escalation.Detection | None,
+        now: datetime.datetime,
+    ) -> None:
+        settings = awkward.bridge_of(rt.clone)
+        closing = None
+        if settings.chat_closing:
+            closing = now + datetime.timedelta(
+                minutes=settings.chat_closing_after_minutes
+            )
+        bridge.mark_bridge(contact, line, now, closing)
+        trigger = detection.kind if detection is not None else awkward.REFUSED
+        log_event(log, "bridge_added", tenant=rt.slug, user=contact.user_id,
+                  trigger=_label(trigger), closing=closing is not None)  # fmt: skip
+
+    def bridge_closing(self, tenant_slug: str, user_id: str) -> TurnResult:
+        """One bridge_closing job (the scheduler's): the closing line, or the pending closing
+        dropped (bridge.verdict says which)."""
+        job = _Job()
+        try:
+            result = self._bridge_closing(job, tenant_slug, user_id)
+        except Exception as e:
+            if not job.sent:
+                raise
+            log_event(
+                log,
+                "record_after_send_failed",
+                level=logging.ERROR,
+                error=type(e).__name__,
+            )
+            result = job.result or TurnResult("replied", reason="unrecorded")
+        log_event(log, "bridge_closing", **result.log_fields())
+        return result
+
+    def _bridge_closing(self, job: _Job, tenant_slug: str, user_id: str) -> TurnResult:
+        now = self.clock()
+        result = TurnResult("skipped", tenant=tenant_slug, user_id=user_id)
+        job.result = result
+        if not is_id(user_id, Cat.USER):
+            result.reason = "bad_user_id"
+            return result
+        rt = self.runtimes.get(tenant_slug)
+        settings = rt.settings
+        contact = rt.records.get_contact(user_id)
+        if contact is None:
+            result.reason = "no_contact"
+            return result
+        result.admitted_via, result.stage = contact.admitted_via, contact.stage
+        if settings.paused or settings.checkins_paused:
+            result.reason = "paused"  # kept: the window decides later
+            return result
+        cfg = awkward.bridge_of(rt.clone)
+        closing_on = cfg.present and cfg.chat_closing
+        verdict = bridge.verdict(contact, settings, now, closing_on)
+        locale = contact.locale or settings.default_locale
+        line = ""
+        if verdict == bridge.SEND:
+            line = awkward.pick(
+                awkward.CLOSING_CHAT, locale, bridge.used_lines(contact)
+            )
+            verdict = bridge.SEND if line and contact.handle else "no_line"
+        if verdict in bridge.KEEP:
+            result.reason = verdict
+            return result
+        if verdict != bridge.SEND:
+            bridge.mark_closed(contact)
+            rt.records.put_contact(contact)
+            log_event(log, "bridge_closing_dropped", tenant=rt.slug, user=user_id,
+                      reason=verdict)  # fmt: skip
+            result.reason = f"dropped:{verdict}"
+            return result
+        turn_id = new_id(Cat.TURN)
+        sent = self._send_text(job, rt, contact.handle, line)
+        rt.records.add_message(
+            contact,
+            self._out_message(contact, line, now, turn_id, sent, author="clone"),
+        )
+        rt.records.add_turn(
+            contact,
+            self._turn_record(
+                rt, contact, turn_id, "proactive", "replied" if sent.ok else "failed", now,
+                contact.stage or None, contact.stage or None, {"bridge": "closing"}, None, "",
+            ),
+        )  # fmt: skip
+        if sent.ok:
+            schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
+            state = from_flat(contact.state, schema)
+            if not state.is_new:  # the model knows it was said
+                state.history.append(
+                    {"role": "assistant", "content": line, "at": timeline.stamp(now)}
+                )
+                contact.state = to_flat(state, schema)
+            contact.last_outbound_at = iso(now)
+            log_event(log, "bridge_closing_sent", tenant=rt.slug, user=user_id)
+        else:  # at most once: a closing is never worth a second try
+            log_event(log, "bridge_closing_dropped", tenant=rt.slug, user=user_id,
+                      reason="send_failed")  # fmt: skip
+        bridge.mark_closed(contact, line if sent.ok else None)
+        self._schedule(rt, contact, now)
+        rt.records.put_contact(contact)
+        result.outcome = "replied" if sent.ok else "failed"
+        result.reason, result.reply = "bridge_closing", line
+        return result
+
     # ------------------------------------------------------------------------------ check-ins
     def check_in(
         self,
@@ -2567,6 +2720,28 @@ class SchedulerService:
         if contact is None:
             return
         totals["contacts"] += 1
+        closing = bridge.closing_at(contact)
+        verdict = bridge.verdict(contact, settings, now) if closing else bridge.NOT_DUE
+        if closing is not None and contact.handle and verdict not in bridge.KEEP:
+            # The awkward-moment bridge's closing, to send or to drop: the job decides, with
+            # the clone's settings. A closing to send goes alone: a check-in waits for the
+            # next run.
+            sending = verdict == bridge.SEND
+            self.sqs.send_message(
+                QueueUrl=self.config.queue_url,
+                MessageBody=json.dumps(
+                    {"kind": bridge.JOB, "tenant": slug, "user_id": user_id}
+                ),
+                MessageGroupId=group_id(settings.sender, contact.handle),
+                MessageDeduplicationId=(
+                    f"{user_id}-brc-{closing.astimezone(datetime.UTC):%Y%m%dT%H%M%SZ}"
+                ),
+            )
+            totals["enqueued"] += 1
+            log_event(log, "bridge_closing_enqueued", tenant=slug, user=user_id,
+                      send=sending)  # fmt: skip
+            if sending:
+                return
         p = cadence.plan(contact, settings, now)
         if p is None or p.at > now:
             return
