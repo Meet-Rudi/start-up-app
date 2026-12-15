@@ -52,6 +52,13 @@ Parameters:
   CockpitUrl:
     Type: String
     Default: ""
+  # A tenant's Testing page (web/onboarding/testing.html, built per tenant by
+  # web/onboarding/build_pages.py), "{slug}" filled in: an alert e-mail to the tenant's own
+  # alert_email links it as "where to look"; to Rudi support it stays the war room. Empty: the
+  # war room for everyone.
+  TenantConsoleUrl:
+    Type: String
+    Default: "https://meet-rudi.github.io/start-up-app/onboarding/{slug}/testing/"
   # Dual write: on = every S3 record is mirrored to PlanetScale (edge.md §4); off = S3 only.
   Mirror:
     Type: String
@@ -90,6 +97,7 @@ Globals:
         ALERT_MAIL_FROM: !Ref AlertMailFrom
         ALERT_MAIL_TO: !Ref AlertMailTo
         COCKPIT_URL: !Ref CockpitUrl
+        TENANT_CONSOLE_URL: !Ref TenantConsoleUrl
         MIRROR: !Ref Mirror
         LOG_LEVEL: !Ref LogLevel
     Tags:
@@ -284,8 +292,9 @@ Resources:
               MaximumConcurrency: 3
 
   # Operator actions (list_templates, list_senders, set_sender_webhook, issue_codes,
-  # check_tenant, …). No URL: only a principal allowed lambda:InvokeFunction can call it
-  # (the operator's rudi-deployer, and the cockpit through AdminCockpitInvoke below).
+  # check_tenant, start_test, …). No URL: only a principal allowed lambda:InvokeFunction can call
+  # it (the operator's rudi-deployer, and the cockpit and the welcome zone through
+  # AdminCockpitInvoke below).
   AdminFunction:
     Type: AWS::Serverless::Function
     DependsOn: AdminLogGroup
@@ -306,6 +315,9 @@ Resources:
   # lets the role in without a console IAM change. A Lambda permission, not an IAM resource
   # (CLAUDE.md §7). Every Lambda on that shared role can now invoke the admin function; narrow
   # the principal when the cockpit gets its own role.
+  # The welcome zone (meetrudi-internal-prod-welcome-zone) runs as the same role, so this one
+  # permission also lets its Testing page routes invoke start_test (POST /console/start, after
+  # its one-time code); no other change is needed for it.
   AdminCockpitInvoke:
     Type: AWS::Lambda::Permission
     Properties:

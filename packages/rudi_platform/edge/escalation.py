@@ -423,20 +423,34 @@ def alert_message(
     timezone: str,
     told: str,
     cockpit_url: str = "",
+    console_url: str = "",
+    support_copy: bool = False,
 ) -> tuple[str, str]:
     """Subject and text of an alert e-mail: tenant, kind, the person's usr_ id, the time and
-    where to look. Never conversation text, never a number (CLAUDE.md §0)."""
+    where to look. Never conversation text, never a number (CLAUDE.md §0).
+
+    Where to look: the cockpit's war room (Rudi support), or, given `console_url` (the mail goes
+    to the tenant's own alert address), the tenant's Testing page; with `support_copy` (Rudi
+    support in copy) the war room follows on a line of its own."""
     try:
         local = at.astimezone(zoneinfo.ZoneInfo(timezone))
         local_text = f"{local:%Y-%m-%d %H:%M} ({timezone})"
     except Exception:  # noqa: BLE001 - an unknown zone falls back to UTC only
         local_text = ""
     utc = at.astimezone(datetime.UTC)
-    where = (
+    war_room = (
         f"{cockpit_url.rstrip('/')}/#warroom?t={tenant_slug}"
         if cockpit_url
         else f"the war room of the Rudi cockpit, tenant {tenant_slug}"
     )
+    if console_url:
+        where = (
+            f"{console_url}, under Escalations (open it with the e-mail address Rudi was "
+            "requested with; a code is e-mailed to it)"
+        )
+        support = f"For Rudi support: {war_room}.\n" if support_copy else ""
+    else:
+        where, support = war_room, ""
     subject = f"[Rudi] {tenant_slug}: {KIND_LABELS.get(kind, kind)}, please follow up"
     body = (
         "A participant's conversation with Rudi needs your team's attention.\n\n"
@@ -447,6 +461,7 @@ def alert_message(
         f"{utc:%Y-%m-%d %H:%M} UTC\n"
         f"Escalation : {escalation_id}\n\n"
         f"Where to look: {where}. Find the person by the id above.\n"
+        f"{support}"
         f"What Rudi told them: {told}\n\n"
         "This e-mail holds no message text and no phone number, by design. At most one e-mail "
         "per person and kind is sent every 12 hours; every escalation is recorded.\n"
