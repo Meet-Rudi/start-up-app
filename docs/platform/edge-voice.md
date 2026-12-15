@@ -439,6 +439,7 @@ general skill `call-pacing` (`packages/rudi_skills/call_pacing`, its own pack).
 
 | Key | Default | What it does |
 |---|---|---|
+| `first_models` | `{"nl": ["ovh-gpt-oss-120b"]}` | per call language, endpoints moved to the front of the call cascade in this order, even when `slow_models` names them; one the tenant did not allow is skipped. Dutch calls on 20b chose wrong words and slipped into English (bench of 2026-12-15); 120b at low effort answers in about 1.2 s. `check_voice` shows `cascade_by_language`. `{}`: none |
 | `model_params` | `reasoning_effort: "low"` for `ovh-gpt-oss-20b`, `ovh-gpt-oss-120b`, `groq-gpt-oss-20b`, `groq-gpt-oss-120b` | extra request fields per endpoint on a call, laid over the endpoint's own `params`. Never `model`, `messages`, `response_format`, `max_tokens`; never `reasoning_effort` on a Llama endpoint (it answers HTTP 400). `{}`: none |
 | `speech_timeout_ms` | 600 | ConversationRelay's `speechTimeout`, 600–5000 (Twilio's bounds) |
 | `speaker_events` | false | `events="speaker-events"` on every call; a test call (`call_now`) always has it. Never `tokens-played` (it would send the spoken text back) |

@@ -40,6 +40,9 @@ EARLIEST, LATEST = "08:00", "21:00"
 # CM's measurement on simulated calls (services/call/src/platform_call.py, 2026-11-04): these two
 # overran a call's 7 s attempt, OVH gpt-oss-20b answered in about 2 s. Tried last on a call.
 SLOW_FOR_CALLS = ("ovh-gpt-oss-120b", "ovh-llama-3.3-70b")
+# Dutch calls on 20b (reasoning low) chose wrong words and slipped into English (the call bench
+# of 2026-12-15); 120b at low effort answers in ~1.2 s, so Dutch calls lead with it.
+FIRST_FOR_CALLS: dict[str, tuple[str, ...]] = {"nl": ("ovh-gpt-oss-120b",)}
 # Extra request fields per endpoint on a call, laid over the endpoint's own `params`. gpt-oss with
 # reasoning_effort "low" answered the call prompt in a median 707 ms against 2.2 s without it
 # (the admin latency probe, 2026-12-15). Llama 3.3 70B refuses the field (HTTP 400): never there.
@@ -135,6 +138,11 @@ class VoiceSettings:
     max_calls_per_run: int = 2  # per tenant per placer run (every 15 minutes)
     # Moved to the end of the call cascade.
     slow_models: tuple[str, ...] = SLOW_FOR_CALLS
+    # Per call language: endpoints moved to the front of the cascade, in this order, even when
+    # slow_models names them (an endpoint the tenant did not allow is skipped).
+    first_models: Mapping[str, tuple[str, ...]] = field(
+        default_factory=lambda: dict(FIRST_FOR_CALLS)
+    )
     # Extra request fields per endpoint name on a call (VoiceService.engine lays them over the
     # endpoint's own params). An endpoint not named keeps its own.
     model_params: Mapping[str, Mapping[str, Any]] = field(
@@ -173,6 +181,9 @@ def voice_to_dict(v: VoiceSettings) -> dict[str, Any]:
         "ring_timeout_s": v.ring_timeout_s,
         "max_calls_per_run": v.max_calls_per_run,
         "slow_models": list(v.slow_models),
+        "first_models": {
+            lang: list(names) for lang, names in sorted(v.first_models.items())
+        },
         "model_params": {
             endpoint: dict(params)
             for endpoint, params in sorted(v.model_params.items())
@@ -221,6 +232,25 @@ def _model_params(raw: Any, problems: list[str]) -> dict[str, dict[str, Any]] | 
             else:
                 fields[key] = value
         out[endpoint] = fields
+    return out
+
+
+def _first_models(raw: Any, problems: list[str]) -> dict[str, tuple[str, ...]]:
+    """voice.json's `first_models`: {language: [endpoint name, ...]}; {} (and the problems
+    listed) when it is not one."""
+    if not isinstance(raw, Mapping):
+        problems.append("first_models must map a language to a list of endpoint names")
+        return {}
+    out: dict[str, tuple[str, ...]] = {}
+    for lang, names in raw.items():
+        if not isinstance(lang, str) or lang not in KNOWN_LOCALES:
+            problems.append(f"first_models: {str(lang)[:8]!r} is not a known locale")
+        elif not isinstance(names, list | tuple) or not all(
+            isinstance(n, str) and ENDPOINT_NAME_RE.match(n) for n in names
+        ):
+            problems.append(f"first_models.{lang} must be a list of endpoint names")
+        else:
+            out[lang] = tuple(names)
     return out
 
 
@@ -306,6 +336,9 @@ def voice_from_dict(data: Any) -> VoiceSettings:
     if not isinstance(slow, list | tuple) or not all(isinstance(s, str) for s in slow):
         problems.append("slow_models must be a list of endpoint names")
         slow = base.slow_models
+    first_models = base.first_models
+    if "first_models" in data:
+        first_models = _first_models(data["first_models"], problems)
     model_params = base.model_params
     if "model_params" in data:
         model_params = _model_params(data["model_params"], problems) or {}
@@ -331,6 +364,7 @@ def voice_from_dict(data: Any) -> VoiceSettings:
             data, "max_calls_per_run", base.max_calls_per_run, 1, 10, problems
         ),
         slow_models=tuple(slow),
+        first_models=first_models,
         model_params=model_params,
         speech_timeout_ms=_int(
             data,

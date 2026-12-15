@@ -91,6 +91,7 @@ from typing import Any
 
 from .. import timeline
 from ..gateway import AIError, AllRateLimited
+from ..i18n import normalize_locale
 from ..ids import Cat, is_id, new_id, pseudonym_id
 from ..memory.state import ConversationState, from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
@@ -820,21 +821,32 @@ class VoiceService:
             self.config, self.runtimes.clients.secrets, self.s3, rt, self.clock
         )
 
-    def engine(self, rt: TenantRuntime, vs: VoiceSettings) -> Any:
-        """The tenant's engine with the call cascade: its allow-list order, slow endpoints last,
-        each endpoint with the call's extra request fields laid over its own (vs.model_params:
-        gpt-oss reasons "low" on a call). Never an endpoint the tenant did not allow. Cached per
-        tenant on the endpoints, their fields and the clone."""
+    def engine(self, rt: TenantRuntime, vs: VoiceSettings, language: str = "") -> Any:
+        """The tenant's engine with the call cascade: the call language's first endpoints
+        (vs.first_models, e.g. 120b first on a Dutch call), then its allow-list order with slow
+        endpoints last, each endpoint with the call's extra request fields laid over its own
+        (vs.model_params: gpt-oss reasons "low" on a call). Never an endpoint the tenant did
+        not allow. Cached per tenant and language on the endpoints, their fields and the
+        clone."""
         cascade = list(getattr(rt.engine, "cascade", []) or [])
-        slow = set(vs.slow_models)
-        ordered = [e for e in cascade if e.name not in slow] + [
-            e for e in cascade if e.name in slow
+        lang = normalize_locale(language) or ""
+        first_names = [
+            n for n in vs.first_models.get(lang, ()) if any(e.name == n for e in cascade)
         ]
+        first = [next(e for e in cascade if e.name == n) for n in dict.fromkeys(first_names)]
+        rest = [e for e in cascade if e.name not in set(first_names)]
+        slow = set(vs.slow_models)
+        ordered = (
+            first
+            + [e for e in rest if e.name not in slow]
+            + [e for e in rest if e.name in slow]
+        )
         ordered = [_with_params(e, vs.model_params.get(e.name)) for e in ordered]
         key = _cascade_key(ordered)
         if key == _cascade_key(cascade) and self._make_engine is None:
             return rt.engine
-        cached = self._engines.get(rt.slug)
+        cache_name = f"{rt.slug}|{lang}"
+        cached = self._engines.get(cache_name)
         if (
             cached is not None
             and cached[0] == key
@@ -847,7 +859,7 @@ class VoiceService:
             from ..engine.turn import TurnEngine
 
             engine = TurnEngine(rt.clone, rt.engine.gateway, ordered)
-        self._engines[rt.slug] = (key, engine)
+        self._engines[cache_name] = (key, engine)
         return engine
 
     def _tenant(
@@ -1639,7 +1651,7 @@ class VoiceService:
             }
 
         voice = records.update_contact(call.user_id, begin) or voice
-        engine = self.engine(rt, vs)
+        engine = self.engine(rt, vs, locale)
         # The names WhatsApp's vault knows are masked on the call from the first word on, so
         # the restored goal never reaches the model with a name the detector would miss.
         vault = AliasVault()
@@ -1819,7 +1831,7 @@ class VoiceService:
         config = dict(progress.get("config") or {})
         language = str(config.get("language") or rt.settings.default_locale)
         tz = str(config.get("timezone") or rt.settings.timezone)
-        engine = self.engine(rt, vs)
+        engine = self.engine(rt, vs, language)
         vault = AliasVault.from_dict(voice.vault)
         seq = int(progress.get("turns") or 0) + 1
         detecting = self.monotonic()
@@ -2807,7 +2819,8 @@ class VoiceService:
             rt = self.runtimes.get(slug)
             vs = self.voice_settings(slug)
             self.records(rt)
-            self.engine(rt, vs)
+            for language in rt.settings.locales or [rt.settings.default_locale]:
+                self.engine(rt, vs, language)
         except Exception as e:  # noqa: BLE001 - a warm-up must never fail the socket
             log_event(log, "relay_warm_error", level=logging.WARNING,
                       tenant=slug if known else None, error=type(e).__name__)  # fmt: skip
@@ -3299,6 +3312,11 @@ class VoiceService:
             "caller_id": mask_number(caller) if caller else "",
             "call_back": self.twilio.number_settings() if caller else {"ok": False},
             "cascade": [e.name for e in cascade],
+            # The cascade a call in each of the tenant's languages runs on (vs.first_models).
+            "cascade_by_language": {
+                lang: [e.name for e in getattr(self.engine(rt, vs, lang), "cascade", [])]
+                for lang in (rt.settings.locales or [rt.settings.default_locale])
+            },
             # The request fields each call endpoint carries (e.g. reasoning_effort "low").
             "cascade_params": {
                 e.name: dict(e.params) for e in cascade if getattr(e, "params", None)

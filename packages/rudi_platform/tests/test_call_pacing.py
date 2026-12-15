@@ -350,9 +350,10 @@ class Settings(unittest.TestCase):
         for clone in (None, Raising(), Without(), object()):
             self.assertEqual(pacing.pacing_of(clone), pacing.Pacing())
 
-    def test_healthiest_has_pacing_with_the_defaults(self):
+    def test_healthiest_has_pacing_with_a_later_phrase(self):
+        # Healthiest speaks the phrase only after 1500 ms (the bench of 2026-12-15).
         got = pacing.pacing_of(healthiest_clone())
-        self.assertEqual(got, pacing.Pacing(present=True))
+        self.assertEqual(got, pacing.Pacing(present=True, filler_after_ms=1500))
 
     def test_cms_clone_has_none(self):
         self.assertEqual(pacing.pacing_of(World().clone()), pacing.Pacing())
@@ -602,10 +603,10 @@ class Prompt(unittest.TestCase):
 
 # --------------------------------------------------------------------------- the compositions
 class Compositions(unittest.TestCase):
-    def test_healthiest_composes_it_with_its_defaults(self):
+    def test_healthiest_composes_it(self):
         items = {i["skill"]: i for i in healthiest.COMPOSITION["skills"]}
         self.assertIn("call-pacing", items)
-        self.assertNotIn("settings", items["call-pacing"])
+        self.assertEqual(items["call-pacing"]["settings"], {"filler_after_ms": 1500})
         clone = healthiest_clone()
         self.assertIn("call-pacing", clone.composed.per_channel["voice"])
         self.assertNotIn("call-pacing", clone.composed.per_channel["whatsapp"])

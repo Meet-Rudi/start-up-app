@@ -45,9 +45,9 @@ memory field changes. On a call:
     or "stop calling me" must stop the calls, and Rudi should sound like the same Rudi.
   - Call-backs are promised only inside the check-in hours (`CHECK_IN_HOURS`).
   - The guidance is the same asset on both channels (no `health_guidance@voice`).
-  - The Call-pacing pack (skill `call-pacing`, its defaults): replies of at most 25 words, and
-    a short neutral phrase ("Oké.", "Even kijken.") when a reply is not ready 600 ms after they
-    stopped talking, so the caller is never left in silence (the edge speaks it).
+  - The Call-pacing pack (skill `call-pacing`): replies of at most 25 words, and a short
+    neutral phrase ("Oké.", "Even kijken.") when a reply is not ready 1500 ms after their words
+    reached the edge, so the caller is never left in silence (the edge speaks it).
 
 The registry is in memory until PlanetScale holds it: `seed()` builds the clone into a store at
 every start, with the ids of the tenant's TenantIdentity, so the edge serves the same ids each time.
@@ -195,6 +195,9 @@ OVERRIDES: dict[str, dict[str, Any]] = {
         "farewell_in": ["commit", "committed"],
         "no_budget_note_in": ["get_to_know"],
     },
+    # The late-reply phrase only when a reply is really slow (the bench of 2026-12-15: at 600
+    # ms it came on half the turns, a quarter of a second before the reply itself).
+    "call-pacing": {"filler_after_ms": 1500},
 }
 
 # The questions Rudi asks, in order (keys of rudi_skills/get_to_know/questions.json). Pruning

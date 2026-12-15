@@ -1075,6 +1075,33 @@ class Placer(Harness):
         )
         self.assertEqual([e.name for e in engine.cascade], ["fake", "ovh-gpt-oss-120b"])
 
+    def test_a_dutch_call_leads_with_its_first_models(self):
+        rt = self.runtimes.get(SLUG)
+        vs = self.service.voice_settings(SLUG)
+        self.assertEqual(vs.first_models, {"nl": ("ovh-gpt-oss-120b",)})
+        for lang in ("nl", "nl-BE"):
+            engine = self.service.engine(rt, vs, lang)
+            self.assertEqual(
+                [e.name for e in engine.cascade], ["ovh-gpt-oss-120b", "fake"], lang
+            )
+            # Still low effort on 120b.
+            self.assertEqual(engine.cascade[0].params.get("reasoning_effort"), "low")
+        english = self.service.engine(rt, vs, "en")
+        self.assertEqual([e.name for e in english.cascade], ["fake", "ovh-gpt-oss-120b"])
+        # An endpoint the tenant did not allow is never added.
+        other = dataclasses.replace(vs, first_models={"en": ("ovh-gpt-oss-20b", "fake")})
+        engine = self.service.engine(rt, other, "en")
+        self.assertEqual([e.name for e in engine.cascade], ["fake", "ovh-gpt-oss-120b"])
+
+    def test_first_models_round_trip_and_bad_values(self):
+        vs = voice_from_dict({"first_models": {"en": ["ovh-gpt-oss-120b"]}})
+        self.assertEqual(vs.first_models, {"en": ("ovh-gpt-oss-120b",)})
+        self.assertEqual(voice_from_dict(voice_to_dict(vs)), vs)
+        self.assertEqual(voice_from_dict({"first_models": {}}).first_models, {})
+        for bad in ({"xx": ["a"]}, {"nl": "ovh-gpt-oss-120b"}, {"nl": ["Bad Name"]}, ["nl"]):
+            with self.assertRaises(SettingsError, msg=repr(bad)):
+                voice_from_dict({"first_models": bad})
+
 
 # ----------------------------------------------------------------------------- a call on the wire
 class LiveCall(Harness):
@@ -1664,7 +1691,8 @@ class SimulatedCalls(Harness):
         self.assertTrue(out["hung_up"])
         self.assertEqual(out["voice"]["tts_provider"], "ElevenLabs")
         for t in turns:
-            self.assertEqual(t["model"], "fake")
+            # A Dutch call leads with gpt-oss-120b (VoiceSettings.first_models).
+            self.assertEqual(t["model"], "ovh-gpt-oss-120b")
             self.assertIsInstance(t["latency_ms"], int)
         # Nothing was dialled, the records are the synthetic person's; no socket, no link.
         self.assertEqual(self.twilio.placed, [])
@@ -2122,7 +2150,9 @@ class CallLatency(Harness):
         self.assertEqual(out["statusCode"], 200)
         get.assert_called_once_with(SLUG)
         records.assert_called_once()
-        engine.assert_called_once()
+        # One call engine per language of the tenant (a Dutch call leads with another model).
+        rt = self.runtimes.get(SLUG)
+        self.assertEqual(engine.call_count, len(rt.settings.locales or ["x"]))
         [warmed] = log_lines(logs.output, "relay_warmed")
         self.assertEqual(warmed["tenant"], SLUG)
         self.assertIsInstance(warmed["ms"], int)
@@ -2171,10 +2201,11 @@ class CallLatency(Harness):
 
     def test_the_model_request_carries_it(self):
         self.open_call()
-        # The fast endpoint ("fake") fails, so the turn goes to gpt-oss-120b.
+        # A Dutch call leads with gpt-oss-120b (first_models); it fails, so the turn goes on
+        # to "fake", which carries no reasoning field.
         self.transport.replies = ["FAIL", env("Hoe gaat het?")]
         self.say("Hallo")
-        fake, oss = self.transport.calls[-2:]
+        oss, fake = self.transport.calls[-2:]
         self.assertNotIn("reasoning_effort", fake["fields"])
         self.assertEqual(oss["fields"]["reasoning_effort"], "low")
         self.assertEqual(self.spoken()[-1], "Hoe gaat het?")
