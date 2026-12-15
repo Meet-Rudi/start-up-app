@@ -27,6 +27,7 @@ Every answer carries ids and counts only: never a number, a name or content.
 | `erase` | `tenant`, `user_id` or `handle`, `confirm` (the `usr_` id again), `requested_via` (`operator`, `console`, `api`), `requested_by` (`acc_…`, optional), `erasure_id` (to resume) | A person's right to erasure. `confirm` must repeat the `usr_` id that `preview` gave, so a payload naming the wrong person erases nobody (`confirm_mismatch`). |
 | `forget_synthetic` | `tenant`, `user_id` | One conversation of the edge's `simulate`: every contact found must be marked synthetic and be on a `+1000…`/`+999…` number (`not_synthetic` otherwise). |
 | `sweep_synthetic` | `tenant`, `limit` (default 25, at most 200) | Every synthetic conversation of the tenant, at most `limit` per run and within the run's time budget; `left` > 0 means run it again. Real people are counted as `not_synthetic` and left alone. |
+| `sweep_testers` | `tenant`, `confirm` (the tenant's slug again), `started_before` (ISO 8601, optional), `limit`, `dry_run` | The testers' conversations: people whose contact carries `extra["tester"]` = `{"since", "via": "console", "by"}`, set by the edge admin's `start_test` (the tenant console's Testing page) on the contact it creates, never on a participant who was already there. With `started_before`, only testers started before it (one whose start cannot be read is kept). Testers are real people, so `confirm` repeats the slug, and `dry_run` counts them (`testers`) without erasing. Each tester gets a request of kind `tester`; the tenant zone's plan is to erase them 30 days after go-live. |
 | `status` | `tenant`, `erasure_id` | A request and its receipt. |
 
 A `handle` (the person's E.164 number) is turned into their `usr_` id with the tenant's pseudonym
@@ -34,8 +35,8 @@ salt, as the edge does: `pseudonym_id(salt, "whatsapp", number, scope=clone)`; t
 that id. The number is never logged or answered. Refusals answer `"ok": false` with a code:
 `unknown_action`, `bad_tenant`, `unknown_tenant`, `missing_person`, `ambiguous` (both `user_id`
 and `handle`), `bad_user_id`, `no_salt`, `confirm_mismatch`, `bad_via`, `bad_requested_by`,
-`no_contact`, `not_synthetic`, `bad_limit`, `bad_erasure_id`, `no_erasure`, `other_person` (an
-`erasure_id` of someone else).
+`no_contact`, `not_synthetic`, `bad_limit`, `bad_started_before`, `bad_erasure_id`,
+`no_erasure`, `other_person` (an `erasure_id` of someone else).
 
 ## 3. The order of an erasure
 

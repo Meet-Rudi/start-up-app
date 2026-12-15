@@ -16,6 +16,12 @@ module and retention later. Every answer carries ids and counts only, never a nu
                       other
     sweep_synthetic   {"tenant", "limit": 25}: every synthetic conversation of the tenant, at most
                       `limit` per run and within the run's time budget ("left": run again)
+    sweep_testers     {"tenant", "confirm": "<the tenant's slug>", "started_before": ISO 8601,
+                      "limit": 25, "dry_run": true}: the testers' conversations (contact.extra
+                      ["tester"], set by the tenant console's start_test), those started before
+                      `started_before` when it is given (a tester whose start cannot be read is
+                      then kept). Testers are real people, so `confirm` repeats the slug, and
+                      `dry_run` counts them without erasing
     status            {"tenant", "erasure_id"}: a request and its receipt
 
 A handle is turned into the person's usr_ id with the tenant's pseudonym salt (the WhatsApp id,
@@ -24,6 +30,7 @@ which their calls share) and never logged or answered.
 
 from __future__ import annotations
 
+import datetime
 import logging
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -39,12 +46,15 @@ from .erasure import (
     DONE,
     KIND_ERASURE,
     KIND_SYNTHETIC,
+    KIND_TESTER,
     VIA,
     ErasureError,
     Janitor,
     Request,
     is_synthetic,
+    is_tester,
     subject_hash,
+    tester_since,
 )
 
 log = logging.getLogger(__name__)
@@ -100,7 +110,14 @@ class JanitorConfig:
 class JanitorService:
     """The janitor's Lambda work; AWS clients and connections are injected."""
 
-    ACTIONS = ("preview", "erase", "forget_synthetic", "sweep_synthetic", "status")
+    ACTIONS = (
+        "preview",
+        "erase",
+        "forget_synthetic",
+        "sweep_synthetic",
+        "sweep_testers",
+        "status",
+    )
 
     def __init__(
         self,
@@ -275,11 +292,7 @@ class JanitorService:
         self, event: Mapping[str, Any], context: Any
     ) -> dict[str, Any]:
         slug, identity = self._tenant(event)
-        try:
-            limit = int(event.get("limit") or SWEEP_LIMIT)
-        except (TypeError, ValueError) as e:
-            raise ErasureError("bad_limit", "limit is a number") from e
-        limit = max(1, min(limit, SWEEP_MAX))
+        limit = _limit(event)
         budget = RunBudget.for_lambda(context)
         records = TenantS3Records(self.s3, self.config.bucket, slug)
         key_id = self._key_id(identity.tenant_id)
@@ -311,6 +324,64 @@ class JanitorService:
             "failed": failed,
             "people_seen": seen,
             "not_synthetic": skipped,
+            "left": left,
+            "erasures": done,
+        }
+
+    def _sweep_testers(self, event: Mapping[str, Any], context: Any) -> dict[str, Any]:
+        slug, identity = self._tenant(event)
+        if str(event.get("confirm") or "").strip() != slug:
+            raise ErasureError(
+                "confirm_mismatch", "confirm must repeat the tenant's slug"
+            )
+        before = _instant(event.get("started_before"))
+        limit = _limit(event)
+        dry_run = event.get("dry_run") is True
+        budget = RunBudget.for_lambda(context)
+        records = TenantS3Records(self.s3, self.config.bucket, slug)
+        key_id = None if dry_run else self._key_id(identity.tenant_id)
+        done: list[str] = []
+        failed: list[str] = []
+        seen = not_testers = kept = found = 0
+        left = False
+        for user_id in records.user_ids():
+            if budget.should_hand_over() or (
+                not dry_run and len(done) + len(failed) >= limit
+            ):
+                left = True
+                break
+            seen += 1
+            marked = [c for c in self.janitor.contacts(slug, user_id) if is_tester(c)]
+            if not marked:
+                not_testers += 1
+                continue
+            if before is not None:
+                starts = [tester_since(c) for c in marked]
+                if None in starts or min(s for s in starts if s) >= before:
+                    kept += 1
+                    continue
+            found += 1
+            if dry_run:
+                continue
+            request = self.janitor.new_request(
+                slug, identity.tenant_id, user_id, kind=KIND_TESTER,
+                requested_via="operator",
+            )  # fmt: skip
+            result = self.janitor.run(request, key_id=key_id)
+            (done if result.status == DONE else failed).append(result.id)
+        log_event(log, "janitor_sweep_testers", tenant=slug, dry_run=dry_run,
+                  testers=found, erased=len(done), failed=len(failed), kept=kept,
+                  left=left)  # fmt: skip
+        return {
+            "ok": not failed,
+            "tenant": slug,
+            "dry_run": dry_run,
+            "testers": found,
+            "erased": len(done),
+            "failed": failed,
+            "kept": kept,
+            "people_seen": seen,
+            "not_testers": not_testers,
             "left": left,
             "erasures": done,
         }
@@ -363,6 +434,31 @@ class JanitorService:
 
 def _refusal(code: str, message: str) -> dict[str, Any]:
     return {"ok": False, "error": code, "message": message}
+
+
+def _limit(event: Mapping[str, Any]) -> int:
+    """People one sweep erases: `limit`, 1 to SWEEP_MAX, SWEEP_LIMIT when not given."""
+    try:
+        limit = int(event.get("limit") or SWEEP_LIMIT)
+    except (TypeError, ValueError) as e:
+        raise ErasureError("bad_limit", "limit is a number") from e
+    return max(1, min(limit, SWEEP_MAX))
+
+
+def _instant(value: Any) -> datetime.datetime | None:
+    """An ISO 8601 time as naive UTC (no offset: UTC); None when not given."""
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        at = datetime.datetime.fromisoformat(text)
+    except ValueError as e:
+        raise ErasureError(
+            "bad_started_before", "started_before is an ISO 8601 time"
+        ) from e
+    if at.tzinfo is not None:
+        at = at.astimezone(datetime.UTC).replace(tzinfo=None)
+    return at
 
 
 __all__ = ["JanitorConfig", "JanitorService"]

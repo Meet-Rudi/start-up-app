@@ -28,6 +28,7 @@ from rudi_platform.janitor import (
     FAILED,
     KIND_ERASURE,
     KIND_SYNTHETIC,
+    KIND_TESTER,
     Janitor,
     JanitorConfig,
     JanitorService,
@@ -201,8 +202,19 @@ class FakeContext:
 
 # ---------------------------------------------------------------------------------------- world
 def contact(
-    user_id: str, cnv: str, handle: str, *, synthetic: bool, channel: str
+    user_id: str,
+    cnv: str,
+    handle: str,
+    *,
+    synthetic: bool,
+    channel: str,
+    tester: str | None = None,
 ) -> dict:
+    extra: dict[str, Any] = {"synthetic": True} if synthetic else {}
+    if (
+        tester is not None
+    ):  # the tenant console's start_test marker; tester = its "since"
+        extra["tester"] = {"since": tester, "via": "console", "by": "0f3a9c"}
     return contact_to_dict(
         Contact(
             user_id=user_id,
@@ -214,7 +226,7 @@ def contact(
             locale="en",
             timezone="Europe/Brussels",
             created_at="2026-12-01T10:00:00Z",
-            extra={"synthetic": True} if synthetic else {},
+            extra=extra,
         )
     )
 
@@ -602,6 +614,78 @@ class Service(unittest.TestCase):
             self.assertEqual(w.s3.under(f"conversations/{u}"), [], u)
         self.assertEqual(w.s3.under(w.other), w.bystander)
 
+    @staticmethod
+    def _testers(w: World) -> tuple[str, str]:
+        """w.user, a tester since 1 December (their WhatsApp contact is marked, the call contact
+        is not: start_test marks the contact it creates), and a second tester since 20 December."""
+        w.s3.put_json(
+            key("conversations", w.user, "contact.json"),
+            contact(w.user, w.cnv_wa, REAL, synthetic=False, channel="whatsapp",
+                    tester="2026-12-01T10:00:00Z"),
+        )  # fmt: skip
+        handle = "+15550100003"
+        late = usr(handle)
+        w.s3.put_json(
+            key("conversations", late, "contact.json"),
+            contact(late, new_id(Cat.CONVERSATION), handle, synthetic=False,
+                    channel="whatsapp", tester="2026-12-20T10:00:00+01:00"),
+        )  # fmt: skip
+        return w.user, late
+
+    def test_sweep_testers_counts_first_then_erases_testers_started_before(
+        self,
+    ) -> None:
+        w = World()
+        _, late = self._testers(w)
+        service = w.service()
+        event = {"action": "sweep_testers", "tenant": SLUG, "confirm": SLUG,
+                 "started_before": "2026-12-10T00:00:00Z"}  # fmt: skip
+        dry = service.handle({**event, "dry_run": True}, FakeContext())
+        self.assertTrue(dry["ok"], dry)
+        self.assertEqual((dry["testers"], dry["erased"], dry["kept"]), (1, 0, 1))
+        self.assertEqual(w.writer.calls, [])
+        self.assertNotEqual(w.left_of_user(), [])
+        done = service.handle(event, FakeContext())
+        self.assertTrue(done["ok"], done)
+        self.assertEqual(
+            (done["testers"], done["erased"], done["kept"], done["not_testers"]),
+            (1, 1, 1, 1),
+        )
+        self.assertEqual(w.left_of_user(), [])
+        self.assertNotEqual(w.s3.under(f"conversations/{late}"), [])
+        self.assertEqual(w.s3.under(w.other), w.bystander)
+        status = service.handle(
+            {"action": "status", "tenant": SLUG, "erasure_id": done["erasures"][0]}
+        )
+        self.assertEqual(status["kind"], KIND_TESTER)
+
+    def test_sweep_testers_without_a_cut_off_takes_every_tester(self) -> None:
+        w = World()
+        early, late = self._testers(w)
+        done = w.service().handle(
+            {"action": "sweep_testers", "tenant": SLUG, "confirm": SLUG}, FakeContext()
+        )
+        self.assertTrue(done["ok"], done)
+        self.assertEqual((done["erased"], done["not_testers"]), (2, 1))
+        for u in (early, late):
+            self.assertEqual(w.s3.under(f"conversations/{u}"), [], u)
+        self.assertEqual(w.s3.under(w.other), w.bystander)
+
+    def test_a_dated_sweep_keeps_a_tester_whose_start_cannot_be_read(self) -> None:
+        w = World()
+        w.s3.put_json(
+            key("conversations", w.user, "contact.json"),
+            contact(w.user, w.cnv_wa, REAL, synthetic=False, channel="whatsapp",
+                    tester="soon"),
+        )  # fmt: skip
+        answer = w.service().handle(
+            {"action": "sweep_testers", "tenant": SLUG, "confirm": SLUG,
+             "started_before": "2026-12-10"},
+            FakeContext(),
+        )  # fmt: skip
+        self.assertEqual((answer["erased"], answer["kept"]), (0, 1))
+        self.assertNotEqual(w.left_of_user(), [])
+
     def test_refusals(self) -> None:
         w = World()
         service = w.service()
@@ -620,6 +704,13 @@ class Service(unittest.TestCase):
              "no_erasure"),
             ({"action": "forget_synthetic", "tenant": SLUG, "user_id": usr("+10009990000")},
              "no_contact"),
+            ({"action": "sweep_testers", "tenant": SLUG}, "confirm_mismatch"),
+            ({"action": "sweep_testers", "tenant": SLUG, "confirm": "other"},
+             "confirm_mismatch"),
+            ({"action": "sweep_testers", "tenant": SLUG, "confirm": SLUG,
+              "started_before": "soon"}, "bad_started_before"),
+            ({"action": "sweep_testers", "tenant": SLUG, "confirm": SLUG, "limit": "x"},
+             "bad_limit"),
         ]  # fmt: skip
         for event, code in cases:
             answer = service.handle(event)
