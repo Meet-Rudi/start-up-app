@@ -41,7 +41,7 @@ from rudi_platform.edge.contracts import (
     iso,
     parse_iso,
 )
-from rudi_platform.edge.language import guess_locale
+from rudi_platform.edge.language import guess_locale, mentions_ai
 from rudi_platform.edge.routing import ROUTES_KEY, RouteTable, parse_routes
 from rudi_platform.edge.runtime import AwsClients, EdgeConfig, TenantRuntimes
 from rudi_platform.edge.service import (
@@ -1584,6 +1584,33 @@ class ConfigAndRuntime(Harness):
         self.assertIsNone(guess_locale("ik I", ("en", "nl")))  # a tie
         self.assertIsNone(guess_locale("12345", ("en", "nl")))
         self.assertIsNone(guess_locale("Hallo ik", ("en",)))  # not a tenant language
+
+    def test_mentions_ai_covers_the_call_checks_words(self):
+        # Everything the call edge's own copy matched (voice_service.AI_MENTION) ...
+        from rudi_platform.edge.voice_service import mentions_ai as voice_mentions
+
+        said = (
+            "Ik ben Rudi, een AI-assistent.", "Ich bin ein KI-Assistent.",
+            "I'm Rudi, an AI coach (not a person).", "Je suis une IA.",
+            "Ik ben een vorm van kunstmatige intelligentie.",
+            "I am artificial intelligence.", "Ich bin künstliche Intelligenz.",
+            "C'est l'intelligence artificielle.", "ik ben een ai-coach",
+            "Hoi! Hoe ging het wandelen?", "Hello, how was your walk?",
+        )  # fmt: skip
+        for text in said:
+            with self.subTest(text=text):
+                if voice_mentions(text):
+                    self.assertTrue(mentions_ai(text))
+        # ... and what it missed: "A.I." / "K.I." before a space, Flemish wording.
+        for text in ("Ik ben een A.I. coach.", "I'm an A.I. assistant", "een K.I. coach",
+                     "Ik werk met artificiële intelligentie.",
+                     "Ik ben artificiele intelligentie"):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertTrue(mentions_ai(text))
+        for text in ("Hoi! Hoe ging het wandelen?", "Hello, how was your walk?",
+                     "Wat is je plan?", "Said the maid."):  # fmt: skip
+            with self.subTest(text=text):
+                self.assertFalse(mentions_ai(text))
 
 
 if __name__ == "__main__":
