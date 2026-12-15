@@ -240,6 +240,31 @@ Each saved step is also an `audit_trail_events` row (`onboarding.step.save`, tar
   origin. It goes live when `site/` reaches main. A tenant's invitation links to its own copy,
   so build one per slug until a service serves the zone.
 
+### Testing page
+
+The tenant console's first page, beside the zone until a tenant zone backend exists:
+`web/onboarding/testing.html` (+ `testing.js`, `testing.css`, `i18n/testing-{en,nl}.js`), built by
+`build_pages.py` into `site/onboarding/{slug}/testing/`, sharing the zone copy's `static/` and
+service (the `rudi-service` meta tag takes the zone's `rudi-samples` value; same CSP rule).
+Published at `https://meet-rudi.github.io/start-up-app/onboarding/{slug}/testing/`.
+
+- **Way in:** the address Rudi was requested with gets a code by e-mail (`POST /console/code`;
+  every address gets the same answer; 8 characters, 12 hours, shareable with colleagues using
+  the same address). The address and code stay in the tab's sessionStorage only.
+- **Let Rudi write first:** a colleague's WhatsApp number, nl or en, and a consent tick; `POST
+  /console/start` asks the edge admin's `start_test` (docs/platform/edge.md §5). Results in plain
+  words: sent, WhatsApp refused it, already talking with Rudi, asked to stop, daily limit (25),
+  paused, template not approved, enrolled-only, not a number, simulate's numbers.
+- **Escalations:** `POST /console/escalations`, open and acknowledged, newest first, with the
+  kind's label and explanation, local time, masked number, `usr_` id and a Tester tag; "the
+  e-mail alert goes to" the tenant's `alert_email`, masked. Read-only: moving a status stays in
+  the cockpit. The team's alert e-mails link here (`TENANT_CONSOLE_URL`, edge.md §6).
+- **Publishing** (in this order): `python deploy.py edge-whatsapp` (the action, the alert link,
+  the layer), then edge-scheduler, edge-voice and the janitor for the new layer; `python deploy.py
+  welcome-zone`; `python web/onboarding/build_pages.py --slug healthiest --name "Healthiest"
+  --lang nl`; commit `site/onboarding/healthiest/` and merge to main (Pages publishes). Set
+  Healthiest's `alert_email` to the request address so the team gets the alerts.
+
 ## 8. Follow-ups (not done in this design step)
 
 1. **Cockpit:** the Onboarded stage and the two operations the zone's service invokes

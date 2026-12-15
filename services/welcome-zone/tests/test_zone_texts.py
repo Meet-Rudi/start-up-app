@@ -242,5 +242,65 @@ class KeysInUse(unittest.TestCase):
         self.assertNotRegex(self.js, r'setCustomValidity\([^)]*\?\s*""\s*:\s*"')
 
 
+TESTING_BODY_RE = re.compile(
+    r"^\(self\.RudiTestingStrings = self\.RudiTestingStrings \|\| \{\}\)\.(\w\w) = "
+    r"(\{\n.*\n\});\s*$",
+    re.DOTALL | re.MULTILINE,
+)
+
+
+def testing_catalogue(lang: str) -> dict[str, str]:
+    found = TESTING_BODY_RE.search(read("i18n", f"testing-{lang}.js"))
+    if not found or found.group(1) != lang:
+        raise AssertionError(f"i18n/testing-{lang}.js: no '….{lang} = {{…}};' body")
+    return json.loads(found.group(2))
+
+
+class TestingPageTexts(unittest.TestCase):
+    """The Testing page (testing.html, testing.js): English and Dutch alike, every key in use."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.en, cls.nl = testing_catalogue("en"), testing_catalogue("nl")
+        cls.js = read("testing.js")
+        cls.page = PageKeys()
+        cls.page.feed(read("testing.html"))
+
+    def test_same_keys_placeholders_and_quotes(self) -> None:
+        self.assertEqual(list(self.nl), list(self.en))
+        for cat in (self.en, self.nl):
+            for key, text in cat.items():
+                self.assertTrue(text.strip(), key)
+                self.assertNotRegex(text, r"[\"']", key)
+                self.assertEqual(
+                    sorted(PLACEHOLDER_RE.findall(text)),
+                    sorted(PLACEHOLDER_RE.findall(self.en[key])),
+                    key,
+                )
+
+    def test_every_key_in_use_is_there(self) -> None:
+        for key, kids in self.page.texts:
+            self.assertIn(key, self.en, f"testing.html {key}")
+            slots = [int(n) for n in re.findall(r"\{(\d+)\}", self.en[key])]
+            if slots:
+                self.assertLess(max(slots), kids, key)
+        keys = set()
+        for first in tr_first_arguments(self.js):
+            keys |= set(re.findall(r'(?:^|[?:(])\s*"([^"]+)"', first))
+        for key in keys:
+            if not key.endswith("."):
+                self.assertIn(key, self.en, f"testing.js tr() {key}")
+        kinds = re.search(r"const KINDS = \[([^\]]+)\]", self.js).group(1)
+        for kind in re.findall(r'"([\w-]+)"', kinds):
+            self.assertIn(f"label.{kind}", self.en)
+            self.assertIn(f"kind.{kind}", self.en)
+        for key in ("kind.other", "status.open", "status.acknowledged", "esc.tester"):
+            self.assertIn(key, self.en)
+        for kind in ("send_failed", "known", "stopped", "rate_limited", "tenant_paused",
+                     "no_template", "not_open", "bad_number", "simulated_number",
+                     "bad_locale", "other"):  # fmt: skip
+            self.assertIn(f"result.{kind}", self.en)
+
+
 if __name__ == "__main__":
     unittest.main()

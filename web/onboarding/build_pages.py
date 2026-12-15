@@ -5,7 +5,10 @@ Build a tenant's GitHub Pages copy of the welcome zone mock-up into site/onboard
     site/onboarding/{slug}/index.html       web/onboarding/index.html, paths rewritten, the tenant's
                                             name and slug in it, with a CSP
     site/onboarding/{slug}/static/...       onboarding.js, onboarding.css, the text catalogues
-                                            (i18n/), the brand and the video
+                                            (i18n/), the brand and the video; testing.js/.css
+    site/onboarding/{slug}/testing/index.html  web/onboarding/testing.html, the tenant console's
+                                            Testing page (code by e-mail, Rudi writes first,
+                                            escalations), same service, same CSP rule
 
 The copy opens in the request's language (--lang, the rudi-lang meta tag); the header's toggle
 switches it to any of the four for that tab.
@@ -130,7 +133,62 @@ def build(slug: str, org: str, lang: str = "en") -> str:
         sys.exit("!! the Pages copy does not carry its rudi-slug")
     if f"connect-src {origin};" not in page:
         sys.exit("!! the Pages copy's CSP does not allow the welcome-zone service")
+    build_testing(out, slug, org, lang, samples)
     return out
+
+
+SERVICE_RE = re.compile(r'<meta name="rudi-service" content="[^"]*">')
+TESTING_LANGS = ("nl", "en")  # i18n/testing-*.js
+
+
+def build_testing(out: str, slug: str, org: str, lang: str, service: str) -> None:
+    """site/onboarding/{slug}/testing/index.html: the tenant console's Testing page, sharing the
+    zone copy's static/ folder, asking the same welcome-zone service (/console/*)."""
+    static = os.path.join(out, "static")
+    for name in ("testing.js", "testing.css"):
+        shutil.copy(os.path.join(HERE, name), static)
+    with open(os.path.join(HERE, "testing.html"), encoding="utf-8") as fh:
+        page = fh.read()
+    if (
+        MARKER not in page
+        or not ORG_RE.search(page)
+        or not SLUG_META_RE.search(page)
+        or not SERVICE_RE.search(page)
+        or not LANG_META_RE.search(page)
+    ):
+        sys.exit("!! web/onboarding/testing.html lacks one of its meta tags")
+    page = page.replace(
+        MARKER,
+        MARKER
+        + f'<meta http-equiv="Content-Security-Policy" content="{csp(service)}">\n'
+        + '<meta name="referrer" content="no-referrer">\n',
+        1,
+    )
+    page = ORG_RE.sub(
+        f'<meta name="rudi-org" content="{htmllib.escape(org, quote=True)}">', page, 1
+    )
+    page = SLUG_META_RE.sub(f'<meta name="rudi-slug" content="{slug}">', page, 1)
+    page = SERVICE_RE.sub(f'<meta name="rudi-service" content="{service}">', page, 1)
+    opens = lang if lang in TESTING_LANGS else "en"
+    page = LANG_META_RE.sub(f'<meta name="rudi-lang" content="{opens}">', page, 1)
+    page = page.replace('"../brand/', '"../static/brand/')
+    for name in ("onboarding.css", "testing.css"):
+        page = page.replace(f'href="{name}"', f'href="../static/{name}"')
+    page = page.replace('src="testing.js"', 'src="../static/testing.js"')
+    page = page.replace('src="i18n/', 'src="../static/i18n/')
+    folder = os.path.join(out, "testing")
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "index.html"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(page)
+    missing = [
+        ref
+        for ref in sorted(set(re.findall(r'"\.\./(static/[^"?#]+)', page)))
+        if not os.path.isfile(os.path.join(out, ref))
+    ]
+    if missing:
+        sys.exit("!! the Testing page copy lacks: " + ", ".join(missing))
+    if f'<meta name="rudi-slug" content="{slug}">' not in page:
+        sys.exit("!! the Testing page copy does not carry its rudi-slug")
 
 
 def main() -> None:
@@ -150,6 +208,9 @@ def main() -> None:
     print(f"Pages copy built: {out}")
     print(
         f"   https://meet-rudi.github.io/start-up-app/onboarding/{args.slug}/ after a push to main"
+    )
+    print(
+        f"   https://meet-rudi.github.io/start-up-app/onboarding/{args.slug}/testing/ (Testing)"
     )
 
 

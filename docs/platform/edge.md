@@ -322,7 +322,7 @@ same call marker), though it does not count against the calls' own `weekly_max`.
 variables), `create_template` (a `twilio/text` template; with `"submit": true` also asks WhatsApp to
 approve it), `submit_template`, `template_status` (WhatsApp's approval status and rejection
 reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `import_contacts`,
-`check_tenant`, `index_escalations` (the tenant's escalation index from the records, §6),
+`start_test` (below), `check_tenant`, `index_escalations` (the tenant's escalation index from the records, §6),
 `simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail; returns the
 turn's `signals` and the `get_to_know` field; `"version": "staging"` runs the clone's staging
 version and `"offer_call": true` offers the get-to-know call, both for kind `inbound` only),
@@ -362,6 +362,29 @@ The answer holds counts (`received`, `created`, `known`, `upgraded`, `first_touc
 outcome. Numbers go to the contact record only (S3 under the tenant's key; PlanetScale only
 encrypted, `runtime_handles.value_enc`), never to a log line, an answer or a plain record; they
 leave AWS only to Twilio, to send.
+
+`start_test` is the tenant console's Testing page (welcome-zone.md "Testing page", asked by the
+welcome-zone service): Rudi writes first to one tester, at once (`edge/testers.py`).
+
+```json
+{"action": "start_test", "tenant": "healthiest", "number": "+32470000001", "locale": "nl",
+ "by": "0f3a9c1d2e4b"}
+```
+
+`by` is a short hex hash of the console's e-mail address (never the address). A new number
+becomes a contact exactly as `import_contacts` makes one, but admitted `open`, with no consent
+recorded and the tester marker `extra["tester"] = {"since": <ISO time with offset>, "via":
+"console", "by"}` (the data janitor's `sweep_testers` erases by it; it is set only on contacts
+`start_test` creates). The approved first-touch template (`{{1}}` = org name) goes at once,
+whatever `first_contact` says. Answer `{"ok", "outcome": "sent" | "failed" | "refused",
+"user_id", "error"}`, never the number. Refusals: `known` (the number already belongs to
+someone: nothing sent, no marker), `stopped` (stopped, frozen or blocked), `tenant_paused`,
+`not_open` (an enrolled tenant would not admit an open contact), `no_template`, `rate_limited`
+(25 starts per tenant per rolling 24 h, `tenants/{slug}/console/starts.json`, compare-and-swap),
+`bad_number`, `simulated_number` (`+1000`/`+999`), `bad_locale`, `bad_by`; all before anything is
+written. A failed send answers `failed` / `send_failed` and marks the first touch `failed`: the
+scheduler never retries it, the Testing page may start it again (the marker stays).
+
 Template names are lowercase letters, digits and `_`; categories `UTILITY`, `MARKETING`,
 `AUTHENTICATION`; placeholders `{{1}}`…`{{n}}` without gaps, each with a sample in `variables`:
 
@@ -427,6 +450,12 @@ for a frozen, stopped or blocked person (no reply then) and for synthetic conver
 e-mail** goes from `ALERT_MAIL_FROM` to the tenant's `alert_email` (none: `ALERT_MAIL_TO`, Rudi
 support) and holds the tenant, the kind, the person's `usr_` id, the time, the escalation id,
 what Rudi told them and where to look (the cockpit's war room, `COCKPIT_URL/#warroom?t={slug}`).
+An alert to the tenant's own `alert_email` points instead to its Testing page, under
+Escalations (`TENANT_CONSOLE_URL` on edge-whatsapp, template parameter `TenantConsoleUrl`,
+`{slug}` filled in); when Rudi support is in copy (safety) the war room link follows as "For Rudi
+support". Alerts to Rudi support alone keep the war room. Calls build their alert in
+`edge/voice_service.py` (escalation.recipients/alert_message with `cockpit_url` only): they still
+name the war room until that file passes `console_url` too.
 Never message text, never a number. At most one e-mail per person and kind every 12 hours
 (`alerts.json`); none for synthetic contacts or `simulate`. A kind turned off is recorded only (no
 e-mail, no hand-over line); safety cannot be turned off. Outside the alert hours a non-safety

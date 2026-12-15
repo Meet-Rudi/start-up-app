@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<!-- The tenant this copy is for, its name and slug (build_pages.py sets both, like the welcome
+     zone's), and the welcome-zone service it asks (services/welcome-zone, /console/*). No slug =
+     the MOCK-UP: any code opens it, nothing is sent. rudi-lang: the language it opens in. -->
+<meta name="rudi-org" content="Example Clinic">
+<meta name="rudi-slug" content="">
+<meta name="rudi-service" content="https://sw4zdicudutyd2euxdj474r4ka0sgnem.lambda-url.eu-central-1.on.aws">
+<meta name="rudi-lang" content="nl">
+<title>Testing · Rudi</title>
+<link rel="icon" href="../brand/assets/favicon.png">
+<link rel="stylesheet" href="../brand/rudi-brand.css">
+<link rel="stylesheet" href="onboarding.css">
+<link rel="stylesheet" href="testing.css">
+<script src="i18n/testing-en.js" defer></script>
+<script src="i18n/testing-nl.js" defer></script>
+<script src="testing.js" defer></script>
+<!--
+  The tenant console's Testing page (docs/onboarding/welcome-zone.md "Testing page"): the team
+  lets Rudi write first to a colleague's WhatsApp number and sees the escalations Rudi records.
+  The way in: the e-mail address Rudi was requested with gets a code (12 hours); the code is kept
+  in this tab only. Texts: data-i18n keys in i18n/testing-*.js (English is the source).
+-->
+</head>
+<body>
+
+<svg class="ob-sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <clipPath id="ob-clip-circle"><circle cx="12" cy="12" r="12"/></clipPath>
+    <clipPath id="ob-clip-upper"><path d="M0 0H24L0 24Z"/></clipPath>
+    <clipPath id="ob-clip-lower"><path d="M24 0V24H0Z"/></clipPath>
+  </defs>
+  <symbol id="i-arrow-right" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M7.9 20A9 9 0 1 0 4 16.1L2 22Z"/></symbol>
+  <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15Z"/><path d="M10 20.5a2 2 0 0 0 4 0"/></symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.6-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.6 4.5L20 16M20 20v-4h-4"/></symbol>
+  <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+  <symbol id="flag-nl" viewBox="0 0 24 24">
+    <g clip-path="url(#ob-clip-circle)">
+      <g clip-path="url(#ob-clip-upper)">
+        <rect width="24" height="8" fill="#ae1c28"/><rect y="8" width="24" height="8" fill="#fff"/><rect y="16" width="24" height="8" fill="#21468b"/>
+      </g>
+      <g clip-path="url(#ob-clip-lower)">
+        <rect width="8" height="24" fill="#1a1a1a"/><rect x="8" width="8" height="24" fill="#fdda24"/><rect x="16" width="8" height="24" fill="#ef3340"/>
+      </g>
+      <path d="M24 0 0 24" stroke="#fff" stroke-width="1"/>
+    </g>
+  </symbol>
+  <symbol id="flag-en" viewBox="0 0 24 24">
+    <g clip-path="url(#ob-clip-circle)">
+      <rect width="24" height="24" fill="#012169"/>
+      <path d="M0 0l24 24M24 0 0 24" stroke="#fff" stroke-width="4.8"/>
+      <path d="M0 0l24 24M24 0 0 24" stroke="#c8102e" stroke-width="1.6"/>
+      <path d="M12 0v24M0 12h24" stroke="#fff" stroke-width="6.4"/>
+      <path d="M12 0v24M0 12h24" stroke="#c8102e" stroke-width="3.6"/>
+    </g>
+  </symbol>
+</svg>
+
+<p class="ob-mock" id="t-mock" data-i18n="mock">Mock-up · nothing is sent</p>
+
+<header class="ob-top">
+  <div class="ob-wrap ob-top__bar">
+    <a class="ob-logo" href="https://meetrudi.eu/en"><img src="../brand/assets/rudi-logo.png" alt="Rudi" width="95" height="38"></a>
+    <div class="ob-top__side">
+      <span class="r-pill ob-org" data-org>Example Clinic</span>
+      <label class="r-visually-hidden" for="t-lang" data-i18n="language">Language</label>
+      <select class="r-pill ob-lang" id="t-lang">
+        <option value="nl" lang="nl">Nederlands</option>
+        <option value="en" lang="en">English</option>
+      </select>
+    </div>
+  </div>
+</header>
+
+<main class="ob-wrap" id="main">
+
+  <!-- 1 The way in: a code to the address Rudi was requested with -->
+  <form class="ob-gate" id="t-gate" novalidate>
+    <h1 class="ob-h1" id="h-gate" tabindex="-1" data-i18n="gate.h">Test Rudi for <span class="r-under" data-org>Example Clinic</span>.</h1>
+    <p class="ob-lead" data-i18n="gate.lead">Enter the e-mail address Rudi was requested with. We e-mail a code to it.</p>
+    <div class="r-field">
+      <label class="r-label" for="t-email" data-i18n="gate.email">E-mail address</label>
+      <input class="r-input" id="t-email" type="email" required maxlength="254" autocomplete="email" autocapitalize="off" spellcheck="false" aria-describedby="t-gate-msg">
+      <p class="r-error" data-i18n="gate.email_error">Fill in an e-mail address.</p>
+    </div>
+    <button class="r-btn" type="submit" data-i18n="gate.send">E-mail me a code <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+    <p class="ob-msg" id="t-gate-msg" role="status"></p>
+  </form>
+
+  <!-- 2 The code from the e-mail -->
+  <form class="ob-gate" id="t-code" novalidate hidden>
+    <h1 class="ob-h1" id="h-code" tabindex="-1" data-i18n="code.h">Check your e-mail.</h1>
+    <p class="ob-lead" data-i18n="code.lead">If this is the address Rudi was requested with, a code is on its way. It can take a minute: check your spam folder too. At most five codes are sent an hour.</p>
+    <div class="r-field">
+      <label class="r-label" for="t-code-input" data-i18n="code.label">Code from the e-mail</label>
+      <input class="r-input t-code" id="t-code-input" type="text" required minlength="8" maxlength="12" autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" aria-describedby="t-code-msg">
+      <p class="r-error" data-i18n="code.error">Fill in the code, like ABCD-1234.</p>
+    </div>
+    <button class="r-btn" type="submit" data-i18n="code.open">Open <svg class="ob-i"><use href="#i-lock"/></svg></button>
+    <p class="ob-msg" id="t-code-msg" role="status"></p>
+    <p class="ob-hint">
+      <button class="ob-link ob-link--sm" type="button" id="t-again" data-i18n="code.again">Send a new code</button>
+      <button class="ob-link ob-link--sm" type="button" id="t-other" data-i18n="code.other">Use another address</button>
+    </p>
+    <p class="ob-hint" data-i18n="code.shared">Colleagues can use the same code with the same e-mail address, for 12 hours.</p>
+  </form>
+
+  <!-- 3 The two panels -->
+  <section class="t-panels" id="t-panels" hidden>
+    <h1 class="ob-h1" id="h-panels" tabindex="-1" data-i18n="panels.h">Testing Rudi.</h1>
+    <p class="ob-lead" data-i18n="panels.lead">Let Rudi write first to someone on your team, then see what he flags for your team.</p>
+
+    <form class="t-panel" id="t-start" novalidate>
+      <h2 class="ob-h2"><svg class="ob-i"><use href="#i-chat"/></svg><span data-i18n="start.h">Let Rudi write first</span></h2>
+      <p data-i18n="start.lead">Enter the WhatsApp number of a colleague who tests Rudi. Rudi sends his approved first message to it at once.</p>
+      <div class="r-field">
+        <label class="r-label" for="t-number" data-i18n="start.number">WhatsApp number</label>
+        <input class="r-input" id="t-number" type="tel" required maxlength="24" autocomplete="off" inputmode="tel" aria-describedby="t-number-hint t-start-msg">
+        <p class="ob-hint" id="t-number-hint" data-i18n="start.number_hint">With the country code, like +32 470 12 34 56.</p>
+        <p class="r-error" data-i18n="start.number_error">Fill in a phone number.</p>
+      </div>
+      <fieldset class="ob-block t-langs">
+        <legend class="ob-h2" data-i18n="start.lang">Language of Rudi’s message</legend>
+        <div class="ob-seg">
+          <label><input type="radio" name="t-locale" value="nl" checked><svg class="ob-flag"><use href="#flag-nl"/></svg>Nederlands</label>
+          <label><input type="radio" name="t-locale" value="en"><svg class="ob-flag"><use href="#flag-en"/></svg>English</label>
+        </div>
+      </fieldset>
+      <div class="r-field">
+        <label class="r-check"><input type="checkbox" required id="t-consent"><span data-i18n="start.consent">This person agreed to get a WhatsApp message from Rudi for this test.</span></label>
+        <p class="r-error" data-i18n="start.consent_error">Tick this first.</p>
+      </div>
+      <button class="r-btn" type="submit" data-i18n="start.go">Start <svg class="ob-i"><use href="#i-arrow-right"/></svg></button>
+      <p class="ob-msg" id="t-start-msg" role="status"></p>
+      <div class="ob-note">
+        <h3 class="t-h3" data-i18n="start.sees_h">What your tester sees</h3>
+        <ul class="r-leaf-list">
+          <li data-i18n="start.sees1">Rudi’s first message, the approved WhatsApp template, saying he is an AI coach.</li>
+          <li data-i18n="start.sees2">Once they answer, Rudi replies as the AI coach and asks his get-to-know questions.</li>
+          <li data-i18n="start.sees3">If calls are switched on for your Rudi, he also offers a short get-to-know call.</li>
+          <li data-i18n="start.sees4">Someone already talking with Rudi gets nothing: a test never touches a real conversation.</li>
+        </ul>
+      </div>
+    </form>
+
+    <section class="t-panel" id="t-esc" aria-labelledby="t-esc-h">
+      <div class="t-panel__head">
+        <h2 class="ob-h2" id="t-esc-h"><svg class="ob-i"><use href="#i-bell"/></svg><span data-i18n="esc.h">Escalations</span></h2>
+        <button class="ob-link ob-link--sm" type="button" id="t-refresh" data-i18n="esc.refresh"><svg class="ob-i ob-i--sm"><use href="#i-refresh"/></svg>Refresh</button>
+      </div>
+      <p data-i18n="esc.lead">When Rudi notices something a person should look at, he records it here and e-mails an alert.</p>
+      <p class="ob-hint" id="t-alert-to"></p>
+      <p class="ob-msg" id="t-esc-msg" role="status"></p>
+      <ul class="t-escs" id="t-escs"></ul>
+      <details class="t-kinds">
+        <summary data-i18n="esc.kinds_h">What each kind means</summary>
+        <dl id="t-kinds"></dl>
+      </details>
+    </section>
+  </section>
+</main>
+
+<footer class="ob-foot">
+  <div class="ob-wrap" data-i18n="foot">Questions? Reply to your invitation e-mail. · <a href="https://meetrudi.eu/en">meetrudi.eu</a></div>
+</footer>
+
+</body>
+</html>
