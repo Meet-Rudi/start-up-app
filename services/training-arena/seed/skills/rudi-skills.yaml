@@ -11,7 +11,7 @@
 # home). Paths are checked by tests/test_improve.py; keep them true when the code moves, and bump
 # `version`. A remodel of this catalogue is planned (2026-10-23).
 format: rudi-skills@1
-version: "2026-12-13.1"
+version: "2026-12-15.1"
 
 domains:
   flow: Conversation flow
@@ -828,6 +828,42 @@ skills:
     tests:
       - services/call/tests/test_call.py
     arena: none
+
+  - id: call-pacing
+    name: Call pacing — short replies, no dead air
+    domain: call
+    channels: [call]
+    summary: >-
+      A platform skill and pack of its own (rudi_skills.call_pacing) for a clone's calls: the prompt
+      asks for at most max_words words, the most important thing first, and no opening "okay" or
+      "good question". When no reply is ready filler_after_ms after the person's utterance reached
+      the edge, the call speaks a short neutral phrase from fillers.json ("Okay.", "Let me think…",
+      "Even kijken."), never the same one twice in a call and never on two turns in a row; a reply
+      longer than max_words is sent sentence by sentence. A clone without it runs as before.
+    expected: >-
+      Replies of at most about 25 words; no silence past the setting after the person stops; the
+      phrases are neutral (never agreement, praise, empathy or anything medical), a question gets
+      "Good question." or "Let me think…" but a request to repeat never does; no phrase on a safety,
+      escalation or halt turn.
+    observe: The edge's call_turn log (timing.filler_ms, first_text_ms, chunks, words; filler); the call bench in .work/memtest.
+    code:
+      - packages/rudi_skills/call_pacing/skill.py:Skill
+      - packages/rudi_skills/call_pacing/skill.py:pick_filler
+      - packages/rudi_skills/call_pacing/skill.json
+      - packages/rudi_skills/call_pacing/fillers.json
+      - packages/rudi_platform/edge/voice_service.py
+    knobs:
+      - max_words=25 (8-80)
+      - filler_after_ms=600 (0-3000; 0 = never)
+      - filler_gap_turns=1 (0-10)
+      - sentence_chunks=true
+    tests:
+      - packages/rudi_platform/tests/test_call_pacing.py
+      - packages/rudi_platform/tests/test_edge_voice.py
+    arena: none
+    gaps: >-
+      Composed only by Healthiest; the phrase is chosen from the words heard, before Rudi knows his
+      answer, so after sad news a plain "Okay." can sound flat.
 
   - id: call-goals-and-whatsapp-handoff
     name: Call goals and the WhatsApp hand-off

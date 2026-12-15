@@ -1,0 +1,57 @@
+{
+  "format": "rudi-skill@1",
+  "slug": "call-pacing",
+  "version": "1.0.0",
+  "kind": "real_time",
+  "name": "Call pacing",
+  "summary": "Keeps call replies short, and holds the late-reply phrases: short neutral sounds the call speaks when a reply is not ready soon after the person stopped talking, so the caller is never left in silence.",
+  "channels": [
+    "voice"
+  ],
+  "hooks": [
+    "contribute"
+  ],
+  "prompt_sections": {
+    "pacing": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    }
+  },
+  "settings": {
+    "max_words": {
+      "type": "int",
+      "default": 25,
+      "min": 8,
+      "max": 80,
+      "overridable": true,
+      "description": "The most words a call reply should have (the prompt asks for it; the call does not cut a reply)."
+    },
+    "filler_after_ms": {
+      "type": "int",
+      "default": 600,
+      "min": 0,
+      "max": 3000,
+      "overridable": true,
+      "description": "Edge: speak a late-reply phrase when no reply is ready this many milliseconds after the person's utterance reached the edge. 0: never; the prompt then does not forbid opening acknowledgments either."
+    },
+    "filler_gap_turns": {
+      "type": "int",
+      "default": 1,
+      "min": 0,
+      "max": 10,
+      "overridable": true,
+      "description": "Edge: turns that must pass after a turn with a late-reply phrase before the next one (1: never two turns in a row; 0: any turn may have one)."
+    },
+    "sentence_chunks": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "Edge: a reply longer than max_words is sent to the call sentence by sentence, so the first sentence is spoken sooner."
+    }
+  },
+  "markers": [
+    "# pacing on a call"
+  ]
+}

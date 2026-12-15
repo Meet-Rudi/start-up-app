@@ -97,8 +97,9 @@ freeze.
 
 - **Placed:** `<Connect><ConversationRelay>` inline TwiML with the call's voice and only ids as
   parameters (tenant, user, attempt). Voices per locale (voice.json): nl = ElevenLabs Luk Belcer
-  (nl-BE, CM's), en = Google en-US Journey-D (CM's); Deepgram transcription, 700 ms end of speech,
-  barge-in on speech, backchannels ignored (CM's dials).
+  (nl-BE, CM's), en = Google en-US Journey-D (CM's); Deepgram transcription, barge-in on speech,
+  backchannels ignored (CM's dials); the end of speech is voice.json's `speech_timeout_ms` (600 ms
+  by default, CM's was 700). Then the relay is woken (§11).
 - **setup:** the first setup claims the attempt (a second or forged one is hung up), links the
   socket, builds the call brief from the WhatsApp conversation (goal restored with WhatsApp's vault,
   masked again with the call's; the stage the check-in starts from: `commit`/`committed` with a goal,
@@ -184,7 +185,8 @@ aws lambda invoke --function-name meetrudi-tenant-prod-pool-edge-voice-admin ^
 type %TEMP%\edge-voice.json
 ```
 
-Each turn in the answer carries `latency_ms` and `model`. `check_voice` shows readiness and what
+Each turn in the answer carries `latency_ms`, `model`, its steps (`timing`, §11) and any
+late-reply phrase (`filler`). `check_voice` shows readiness and what
 calling our number back does (the number's Twilio record, read-only); `plan` shows what the placer
 would do now.
 
@@ -424,3 +426,81 @@ Open: moving a booked time is checked against the times open now, but `call_opti
 written while the status is `new` or `offered`, so the skill tells a person with a booked call
 that it cannot be moved from the chat. Offering times while `scheduled` too would let them move
 it; that is the contract's to change (the edge already accepts it).
+
+## 11. Call latency
+
+Added 2026-12-15. Measured before: the model took a median 2.2 s on calls (gpt-oss-20b, JSON
+envelope), and the whole reply went out in one frame. gpt-oss-20b with `reasoning_effort` "low"
+answered the same prompt in a median 707 ms (the admin latency probe). Five changes, all in
+`edge/voice_service.py`, `voice_settings.py` and `voice_twilio.py`; the pacing itself is the
+general skill `call-pacing` (`packages/rudi_skills/call_pacing`, its own pack).
+
+**voice.json** (all optional; Healthiest has no voice.json, so these defaults run):
+
+| Key | Default | What it does |
+|---|---|---|
+| `model_params` | `reasoning_effort: "low"` for `ovh-gpt-oss-20b`, `ovh-gpt-oss-120b`, `groq-gpt-oss-20b`, `groq-gpt-oss-120b` | extra request fields per endpoint on a call, laid over the endpoint's own `params`. Never `model`, `messages`, `response_format`, `max_tokens`; never `reasoning_effort` on a Llama endpoint (it answers HTTP 400). `{}`: none |
+| `speech_timeout_ms` | 600 | ConversationRelay's `speechTimeout`, 600–5000 (Twilio's bounds) |
+| `speaker_events` | false | `events="speaker-events"` on every call; a test call (`call_now`) always has it. Never `tokens-played` (it would send the spoken text back) |
+
+1. **Call model fields.** `VoiceService.engine` builds the call cascade (slow endpoints last, as
+   before) with `model_params` laid over each endpoint; the gateway puts an endpoint's `params`
+   into the request body. The call engine is cached per tenant on the endpoints, their fields and
+   the clone; WhatsApp's engine is untouched. `check_voice` shows `cascade_params`.
+2. **Silence wait** 600 ms (above).
+3. **Warm-up.** Right after Twilio accepts a call (placer, `call_now`, a get-to-know try), the
+   placing Lambda opens the relay's socket, `wss://…/live?warm=<tenant slug>`, with a minimal
+   RFC 6455 handshake (standard library), reads the status line (3 s in all) and closes it. The
+   socket is the way in because the deployer cannot grant `lambda:InvokeFunction`. The relay's
+   `$connect` with `warm` = a known tenant builds and caches that tenant's runtime, call settings,
+   records and call engine, so the person's answer, seconds later, meets a warm container. Logs:
+   `relay_warm_sent` (ms) or `relay_warm_failed` (the error's kind; the call is never touched) on
+   the placing side; `relay_warmed` (ms), `relay_warm_refused` (an unknown name, not logged) or
+   `relay_warm_error` on the relay. The warm socket's `$disconnect` finds no call and does
+   nothing. `simulate_call` never warms.
+4. **Late-reply phrase** (the clone's `call-pacing`; Healthiest composes it with its defaults).
+   On a turn where nothing escalated, the model runs in a worker thread; when it is not done
+   `filler_after_ms` (600) after the utterance reached the edge, a phrase from the skill's library
+   (`pick_filler`: none said before on this call) goes out first as an interruptible frame that
+   leaves the talk cycle open (`last: false`), then the reply as usual. Not on the opening, not
+   when an escalation was detected (those paths say their own lines), not on a first reply that
+   still has to carry the AI disclosure, and not within `filler_gap_turns` (1) turns of the last
+   phrase. The call's progress keeps `fillers_used` and `filler_turn`. The phrase is part of what
+   was said: it starts the model's own copy of the reply and the stored outbound message. A
+   phrase followed by no reply (the engine ended the call without one) closes the talk cycle with
+   an empty `last: true` frame before the hang-up; a failed or halted turn closes it with its own
+   line.
+5. **Sentence frames.** With `sentence_chunks` on, a reply over `max_words` (25) goes out
+   sentence by sentence (the skill's `chunks`), only the last frame `last: true`. Without the
+   skill, one frame as before.
+
+**Timing.** Every opening and turn reports its steps to Rudi's first word, in ms:
+`TurnReport.timing` (so `simulate_call` returns it per turn, with the phrase as `filler`) and the
+`call_opened` / `call_turn` log lines (`call_turn_lost` too). The steps are durations; the two
+`…_ms` marked "offset" count from the frame's arrival at the edge (relay()'s receive time;
+`simulate_call`: the step's own start). A step that did not run is null (left out of the log).
+
+| Field | What |
+|---|---|
+| `route_ms` | relay(): the route and the socket's link lookups (on a setup: the tenant's runtime, the warm-up's target); null in a simulation |
+| `load_ms` | the call contact and state read, any wait for the opening included (`opening_wait_ms`) |
+| `detect_ms` | scrub and escalation detection (turns only) |
+| `model_ms` / `gateway_ms` | the engine's turn, wall time / the model call itself |
+| `filler_ms` | offset: the phrase posted |
+| `first_text_ms` | offset: the reply's first frame posted (post_to_connection returned) |
+| `post_ms` | posting that frame |
+| `chunks`, `words` | frames the reply went out in, its words |
+| `save_ms` | the records written after speaking |
+| `recv_at_ms`, `first_text_at_ms` | epoch ms, to line up with the speaker events |
+| `memory_read_ms` | opening only: reading the person's memory record (memory.json) at setup |
+| `memory_age_s` | opening only: whole seconds since the record's `through` (the last talk reflected into memory); null without a record or a readable `through` (logged as null) |
+
+The log lines also carry `conn`, the socket's hash (12 characters), which `relay_info` carries
+too. **Speaker events** (`type: "info"`): logged as `relay_info` without any lookup: `name`,
+the short labels, numbers and booleans of `value` (no spaces, at most 32 characters, never a
+field like `text` or `transcript`), the message's field names and `at_ms`. ConversationRelay does
+not document the payload; the log shows what arrives.
+
+Open: whether ConversationRelay plays the reply's frames after an interrupted phrase (barge-in
+during the phrase) and whether it accepts the empty closing token were not tried on a live call;
+both follow the protocol as documented (`last` ends a talk cycle).

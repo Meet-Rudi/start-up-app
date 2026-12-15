@@ -15,6 +15,9 @@ MEET_RUDI platform — skill packs: named bundles a clone starts from (blueprint
   Get to know   a journey stage that gets to know a new person before any coaching, in the chat
                 or in a short call (skill get-to-know). A clone that adds it also gives its
                 journey a `get_to_know` stage; one without it runs exactly as before.
+  Call pacing   calls only: short replies, and the short neutral phrases a call speaks when a
+                reply is late (skill call-pacing). Not part of Voice call, so CM's clone and
+                its call parity stay as they are; a clone without it calls exactly as before.
 
 Real-time skills only for now. The Coaching pack's background skills (keep-warm reach-out,
 profile summary) join it with the scheduler (Phase 2).
@@ -61,6 +64,8 @@ MEMORY_SKILLS: tuple[str, ...] = ("short-term-user-memory",)
 
 GET_TO_KNOW_SKILLS: tuple[str, ...] = ("get-to-know",)
 
+CALL_PACING_SKILLS: tuple[str, ...] = ("call-pacing",)
+
 PACKS: dict[str, tuple[str, ...]] = {
     "baseline": BASELINE_SKILLS,
     "conversation": CONVERSATION_SKILLS,
@@ -68,4 +73,5 @@ PACKS: dict[str, tuple[str, ...]] = {
     "voice-call": VOICE_CALL_SKILLS,
     "memory": MEMORY_SKILLS,
     "get-to-know": GET_TO_KNOW_SKILLS,
+    "call-pacing": CALL_PACING_SKILLS,
 }

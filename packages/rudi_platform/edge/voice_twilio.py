@@ -41,15 +41,20 @@ from .voice_settings import VoiceChoice
 USER_AGENT = "meetrudi-edge-voice/1"
 
 # The dials of <ConversationRelay>, tuned by ear on CM's live calls (relay.py DEFAULT_VOICE_ATTRS):
-# a 700 ms end-of-speech pause, barge-in on any speech, backchannels ("mm-hm") ignored.
+# barge-in on any speech, backchannels ("mm-hm") ignored. The end-of-speech pause (speechTimeout)
+# is the tenant's (voice.json speech_timeout_ms; CM's was 700 ms).
 RELAY_ATTRS = {
     "transcriptionProvider": "Deepgram",
-    "speechTimeout": "700",
     "interruptible": "any",
     "reportInputDuringAgentSpeech": "speech",
     "ignoreBackchannel": "true",
     "eotThreshold": "0.6",
 }
+# Twilio's bounds for speechTimeout (ms).
+SPEECH_TIMEOUT_MIN_MS, SPEECH_TIMEOUT_MAX_MS = 600, 5000
+# Who starts and stops speaking, sent over the socket as "info" messages (logged, relay_info).
+# Never "tokens-played": it would carry the spoken text back.
+SPEAKER_EVENTS = "speaker-events"
 
 # relay.py's list: long greetings that say these things are answerphones; a person says "hello".
 VOICEMAIL_PHRASES = (
@@ -74,10 +79,24 @@ def _attr(value: Any) -> str:
     )
 
 
-def build_twiml(ws_url: str, voice: VoiceChoice, parameters: Mapping[str, str]) -> str:
+def build_twiml(
+    ws_url: str,
+    voice: VoiceChoice,
+    parameters: Mapping[str, str],
+    *,
+    speech_timeout_ms: int = SPEECH_TIMEOUT_MIN_MS,
+    speaker_events: bool = False,
+) -> str:
     """The TwiML Twilio runs when the person answers. No welcomeGreeting: Rudi's opening is
-    generated (relay.py). `parameters` (ids only) come back in the socket's setup frame."""
-    attrs = {**RELAY_ATTRS, **voice.attributes()}
+    generated (relay.py). `parameters` (ids only) come back in the socket's setup frame.
+    `speech_timeout_ms`: the silence that ends an utterance (kept inside Twilio's 600-5000).
+    `speaker_events`: ConversationRelay sends who starts and stops speaking (events attribute)."""
+    pause = min(
+        max(int(speech_timeout_ms), SPEECH_TIMEOUT_MIN_MS), SPEECH_TIMEOUT_MAX_MS
+    )
+    attrs = {**RELAY_ATTRS, "speechTimeout": str(pause), **voice.attributes()}
+    if speaker_events:
+        attrs["events"] = SPEAKER_EVENTS
     rendered = " ".join(f'{k}="{_attr(v)}"' for k, v in sorted(attrs.items()))
     params = "".join(
         f'<Parameter name="{_attr(k)}" value="{_attr(v)}"/>'
@@ -92,7 +111,9 @@ def build_twiml(ws_url: str, voice: VoiceChoice, parameters: Mapping[str, str]) 
 
 
 def say(text: str, last: bool = True, interruptible: bool = True) -> str:
-    """A text token for Twilio to speak (interruptible, as on CM's calls)."""
+    """A text token for Twilio to speak (interruptible, as on CM's calls). `last` False: more of
+    this talk cycle follows (a late-reply phrase, one sentence of a longer reply); the cycle ends
+    with a token whose `last` is true (an empty one when nothing more is said)."""
     return json.dumps(
         {
             "type": "text",

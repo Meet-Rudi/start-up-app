@@ -66,6 +66,7 @@ SKILL_CATEGORY = {
     "ai-identity-disclosure": "privacy",
     "call-opening-and-greeting": "calls",
     "call-turn-taking-and-speech": "calls",
+    "call-pacing": "calls",
     "call-closing-and-time-budget": "calls",
     "call-goals-and-whatsapp-handoff": "calls",
     "language-mirroring-and-i18n": "language",

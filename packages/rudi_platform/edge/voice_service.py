@@ -6,7 +6,8 @@ MEET_RUDI platform — the tenant edge's phone calls: the Lambda entry points of
                                    codes, then places the calls that are due (voice_calls.decide);
                                    does nothing outside every tenant's window
     VoiceService.relay(event)      the ConversationRelay socket (API Gateway WebSocket, stage
-                                   "live"): setup → the opening, prompt → one turn, $disconnect
+                                   "live"): setup → the opening, prompt → one turn, info → a log
+                                   line, $disconnect; a $connect with ?warm= warms the tenant
     VoiceService.status(event)     Twilio's call status callback (Function URL; signature checked)
     VoiceService.admin(event)      direct invoke: enable_calls, disable_calls, flag_codes,
                                    call_now, simulate_call, forget, check_voice, plan
@@ -20,6 +21,10 @@ engine state.
 
 One call, as CM's (services/call/src/ws.py) with the tenant's clone:
 
+    placed    the TwiML carries the tenant's silence wait (speech_timeout_ms) and, on a test call
+              or when voice.json asks, ConversationRelay's speaker events; then the relay is
+              woken (warm_relay: its socket opened with ?warm=<slug> and closed), so the
+              person's answer meets a warm Lambda
     setup     claim the attempt (first setup wins), link the socket to it, build the call brief
               from the WhatsApp conversation (their goal, restored, then scrubbed into the call's
               vault; the stage the check-in starts from), open: a short model-written greeting
@@ -30,6 +35,14 @@ One call, as CM's (services/call/src/ws.py) with the tenant's clone:
               said, the first reply carries the disclosure. The call ends when the journey
               concludes (they committed, or time is up) or, in a farewell stage, on the turn they
               agree their next step.
+      pacing  with the clone's call-pacing skill (rudi_skills.call_pacing): a turn nothing
+              escalated whose reply is not ready filler_after_ms after the utterance arrived
+              gets a short phrase first (never twice in a call, not on consecutive turns), and a
+              long reply goes out sentence by sentence. Without the skill: one frame, as before.
+      timing  every opening and turn reports its steps to Rudi's first word (TurnReport.timing,
+              and the call_opened / call_turn log lines): route, load, detect, model, gateway,
+              phrase, first text, post, save
+      info    ConversationRelay's speaker events, logged (relay_info) without any text
       safety  no engine turn: the crisis signposting (112 and the clone's helpline) and the
               hand-over line, then hang up (the line must be free to call 112). Recorded first
               (EscalationRecord, the WhatsApp edge's record and e-mail), Rudi support in copy
@@ -56,6 +69,8 @@ said (CLAUDE.md §5). Handles given to the admin are never logged.
 
 from __future__ import annotations
 
+import base64
+import concurrent.futures
 import copy
 import dataclasses
 import datetime
@@ -65,10 +80,13 @@ import json
 import logging
 import re
 import secrets
+import socket
+import ssl
 import time
 import urllib.parse
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from types import ModuleType
 from typing import Any
 
 from .. import timeline
@@ -156,6 +174,7 @@ from .voice_store import (
     connection_route_key,
 )
 from .voice_twilio import (
+    USER_AGENT,
     TwilioVoice,
     build_twiml,
     hang_up,
@@ -217,6 +236,36 @@ ASKS_WHO = re.compile(
     r"persoon|person|real)\b",
     re.IGNORECASE,
 )
+
+# The warm-up when a call is placed (warm_relay): the relay's socket opened with ?warm=<tenant
+# slug> and closed, so the person's answer meets a warm Lambda.
+WARM_QUERY = "warm"
+WARM_TIMEOUT_S = 3.0
+# The late-reply phrases said on one call (call progress "fillers_used"), so none repeats.
+MAX_FILLERS_KEPT = 40
+# One opening's or turn's steps (_Timing): ms, numbers only.
+TIMING_FIELDS = (
+    "route_ms",  # relay(): the route and the socket's link lookups (relay path only)
+    "load_ms",  # the call's contact and state read, any wait for the opening included
+    "opening_wait_ms",  # of load_ms: waiting for the opening to be written
+    "detect_ms",  # scrub and escalation detection
+    "model_ms",  # the engine's turn (or opening), wall time
+    "gateway_ms",  # the model call itself (Generation.latency_ms)
+    "filler_ms",  # arrival -> the late-reply phrase posted (null: none)
+    "first_text_ms",  # arrival -> the reply's first frame posted (post_to_connection returned)
+    "post_ms",  # posting that first frame
+    "chunks",  # frames the reply went out in
+    "words",  # the reply's words
+    "save_ms",  # the records written after speaking
+)
+# A ConversationRelay "info" message (speaker events): only short labels, numbers and booleans
+# of its value are logged, never a field that could hold what was said.
+INFO_TEXT_KEYS = frozenset(
+    {"text", "token", "tokens", "transcript", "utterance", "voiceprompt", "prompt",
+     "content", "message", "lastspokentext", "spokentext", "words"}
+)  # fmt: skip
+INFO_LABEL_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,32}$")
+INFO_MAX_FIELDS = 12
 
 
 def _label(value: Any, default: str = "other") -> str:
@@ -325,8 +374,234 @@ def _drop_reintroduction_from_last_reply(state: Any, persona: str) -> None:
         history[-1]["content"] = drop_reintroduction(content, persona)
 
 
+def _remember_filler(progress: dict[str, Any], phrase: str, seq: int) -> None:
+    """The call's progress after a late-reply phrase: the phrases said on this call (so none
+    repeats) and the turn it was said on (filler_gap_turns counts from it)."""
+    used = [p for p in progress.get("fillers_used") or [] if isinstance(p, str)]
+    progress["fillers_used"] = [*used, phrase][-MAX_FILLERS_KEPT:]
+    progress["filler_turn"] = seq
+
+
 def _ok(body: str = "") -> dict[str, Any]:
     return {"statusCode": 200, "body": body}
+
+
+def _epoch_ms(at: datetime.datetime) -> int:
+    return int(at.timestamp() * 1000)
+
+
+def _memory_age_s(
+    record: Mapping[str, Any] | None, now: datetime.datetime
+) -> int | None:
+    """Whole seconds since the last talk reflected into the person's memory (the record's
+    `through`); None without a record or a readable `through`. A number only, for the log."""
+    if not isinstance(record, Mapping):
+        return None
+    through = record.get("through")
+    at = timeline.parse(through) if through else None
+    if at is None:
+        return None
+    moment = now if now.tzinfo else now.replace(tzinfo=datetime.UTC)
+    return int((moment - at).total_seconds())
+
+
+# The call-pacing skill's module, and the clone's settings of it.
+PacingPlan = tuple[ModuleType, Any]
+
+
+def _pacing(rt: TenantRuntime) -> PacingPlan | None:
+    """The call-pacing skill (rudi_skills.call_pacing) with the clone's settings of it, or None
+    when the clone does not compose it: then a call is paced as before (one frame a reply, no
+    late-reply phrase)."""
+    try:
+        from rudi_skills.call_pacing import skill as pacing_skill
+    except ImportError:
+        return None
+    try:
+        settings = pacing_skill.pacing_of(rt.clone)
+    except Exception as e:  # noqa: BLE001 - settings it cannot read: paced as before
+        log_event(log, "call_pacing_unreadable", level=logging.WARNING, tenant=rt.slug,
+                  error=type(e).__name__)  # fmt: skip
+        return None
+    return (pacing_skill, settings) if getattr(settings, "present", False) else None
+
+
+def _with_params(endpoint: Any, extra: Mapping[str, Any] | None) -> Any:
+    """`endpoint` with the call's extra request fields laid over its own params."""
+    if not extra or not dataclasses.is_dataclass(endpoint):
+        return endpoint
+    own = dict(getattr(endpoint, "params", None) or {})
+    merged = {**own, **extra}
+    return endpoint if merged == own else dataclasses.replace(endpoint, params=merged)
+
+
+def _cascade_key(cascade: Sequence[Any]) -> tuple[tuple[str, str], ...]:
+    """The endpoints of a cascade in order, with their request fields (the call engine's cache
+    key: a change of either builds a new engine)."""
+    return tuple(
+        (str(e.name), json.dumps(dict(getattr(e, "params", None) or {}), sort_keys=True,
+                                 default=str))
+        for e in cascade
+    )  # fmt: skip
+
+
+def _info_fields(value: Any) -> dict[str, Any]:
+    """The short scalar fields of a ConversationRelay "info" message's value, for its log line:
+    booleans, numbers and labels (at most 32 characters, no spaces). Never a field that could
+    hold what was said, never a sentence."""
+    items = list(value.items()) if isinstance(value, Mapping) else [("", value)]
+    out: dict[str, Any] = {}
+    for key, item in items[:INFO_MAX_FIELDS]:
+        name = _label(key, "") if key != "" else ""
+        bare = name.replace("_", "").replace("-", "")
+        if key != "" and (not name or bare in INFO_TEXT_KEYS):
+            continue
+        short = isinstance(item, str) and INFO_LABEL_RE.match(item)
+        if isinstance(item, bool | int | float) or short:
+            out[f"value_{name}" if name else "value"] = item
+    return out
+
+
+class RelayWarmError(Exception):
+    """The relay's socket answered the warm-up with something other than 101."""
+
+    def __init__(self, status: int) -> None:
+        super().__init__(f"the relay answered {status}")
+        self.status = status
+
+
+def warm_relay(ws_url: str, slug: str, *, timeout_s: float = WARM_TIMEOUT_S) -> None:
+    """Wake the relay Lambda before the person answers: open its socket (`ws_url`, with
+    ?warm=<slug>) the way Twilio will, and close it. A minimal RFC 6455 client handshake
+    (standard library only): the GET with the upgrade headers, the status line read within
+    `timeout_s` in all, then a close frame. The socket is the way in because the deployer cannot
+    grant lambda:InvokeFunction. Raises RelayWarmError for a status other than 101, OSError (a
+    timeout included) when the socket fails; the caller logs it and the call goes on."""
+    parts = urllib.parse.urlsplit(ws_url)
+    if parts.scheme not in ("wss", "ws") or not parts.hostname:
+        raise ValueError("the relay's address is not a WebSocket URL")
+    secure = parts.scheme == "wss"
+    host = parts.hostname
+    port = parts.port or (443 if secure else 80)
+    target = (parts.path or "/") + "?" + urllib.parse.urlencode({WARM_QUERY: slug})
+    request = (
+        f"GET {target} HTTP/1.1\r\n"
+        f"Host: {host if parts.port is None else f'{host}:{port}'}\r\n"
+        "Upgrade: websocket\r\n"
+        "Connection: Upgrade\r\n"
+        f"Sec-WebSocket-Key: {base64.b64encode(secrets.token_bytes(16)).decode('ascii')}\r\n"
+        "Sec-WebSocket-Version: 13\r\n"
+        f"User-Agent: {USER_AGENT}\r\n"
+        "\r\n"
+    ).encode("ascii")
+    deadline = time.monotonic() + timeout_s
+
+    def left() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError("relay warm-up timed out")
+        return remaining
+
+    conn: socket.socket = socket.create_connection((host, port), timeout=left())
+    try:
+        if secure:
+            conn.settimeout(left())
+            conn = ssl.create_default_context().wrap_socket(conn, server_hostname=host)
+        conn.settimeout(left())
+        conn.sendall(request)
+        head = b""
+        while b"\r\n" not in head and len(head) < 4096:
+            conn.settimeout(left())
+            chunk = conn.recv(1024)
+            if not chunk:
+                break
+            head += chunk
+        line = head.split(b"\r\n", 1)[0].decode("latin-1").split()
+        status = int(line[1]) if len(line) > 1 and line[1].isdigit() else 0
+        if status != 101:
+            raise RelayWarmError(status)
+        # Close as a client must: a masked close frame, code 1000.
+        mask = secrets.token_bytes(4)
+        code = (1000).to_bytes(2, "big")
+        frame = bytes([0x88, 0x80 | len(code)]) + mask
+        frame += bytes(b ^ mask[i % 4] for i, b in enumerate(code))
+        try:
+            conn.sendall(frame)
+        except OSError:
+            pass  # warm already: the close is a courtesy
+    finally:
+        conn.close()
+
+
+class _Timing:
+    """One opening's or turn's steps, for the time to Rudi's first word, from monotonic stamps
+    in ms (TIMING_FIELDS). The steps are durations; filler_ms and first_text_ms are offsets from
+    the utterance's arrival at the edge (relay()'s receive time; simulate_call: the step's own
+    start). `recv_at_ms` (epoch ms) and first_text_at_ms line them up with Twilio's speaker
+    events. Numbers only, never text."""
+
+    def __init__(
+        self, monotonic: Callable[[], float], recv: float | None, recv_at_ms: int
+    ) -> None:
+        self.now = monotonic
+        self.recv = monotonic() if recv is None else recv
+        self.recv_at_ms = recv_at_ms
+        self.values: dict[str, int | None] = dict.fromkeys(TIMING_FIELDS)
+
+    def ms(self, started: float) -> int:
+        return max(round((self.now() - started) * 1000), 0)
+
+    def since(self, key: str, started: float) -> None:
+        self.values[key] = self.ms(started)
+
+    def mark(self, key: str) -> None:
+        """`key`: now, in ms since the utterance arrived."""
+        self.values[key] = self.ms(self.recv)
+
+    def as_dict(self) -> dict[str, int | None]:
+        first = self.values.get("first_text_ms")
+        return {
+            **self.values,
+            "recv_at_ms": self.recv_at_ms,
+            "first_text_at_ms": None if first is None else self.recv_at_ms + first,
+        }
+
+    def fields(self) -> dict[str, int]:
+        """For a log line: the steps that ran."""
+        return {k: v for k, v in self.as_dict().items() if v is not None}
+
+    def report(self, report: TurnReport) -> TurnReport:
+        report.timing = self.as_dict()
+        return report
+
+
+def _speaks(payload: str) -> bool:
+    frame = parse(payload)
+    return frame.get("type") == "text" and bool(frame.get("token"))
+
+
+class _TimedRelay:
+    """The call's socket during one opening or turn: sends exactly what it is given and stamps
+    when the reply's first text frame was posted (first_text_ms, post_ms). A late-reply phrase
+    goes through send_filler, stamped apart (filler_ms)."""
+
+    def __init__(self, inner: Any, timing: _Timing) -> None:
+        self.inner = inner
+        self.timing = timing
+
+    def send(self, connection_id: str, payload: str) -> Any:
+        first = self.timing.values["first_text_ms"] is None and _speaks(payload)
+        started = self.timing.now()
+        sent = self.inner.send(connection_id, payload)
+        if first:
+            self.timing.since("post_ms", started)
+            self.timing.mark("first_text_ms")
+        return sent
+
+    def send_filler(self, connection_id: str, payload: str) -> Any:
+        sent = self.inner.send(connection_id, payload)
+        self.timing.mark("filler_ms")
+        return sent
 
 
 # ------------------------------------------------------------------------------- configuration
@@ -408,6 +683,11 @@ class TurnReport:
     ended: bool = False
     end_reason: str = ""
     escalation: str = ""  # the escalation kind the utterance raised, if any
+    # The steps to Rudi's first word, in ms (_Timing.as_dict: TIMING_FIELDS, recv_at_ms,
+    # first_text_at_ms); a step that did not run is None.
+    timing: dict[str, int | None] = field(default_factory=dict)
+    # The late-reply phrase said before the reply ("" none). simulate_call shows it; never logged.
+    filler: str = ""
 
 
 @dataclass
@@ -447,6 +727,7 @@ class VoiceService:
         monotonic: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         budget_s: float = PLACER_BUDGET_S,
+        warmer: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.voice = voice
@@ -469,9 +750,12 @@ class VoiceService:
         self.monotonic = monotonic
         self.sleep = sleep
         self.budget_s = budget_s
+        # Wakes the relay once a call is placed (warm_relay with the socket's address; None: no
+        # warm-up, as in tests). Takes the tenant slug.
+        self.warmer = warmer
         self._voice_settings: TtlCache[VoiceSettings] = TtlCache()
         self._records: dict[str, tuple[tuple[Any, ...], VoiceRecords]] = {}
-        self._engines: dict[str, tuple[tuple[str, ...], Any]] = {}
+        self._engines: dict[str, tuple[tuple[tuple[str, str], ...], Any]] = {}
 
     @classmethod
     def from_env(
@@ -493,6 +777,8 @@ class VoiceService:
             if config.mirror
             else None
         )
+        # Once a call is placed, the relay is woken through its own socket (warm_relay).
+        warmer = functools.partial(warm_relay, voice.ws_url) if voice.ws_url else None
         return cls(
             config=config,
             voice=voice,
@@ -508,6 +794,7 @@ class VoiceService:
             ses=clients.ses,
             sqs=clients.sqs,
             database=database,
+            warmer=warmer,
         )
 
     # --------------------------------------------------------------------------- per tenant
@@ -534,20 +821,23 @@ class VoiceService:
         )
 
     def engine(self, rt: TenantRuntime, vs: VoiceSettings) -> Any:
-        """The tenant's engine with the call cascade: its allow-list order, slow endpoints last.
-        Never an endpoint the tenant did not allow."""
+        """The tenant's engine with the call cascade: its allow-list order, slow endpoints last,
+        each endpoint with the call's extra request fields laid over its own (vs.model_params:
+        gpt-oss reasons "low" on a call). Never an endpoint the tenant did not allow. Cached per
+        tenant on the endpoints, their fields and the clone."""
         cascade = list(getattr(rt.engine, "cascade", []) or [])
         slow = set(vs.slow_models)
         ordered = [e for e in cascade if e.name not in slow] + [
             e for e in cascade if e.name in slow
         ]
-        names = tuple(e.name for e in ordered)
-        if names == tuple(e.name for e in cascade) and self._make_engine is None:
+        ordered = [_with_params(e, vs.model_params.get(e.name)) for e in ordered]
+        key = _cascade_key(ordered)
+        if key == _cascade_key(cascade) and self._make_engine is None:
             return rt.engine
         cached = self._engines.get(rt.slug)
         if (
             cached is not None
-            and cached[0] == names
+            and cached[0] == key
             and getattr(cached[1], "clone", None) is rt.clone
         ):
             return cached[1]
@@ -557,7 +847,7 @@ class VoiceService:
             from ..engine.turn import TurnEngine
 
             engine = TurnEngine(rt.clone, rt.engine.gateway, ordered)
-        self._engines[rt.slug] = (names, engine)
+        self._engines[rt.slug] = (key, engine)
         return engine
 
     def _tenant(
@@ -719,7 +1009,14 @@ class VoiceService:
         attempt = dataclasses.replace(attempt, locale=locale)
         records.create_attempt(attempt)
         params = {"tenant": rt.slug, "user": whatsapp.user_id, "call": attempt.name}
-        twiml = build_twiml(self.voice.ws_url, vs.voices[locale], params)
+        # A test call always reports who speaks when (relay_info), to line up with the turns.
+        twiml = build_twiml(
+            self.voice.ws_url,
+            vs.voices[locale],
+            params,
+            speech_timeout_ms=vs.speech_timeout_ms,
+            speaker_events=vs.speaker_events or attempt.kind == "test",
+        )
         status_url = ""
         if self.voice.status_url:
             status_url = self.voice.status_url + "?" + urllib.parse.urlencode(params)
@@ -746,7 +1043,29 @@ class VoiceService:
                   level=logging.INFO if placed.ok else logging.ERROR, tenant=rt.slug,
                   user=whatsapp.user_id, attempt=attempt.id, kind=decision.kind,
                   locale=locale, error=_label(placed.error, "") or None)  # fmt: skip
+        if placed.ok:
+            self._warm(rt.slug)
         return attempt
+
+    def _warm(self, slug: str) -> None:
+        """Wake the relay while the phone rings (self.warmer: warm_relay through the socket,
+        ?warm=<slug>; relay() then builds the tenant's runtime), so the person's answer meets a
+        warm Lambda. A failure never touches the call: logged (its kind only) and left."""
+        if self.warmer is None:
+            return
+        started = self.monotonic()
+        try:
+            self.warmer(slug)
+        except RelayWarmError as e:
+            log_event(log, "relay_warm_failed", level=logging.WARNING, tenant=slug,
+                      error="refused", status=e.status)  # fmt: skip
+            return
+        except Exception as e:  # noqa: BLE001 - the call is placed; the warm-up is a bonus
+            log_event(log, "relay_warm_failed", level=logging.WARNING, tenant=slug,
+                      error=type(e).__name__)  # fmt: skip
+            return
+        log_event(log, "relay_warm_sent", tenant=slug,
+                  ms=int((self.monotonic() - started) * 1000))  # fmt: skip
 
     # ------------------------------------------------------------------ get-to-know calls
     def _place_get_to_know(
@@ -1238,10 +1557,35 @@ class VoiceService:
             else ("sent" if delivered else "failed"),
         )
 
-    def _open(self, call: _Call, call_sid: str) -> TurnReport:
-        """The person picked up: claim the attempt, then the opening."""
+    def _timing(
+        self,
+        call: _Call,
+        recv: float | None,
+        recv_at_ms: int | None,
+        route_ms: int | None,
+    ) -> tuple[_Call, _Timing]:
+        """The step stamps of one opening or turn, and the call with its socket stamping the
+        first words (_TimedRelay)."""
+        at_ms = recv_at_ms if recv_at_ms is not None else _epoch_ms(self.clock())
+        timing = _Timing(self.monotonic, recv, at_ms)
+        timing.values["route_ms"] = route_ms
+        return dataclasses.replace(call, relay=_TimedRelay(call.relay, timing)), timing
+
+    def _open(
+        self,
+        call: _Call,
+        call_sid: str,
+        *,
+        recv: float | None = None,
+        recv_at_ms: int | None = None,
+        route_ms: int | None = None,
+    ) -> TurnReport:
+        """The person picked up: claim the attempt, then the opening. `recv`, `recv_at_ms` and
+        `route_ms`: as for _prompt (the setup frame's arrival)."""
+        call, timing = self._timing(call, recv, recv_at_ms, route_ms)
         rt, vs, records = call.rt, call.vs, call.records
         now = self.clock()
+        loading = self.monotonic()
 
         def claim(data: dict[str, Any]) -> bool | None:
             if data.get("answered_at") or data.get("outcome"):
@@ -1257,8 +1601,8 @@ class VoiceService:
         if attempt is None:
             call.relay.send(call.connection_id, hang_up("unknown-call"))
             log_event(log, "call_setup_refused", tenant=rt.slug, user=call.user_id)
-            return TurnReport(
-                "opening", "failed", ended=True, end_reason="unknown-call"
+            return timing.report(
+                TurnReport("opening", "failed", ended=True, end_reason="unknown-call")
             )
         if not call.simulated:
             records.link(call.connection_id, call.user_id, call.name, iso(now))
@@ -1271,8 +1615,8 @@ class VoiceService:
         ):
             call.relay.send(call.connection_id, hang_up("not-callable"))
             self._finish(call, "not-callable", outcome="not-connected")
-            return TurnReport(
-                "opening", "failed", ended=True, end_reason="not-callable"
+            return timing.report(
+                TurnReport("opening", "failed", ended=True, end_reason="not-callable")
             )
         locale = attempt.locale or self._call_locale(rt, vs, whatsapp, voice)
         brief = self._call_brief(rt, vs, whatsapp, locale, attempt.kind)
@@ -1308,11 +1652,17 @@ class VoiceService:
         )
         # What the call knows from the start (the goal from WhatsApp, the hot memory), in the
         # call's vault, so the opening already sees it.
+        reading = self.monotonic()
         record = self._memory_record(rt, call.user_id)
+        memory = {
+            "memory_read_ms": timing.ms(reading),
+            "memory_age_s": _memory_age_s(record, now),
+        }
         seeded = ConversationState()
         self._seed_memory(seeded, whatsapp, vault, engine.detector, locale, record)
         if accepts(engine.open, "memory"):
             extra["memory"] = seeded.memory
+        timing.since("load_ms", loading)
         started = self.monotonic()
         try:
             o = engine.open(
@@ -1328,12 +1678,17 @@ class VoiceService:
                 **extra,
             )
         except AIError as e:
+            timing.since("model_ms", started)
             reason = (
                 "rate-limited" if isinstance(e, AllRateLimited) else "ai-unavailable"
             )
             self._abandon(call, voice, locale, reason)
-            return TurnReport("opening", "failed", ended=True, end_reason=reason)
+            return timing.report(
+                TurnReport("opening", "failed", ended=True, end_reason=reason)
+            )
         latency = int((self.monotonic() - started) * 1000)
+        timing.values["model_ms"] = latency
+        timing.values["gateway_ms"] = o.generation.latency_ms if o.generation else None
         if "memory" not in extra:
             self._seed_memory(
                 o.state, whatsapp, o.vault, engine.detector, locale, record
@@ -1351,6 +1706,9 @@ class VoiceService:
             _prepend_to_last_reply(o.state, disclosure)
             disclosed = True
         sent = call.relay.send(call.connection_id, say(spoken)) if spoken else False
+        timing.values["chunks"] = 1 if spoken else 0
+        timing.values["words"] = len(spoken.split())
+        saving = self.monotonic()
         schema = rt.clone.memory_schema(CHANNEL_VOICE)
         if sent and DISCLOSED in schema:
             # Said: the call skill must not ask the model to say it on its first reply.
@@ -1403,19 +1761,43 @@ class VoiceService:
                 model,
             ),
         )
+        timing.since("save_ms", saving)
         log_event(log, "call_opened", tenant=rt.slug, user=call.user_id, model=model,
-                  ms=latency, stage=o.stage, outcome=outcome)  # fmt: skip
-        return TurnReport("opening", outcome, spoken, o.stage or "", model, latency)
+                  ms=latency, stage=o.stage, outcome=outcome,
+                  conn=connection_hash(call.connection_id)[:12], **memory,
+                  **timing.fields())  # fmt: skip
+        report = timing.report(
+            TurnReport("opening", outcome, spoken, o.stage or "", model, latency)
+        )
+        report.timing.update(memory)
+        return report
 
-    def _prompt(self, call: _Call, raw: str) -> TurnReport:
-        """One finished utterance."""
+    def _prompt(
+        self,
+        call: _Call,
+        raw: str,
+        *,
+        recv: float | None = None,
+        recv_at_ms: int | None = None,
+        route_ms: int | None = None,
+    ) -> TurnReport:
+        """One finished utterance. `recv` (monotonic) and `recv_at_ms` (epoch ms): when it
+        reached the edge (relay()'s receive time; simulate_call: now); `route_ms`: relay()'s
+        routing before this. Every report carries the turn's steps (TurnReport.timing).
+
+        With the clone's call-pacing skill, on a turn where nothing escalated: a turn not done
+        `filler_after_ms` after the utterance arrived gets a short phrase first (_late_phrase),
+        and a long reply goes out sentence by sentence (_speak)."""
+        call, timing = self._timing(call, recv, recv_at_ms, route_ms)
         rt, vs, records = call.rt, call.vs, call.records
         raw = (raw or "").strip()
         if not raw:
-            return TurnReport("dropped")
+            return timing.report(TurnReport("dropped"))
+        loading = self.monotonic()
         voice = records.get_contact(call.user_id)
         progress = (voice.extra.get("call") if voice else None) or {}
         waited = 0.0
+        waiting = self.monotonic()
         while (
             voice is not None
             and progress.get("attempt") == call.name
@@ -1426,11 +1808,13 @@ class VoiceService:
             waited += 0.5
             voice = records.get_contact(call.user_id)
             progress = (voice.extra.get("call") if voice else None) or {}
+        timing.values["opening_wait_ms"] = timing.ms(waiting) if waited else 0
+        timing.since("load_ms", loading)
         if voice is None or progress.get("attempt") != call.name:
-            return TurnReport("dropped")  # the call is over
+            return timing.report(TurnReport("dropped"))  # the call is over
         if progress.get("opening") != "done":
             log_event(log, "prompt_before_opening", tenant=rt.slug, user=call.user_id)
-            return TurnReport("dropped")
+            return timing.report(TurnReport("dropped"))
         now = self.clock()
         config = dict(progress.get("config") or {})
         language = str(config.get("language") or rt.settings.default_locale)
@@ -1438,31 +1822,40 @@ class VoiceService:
         engine = self.engine(rt, vs)
         vault = AliasVault.from_dict(voice.vault)
         seq = int(progress.get("turns") or 0) + 1
+        detecting = self.monotonic()
         masked, _found = scrub_inbound(vault, raw, engine.detector, language)
         # Escalations first (escalation.py, the WhatsApp edge's rules): safety wins over
         # everything, the answerphone screen included (a false alarm costs an e-mail).
         detection = self._detect(rt, masked)
+        timing.since("detect_ms", detecting)
         kind = detection.kind if detection is not None else ""
         if seq == 1 and kind != escalation.SAFETY and looks_like_voicemail(masked):
             call.relay.send(call.connection_id, hang_up("voicemail"))
             self._finish(call, "voicemail", outcome="voicemail")
             log_event(log, "call_voicemail", tenant=rt.slug, user=call.user_id)
-            return TurnReport("voicemail", "ended", ended=True, end_reason="voicemail")
+            return timing.report(
+                TurnReport("voicemail", "ended", ended=True, end_reason="voicemail")
+            )
         # Stored as WhatsApp stores what arrives: Tier-1 identifiers out.
         heard = redact(raw)[0]
         if detection is not None and kind == escalation.SAFETY:
             # "laat me met rust, ik wil niet meer leven": stop, the signposting first.
             hit = _objection(masked, rt)
             if hit:
-                return self._halted(call, voice, hit, language, heard, now, None,
-                                    voice.stage or None, None, {},
-                                    detection=detection)  # fmt: skip
-            return self._safety(call, voice, detection, language, heard, now, seq)
+                return timing.report(
+                    self._halted(call, voice, hit, language, heard, now, None,
+                                 voice.stage or None, None, {}, detection=detection)
+                )  # fmt: skip
+            return timing.report(
+                self._safety(call, voice, detection, language, heard, now, seq)
+            )
         if detection is not None and kind == escalation.ASKS_FOR_PERSON:
             line = self._handover_line(rt, kind, language, voice.persona_key)
             if line:
-                return self._handover(call, voice, detection, line, masked, language,
-                                      heard, now, seq)  # fmt: skip
+                return timing.report(
+                    self._handover(call, voice, detection, line, masked, language, heard,
+                                   now, seq)
+                )  # fmt: skip
         schema = rt.clone.memory_schema(CHANNEL_VOICE)
         state = from_flat(voice.state, schema)
         answered = timeline.parse(progress.get("answered_at")) or now
@@ -1470,44 +1863,67 @@ class VoiceService:
         opening_disclosed = bool(progress.get("disclosed"))
         brief = self._turn_brief(config, seq, opening_disclosed)
         turn_id = new_id(Cat.TURN)
+        pacing = _pacing(rt)
+        late = self._late_plan(pacing, progress, seq, detection, opening_disclosed)
+        run = functools.partial(
+            engine.turn,
+            state,
+            masked,
+            vault=vault,
+            channel=CHANNEL_VOICE,
+            locale=language,
+            tz=tz,
+            now=now,
+            persona_key=voice.persona_key,
+            end_user=call.user_id,
+            context=self._context(brief, vault, engine, elapsed),
+        )
+        filler, error = "", None
+        o: Any = None
         started = self.monotonic()
         try:
-            o = engine.turn(
-                state,
-                masked,
-                vault=vault,
-                channel=CHANNEL_VOICE,
-                locale=language,
-                tz=tz,
-                now=now,
-                persona_key=voice.persona_key,
-                end_user=call.user_id,
-                context=self._context(brief, vault, engine, elapsed),
-            )
-        except AIError as e:
-            reason = (
-                "rate-limited" if isinstance(e, AllRateLimited) else "ai-unavailable"
-            )
-            return self._failed_turn(
-                call, voice, language, heard, now, turn_id, reason, seq, detection
-            )
+            if late is None:
+                o = run()
+            else:
+                # The model in a worker thread, so a phrase can be said while it writes.
+                used = [
+                    p for p in progress.get("fillers_used") or [] if isinstance(p, str)
+                ]
+                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                    future = pool.submit(run)
+                    filler = self._late_phrase(call, future, late, timing, language, masked,
+                                               used)  # fmt: skip
+                    o = future.result()
         except Exception as e:  # noqa: BLE001 - a dropped turn must not drop the call
-            log_event(log, "call_turn_failed", level=logging.ERROR, tenant=rt.slug,
-                      user=call.user_id, error=type(e).__name__)  # fmt: skip
-            return self._failed_turn(
-                call, voice, language, heard, now, turn_id, "error", seq, detection
-            )
+            error = e
         latency = int((self.monotonic() - started) * 1000)
+        timing.values["model_ms"] = latency
+        if error is not None:
+            if isinstance(error, AIError):
+                limited = isinstance(error, AllRateLimited)
+                reason = "rate-limited" if limited else "ai-unavailable"
+            else:
+                log_event(log, "call_turn_failed", level=logging.ERROR, tenant=rt.slug,
+                          user=call.user_id, error=type(error).__name__)  # fmt: skip
+                reason = "error"
+            return timing.report(
+                self._failed_turn(call, voice, language, heard, now, turn_id, reason, seq,
+                                  detection, filler=filler, timing=timing)
+            )  # fmt: skip
         gen = o.generation
         model = gen.endpoint if gen else ""
+        timing.values["gateway_ms"] = gen.latency_ms if gen else None
         guard = {
             k: v
             for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
             if v and v != "json"
         }
         if o.halt:
-            return self._halted(call, voice, dict(o.halt), language, heard, now, turn_id,
-                                state.stage, latency, guard)  # fmt: skip
+            # A phrase already said stays said; the halt line closes the talk cycle.
+            return timing.report(
+                self._halted(call, voice, dict(o.halt), language, heard, now, turn_id,
+                             state.stage, latency, guard)
+            )  # fmt: skip
         record = self._record_escalation(rt, voice, detection, turn_id, now)
         spoken, told = o.reply, "Rudi's usual reply on the call"
         if seq == 1 and opening_disclosed and spoken:
@@ -1536,15 +1952,23 @@ class VoiceService:
             and (o.signals or {}).get("commitment_made") is True
         )
         ending = "engine-ended" if (o.ended or farewell) else ""
-        if spoken:
-            sent = call.relay.send(call.connection_id, say(spoken))
-        elif not ending:
+        if not spoken and not ending:
             spoken = rt.text("call_lost_thread", language, voice.persona_key)
-            sent = call.relay.send(call.connection_id, say(spoken))
-        else:
-            sent = False
+        if filler:
+            # Said before the reply: the model's own copy of it starts with the phrase too.
+            _prepend_to_last_reply(o.state, filler)
+        sent, frames = False, 0
+        if spoken:
+            sent, frames = self._speak(call, spoken, pacing)
+        elif filler:
+            # The phrase left the talk cycle open and nothing follows: close it, then hang up.
+            call.relay.send(call.connection_id, say("", last=True))
         if ending:
             call.relay.send(call.connection_id, hang_up(ending))
+        delivered = sent if spoken else bool(filler)
+        timing.values["chunks"] = frames
+        timing.values["words"] = len(spoken.split())
+        saving = self.monotonic()
         said: list[dict[str, Any]] = []
         if USER_MEMORY in schema:
             stamp = timeline.stamp(now)
@@ -1562,6 +1986,8 @@ class VoiceService:
             if said:  # for the memory job when the call is over (de-identified)
                 gathered = [*(progress.get("said") or []), *said]
                 progress["said"] = gathered[-memory_jobs.MAX_ENTRIES :]
+            if filler:
+                _remember_filler(progress, filler, seq)
             contact.extra["call"] = progress
             contact.state = to_flat(o.state, schema)
             contact.vault = o.vault.to_dict()
@@ -1569,7 +1995,7 @@ class VoiceService:
             contact.session_number = o.state.session
             contact.clone_version_id = str(rt.clone.version_id)
             contact.last_inbound_at = iso(now)
-            if sent:
+            if delivered:
                 contact.last_outbound_at = iso(now)
 
         voice = records.update_contact(call.user_id, after) or voice
@@ -1577,9 +2003,13 @@ class VoiceService:
         records.add_message(
             voice, self._message(voice, "in", "end_user", heard, now, turn_id, True)
         )
-        if spoken:
+        told_text = " ".join(p for p in (filler, spoken) if p)  # what the person heard
+        if told_text:
             records.add_message(
-                voice, self._message(voice, "out", "clone", spoken, now, turn_id, sent)
+                voice,
+                self._message(
+                    voice, "out", "clone", told_text, now, turn_id, delivered
+                ),
             )
         records.add_turn(
             voice,
@@ -1597,15 +2027,103 @@ class VoiceService:
                 model,
             ),
         )
+        timing.since("save_ms", saving)
         log_event(log, "call_turn", tenant=rt.slug, user=call.user_id, seq=seq, model=model,
                   ms=latency, stage=o.stage, outcome=outcome, ending=ending or None,
                   escalation=record.kind if record else None,
+                  conn=connection_hash(call.connection_id)[:12], **timing.fields(),
                   **{f"guard_{k}": v for k, v in guard.items()})  # fmt: skip
         if ending:
             self._finish(call, ending)
         self._alert_escalation(rt, voice, record, told, now)
-        return TurnReport("turn", outcome, spoken, o.stage or "", model, latency,
-                          bool(ending), ending, kind)  # fmt: skip
+        return timing.report(
+            TurnReport("turn", outcome, spoken, o.stage or "", model, latency,
+                       bool(ending), ending, kind, filler=filler)
+        )  # fmt: skip
+
+    @staticmethod
+    def _late_plan(
+        pacing: PacingPlan | None,
+        progress: Mapping[str, Any],
+        seq: int,
+        detection: escalation.Detection | None,
+        opening_disclosed: bool,
+    ) -> PacingPlan | None:
+        """The call-pacing plan when this turn may get a late-reply phrase: the clone composes
+        the skill with filler_after_ms on; nothing escalated (those paths say their own lines);
+        the AI disclosure is not still to come (a first reply after an opening that was not said
+        starts with it); and no phrase was said in the last filler_gap_turns turns."""
+        if pacing is None or detection is not None:
+            return None
+        settings = pacing[1]
+        if int(getattr(settings, "filler_after_ms", 0) or 0) <= 0:
+            return None
+        if seq == 1 and not opening_disclosed:
+            return None
+        last = progress.get("filler_turn")
+        gap = max(int(getattr(settings, "filler_gap_turns", 0) or 0), 0)
+        if isinstance(last, int) and not isinstance(last, bool) and last >= seq - gap:
+            return None
+        return pacing
+
+    def _late_phrase(
+        self,
+        call: _Call,
+        future: concurrent.futures.Future[Any],
+        plan: PacingPlan,
+        timing: _Timing,
+        language: str,
+        masked: str,
+        used: Sequence[str],
+    ) -> str:
+        """Wait until filler_after_ms after the utterance reached the edge; a turn not done by
+        then gets a short phrase first (the skill's pick_filler, never one said before on this
+        call), interruptible and leaving the talk cycle open (last false), so the person hears
+        Rudi while the model still writes. Returns the phrase said; "" when the turn was in
+        time, no phrase is left or it could not be sent. Never raises."""
+        pacing_skill, settings = plan
+        deadline = timing.recv + int(settings.filler_after_ms) / 1000
+        concurrent.futures.wait([future], timeout=max(deadline - self.monotonic(), 0.0))
+        if future.done():
+            return ""
+        try:
+            picked = pacing_skill.pick_filler(language, masked, list(used))
+            phrase = str(picked or "").strip()
+            if not phrase:
+                return ""
+            relay = call.relay
+            send = relay.send_filler if isinstance(relay, _TimedRelay) else relay.send
+            sent = send(call.connection_id, say(phrase, last=False))
+        except Exception as e:  # noqa: BLE001 - no phrase rather than no turn
+            log_event(log, "call_filler_failed", level=logging.WARNING, tenant=call.rt.slug,
+                      error=type(e).__name__)  # fmt: skip
+            return ""
+        return phrase if sent else ""
+
+    def _speak(
+        self, call: _Call, text: str, pacing: PacingPlan | None
+    ) -> tuple[bool, int]:
+        """Say a reply: one frame; with the clone's call-pacing (sentence_chunks), a reply
+        longer than max_words sentence by sentence (the skill's chunks), so Twilio starts on
+        the first while the rest follow. Only the last frame closes the talk cycle. Stops at a
+        frame the socket refused (they hung up). Returns (first frame sent, frames sent)."""
+        parts = [text]
+        if pacing is not None and getattr(pacing[1], "sentence_chunks", False):
+            try:
+                found = pacing[0].chunks(text, int(pacing[1].max_words))
+                parts = [p for p in found if isinstance(p, str) and p.strip()] or [text]
+            except Exception as e:  # noqa: BLE001 - one frame then, as without the skill
+                log_event(log, "call_chunks_failed", level=logging.WARNING,
+                          tenant=call.rt.slug, error=type(e).__name__)  # fmt: skip
+                parts = [text]
+        first = False
+        for n, part in enumerate(parts, start=1):
+            sent = call.relay.send(call.connection_id, say(part, last=n == len(parts)))
+            if n == 1:
+                first = bool(sent)
+            if not sent:
+                return first, n
+        return first, len(parts)
 
     def _failed_turn(
         self,
@@ -1618,7 +2136,12 @@ class VoiceService:
         reason: str,
         seq: int,
         detection: escalation.Detection | None = None,
+        *,
+        filler: str = "",
+        timing: _Timing | None = None,
     ) -> TurnReport:
+        """No reply from the model: "say that again" (which also closes a talk cycle a
+        late-reply `filler` left open), or after two in a row the pause line and hang up."""
         rt, records = call.rt, call.records
         record = self._record_escalation(rt, voice, detection, turn_id, now)
         progress = dict(voice.extra.get("call") or {})
@@ -1648,8 +2171,9 @@ class VoiceService:
             self._alert_escalation(rt, voice, record,
                                    "the fixed 'operational pause' line; the call ended", now)  # fmt: skip
             return TurnReport(
-                "turn", "failed", ended=True, end_reason=reason, escalation=kind
-            )
+                "turn", "failed", ended=True, end_reason=reason, escalation=kind,
+                filler=filler,
+            )  # fmt: skip
         line = rt.text("call_lost_thread", language, voice.persona_key)
         call.relay.send(call.connection_id, say(line))
 
@@ -1657,15 +2181,18 @@ class VoiceService:
             p = dict(contact.extra.get("call") or {})
             if p.get("attempt") == call.name:
                 p.update(failures=failures, turns=seq)
+                if filler:
+                    _remember_filler(p, filler, seq)
                 contact.extra["call"] = p
 
         records.update_contact(call.user_id, count)
         log_event(log, "call_turn_lost", level=logging.WARNING, tenant=rt.slug,
-                  user=call.user_id, reason=reason)  # fmt: skip
+                  user=call.user_id, reason=reason,
+                  **(timing.fields() if timing is not None else {}))  # fmt: skip
         self._alert_escalation(
             rt, voice, record, "the fixed 'say that again' line", now
         )
-        return TurnReport("turn", "failed", line, escalation=kind)
+        return TurnReport("turn", "failed", line, escalation=kind, filler=filler)
 
     def _abandon(self, call: _Call, voice: Contact, language: str, reason: str) -> None:
         """End a call for our reasons: the operational-pause line, then hang up."""
@@ -2193,10 +2720,16 @@ class VoiceService:
 
     # ------------------------------------------------------------------------- the socket
     def relay(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        # The frame reached the edge: every step of an opening or a turn is timed from here.
+        recv = self.monotonic()
+        recv_at_ms = _epoch_ms(self.clock())
         ctx = event.get("requestContext") or {}
         route = str(ctx.get("routeKey") or "")
         connection_id = str(ctx.get("connectionId") or "")
-        if route == "$connect" or not connection_id:
+        if route == "$connect":
+            self._warm_up(event)
+            return _ok()
+        if not connection_id:
             return _ok()
         if route == "$disconnect":
             try:
@@ -2207,6 +2740,10 @@ class VoiceService:
             return _ok()
         message = parse(event.get("body") or "{}")
         kind = _label(message.get("type"), "unknown")
+        # Speaker events: a log line without any lookup, never a word of text.
+        if kind == "info":
+            self._info(message, connection_id, recv_at_ms)
+            return _ok()
         call: _Call | None = None
         try:
             if kind == "setup":
@@ -2216,14 +2753,16 @@ class VoiceService:
                     self.relay_out.send(connection_id, hang_up("unknown-call"))
                     log_event(log, "relay_setup_unknown", level=logging.WARNING)
                     return _ok()
-                self._open(call, str(message.get("callSid") or ""))
+                self._open(call, str(message.get("callSid") or ""), recv=recv,
+                           recv_at_ms=recv_at_ms, route_ms=self._ms(recv))  # fmt: skip
                 return _ok()
             call = self._call_from_link(connection_id)
             if call is None:
                 log_event(log, "relay_unlinked", kind=kind)
                 return _ok()
             if kind == "prompt":
-                self._prompt(call, str(message.get("voicePrompt") or ""))
+                self._prompt(call, str(message.get("voicePrompt") or ""), recv=recv,
+                             recv_at_ms=recv_at_ms, route_ms=self._ms(recv))  # fmt: skip
             elif kind == "error":
                 log_event(log, "relay_twilio_error", level=logging.WARNING,
                           tenant=call.rt.slug, user=call.user_id)  # fmt: skip
@@ -2244,6 +2783,57 @@ class VoiceService:
             except Exception:  # noqa: BLE001 - the log line above says what failed
                 log_event(log, "relay_fallback_failed", level=logging.ERROR)
             return _ok()
+
+    def _ms(self, since: float) -> int:
+        return max(round((self.monotonic() - since) * 1000), 0)
+
+    def _warm_up(self, event: Mapping[str, Any]) -> None:
+        """A $connect with ?warm=<tenant slug> (the placer's or the admin's warm-up once a call
+        is placed, warm_relay): build and cache that tenant's runtime, call settings, records and
+        call engine in this container, so the person's answer meets a warm Lambda. Any other
+        $connect (Twilio's) is left as it was. Never raises; its socket's $disconnect finds no
+        call link and does nothing."""
+        query = event.get("queryStringParameters")
+        slug = str(query.get(WARM_QUERY) or "") if isinstance(query, Mapping) else ""
+        if not slug:
+            return
+        started = self.monotonic()
+        known = False
+        try:
+            known = slug in self.routes.tenants()
+            if not known:  # not logged: the name came from the open socket
+                log_event(log, "relay_warm_refused", level=logging.WARNING)
+                return
+            rt = self.runtimes.get(slug)
+            vs = self.voice_settings(slug)
+            self.records(rt)
+            self.engine(rt, vs)
+        except Exception as e:  # noqa: BLE001 - a warm-up must never fail the socket
+            log_event(log, "relay_warm_error", level=logging.WARNING,
+                      tenant=slug if known else None, error=type(e).__name__)  # fmt: skip
+            return
+        log_event(log, "relay_warmed", tenant=slug, ms=self._ms(started))
+
+    @staticmethod
+    def _info(message: Mapping[str, Any], connection_id: str, recv_at_ms: int) -> None:
+        """A ConversationRelay "info" message (speaker events: who starts and stops speaking)
+        as a log line, to line up with call_turn's recv_at_ms and first_text_at_ms: its name,
+        the short labels, numbers and booleans of its value (_info_fields), the message's field
+        names, the socket (hashed) and when it arrived. Never anything that could be spoken
+        text; never raises."""
+        try:
+            log_event(
+                log,
+                "relay_info",
+                name=_label(message.get("name"), "unknown"),
+                conn=connection_hash(connection_id)[:12],
+                at_ms=recv_at_ms,
+                keys=sorted({_label(k) for k in message})[:INFO_MAX_FIELDS],
+                **_info_fields(message.get("value")),
+            )
+        except Exception as e:  # noqa: BLE001 - a log line must not cost the call
+            log_event(log, "relay_info_failed", level=logging.WARNING,
+                      error=type(e).__name__)  # fmt: skip
 
     def _call_from_params(
         self, params: Mapping[str, Any], connection_id: str
@@ -2699,6 +3289,8 @@ class VoiceService:
             consented += int(calls_of(voice).get("consent") == GRANTED)
             frozen += int(voice.status != "active")
         engine = self.engine(rt, vs)
+        cascade = list(getattr(engine, "cascade", []) or [])
+        pacing = _pacing(rt)
         return {
             "tenant": slug,
             "enabled": vs.enabled,
@@ -2706,7 +3298,14 @@ class VoiceService:
             "window": list(vs.window),
             "caller_id": mask_number(caller) if caller else "",
             "call_back": self.twilio.number_settings() if caller else {"ok": False},
-            "cascade": [e.name for e in getattr(engine, "cascade", [])],
+            "cascade": [e.name for e in cascade],
+            # The request fields each call endpoint carries (e.g. reasoning_effort "low").
+            "cascade_params": {
+                e.name: dict(e.params) for e in cascade if getattr(e, "params", None)
+            },
+            "speech_timeout_ms": vs.speech_timeout_ms,
+            "speaker_events": vs.speaker_events,
+            "call_pacing": None if pacing is None else dataclasses.asdict(pacing[1]),
             "ws_url_set": bool(self.voice.ws_url),
             "status_url_set": bool(self.voice.status_url),
             "consented": consented,
@@ -2728,8 +3327,10 @@ def _arg(event: Mapping[str, Any], name: str) -> str:
 __all__ = [
     "ApiGatewayRelay",
     "CapturingRelay",
+    "RelayWarmError",
     "TurnReport",
     "VoiceConfig",
     "VoiceService",
     "mentions_ai",
+    "warm_relay",
 ]

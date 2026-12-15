@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .. import naming
+from ..gateway.endpoints import RESERVED_PARAMS
 from ..ids import Cat, is_id
 from .settings import HHMM_RE, KNOWN_LOCALES, SettingsError
 
@@ -39,6 +40,23 @@ EARLIEST, LATEST = "08:00", "21:00"
 # CM's measurement on simulated calls (services/call/src/platform_call.py, 2026-11-04): these two
 # overran a call's 7 s attempt, OVH gpt-oss-20b answered in about 2 s. Tried last on a call.
 SLOW_FOR_CALLS = ("ovh-gpt-oss-120b", "ovh-llama-3.3-70b")
+# Extra request fields per endpoint on a call, laid over the endpoint's own `params`. gpt-oss with
+# reasoning_effort "low" answered the call prompt in a median 707 ms against 2.2 s without it
+# (the admin latency probe, 2026-12-15). Llama 3.3 70B refuses the field (HTTP 400): never there.
+DEFAULT_CALL_MODEL_PARAMS: Mapping[str, Mapping[str, Any]] = {
+    name: {"reasoning_effort": "low"}
+    for name in (
+        "ovh-gpt-oss-20b",
+        "ovh-gpt-oss-120b",
+        "groq-gpt-oss-20b",
+        "groq-gpt-oss-120b",
+    )
+}
+ENDPOINT_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+PARAM_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
+PARAM_TEXT_MAX = 64
+# Twilio ConversationRelay's speechTimeout bounds (ms): the silence that ends an utterance.
+SPEECH_TIMEOUT_MS = (600, 5000)
 # A Twilio ConversationRelay voice: provider and voice id as in services/call/src/relay.py.
 VOICE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 LANGUAGE_RE = re.compile(r"^[a-z]{2,3}-[A-Z]{2}$")
@@ -117,6 +135,19 @@ class VoiceSettings:
     max_calls_per_run: int = 2  # per tenant per placer run (every 15 minutes)
     # Moved to the end of the call cascade.
     slow_models: tuple[str, ...] = SLOW_FOR_CALLS
+    # Extra request fields per endpoint name on a call (VoiceService.engine lays them over the
+    # endpoint's own params). An endpoint not named keeps its own.
+    model_params: Mapping[str, Mapping[str, Any]] = field(
+        default_factory=lambda: {
+            k: dict(v) for k, v in DEFAULT_CALL_MODEL_PARAMS.items()
+        }
+    )
+    # The silence that ends an utterance (ConversationRelay speechTimeout, 600-5000 ms). CM's
+    # calls ran on 700; 600 is Twilio's minimum.
+    speech_timeout_ms: int = SPEECH_TIMEOUT_MS[0]
+    # ConversationRelay's speaker events (who starts and stops speaking, logged as relay_info)
+    # on every call; a test call always has them.
+    speaker_events: bool = False
 
 
 def voice_settings_key(tenant_slug: str) -> str:
@@ -142,7 +173,55 @@ def voice_to_dict(v: VoiceSettings) -> dict[str, Any]:
         "ring_timeout_s": v.ring_timeout_s,
         "max_calls_per_run": v.max_calls_per_run,
         "slow_models": list(v.slow_models),
+        "model_params": {
+            endpoint: dict(params)
+            for endpoint, params in sorted(v.model_params.items())
+        },
+        "speech_timeout_ms": v.speech_timeout_ms,
+        "speaker_events": v.speaker_events,
     }
+
+
+def _model_params(raw: Any, problems: list[str]) -> dict[str, dict[str, Any]] | None:
+    """voice.json's `model_params`: {endpoint name: {field: scalar}}; None (and the problems
+    listed) when it is not one. Never a field the gateway owns (model, messages, …), and never
+    reasoning_effort on a Llama endpoint (the provider refuses it)."""
+    if not isinstance(raw, Mapping):
+        problems.append("model_params must map an endpoint name to an object of fields")
+        return None
+    out: dict[str, dict[str, Any]] = {}
+    for endpoint, params in raw.items():
+        label = str(endpoint)[:64]
+        if not isinstance(endpoint, str) or not ENDPOINT_NAME_RE.match(endpoint):
+            problems.append(f"model_params: {label!r} is not an endpoint name")
+            continue
+        if not isinstance(params, Mapping):
+            problems.append(f"model_params.{endpoint} must be an object")
+            continue
+        fields: dict[str, Any] = {}
+        for key, value in params.items():
+            if not isinstance(key, str) or not PARAM_NAME_RE.match(key):
+                problems.append(
+                    f"model_params.{endpoint}: {str(key)[:40]!r} is not a field name"
+                )
+            elif key in RESERVED_PARAMS:
+                problems.append(f"model_params.{endpoint} may not set {key}")
+            elif isinstance(value, str) and len(value) > PARAM_TEXT_MAX:
+                problems.append(
+                    f"model_params.{endpoint}.{key} is longer than {PARAM_TEXT_MAX}"
+                )
+            elif not isinstance(value, str | int | float | bool):
+                problems.append(
+                    f"model_params.{endpoint}.{key} must be text, a number or true/false"
+                )
+            elif key == "reasoning_effort" and "llama" in endpoint:
+                problems.append(
+                    f"model_params.{endpoint}: Llama refuses reasoning_effort"
+                )
+            else:
+                fields[key] = value
+        out[endpoint] = fields
+    return out
 
 
 def _int(
@@ -227,6 +306,13 @@ def voice_from_dict(data: Any) -> VoiceSettings:
     if not isinstance(slow, list | tuple) or not all(isinstance(s, str) for s in slow):
         problems.append("slow_models must be a list of endpoint names")
         slow = base.slow_models
+    model_params = base.model_params
+    if "model_params" in data:
+        model_params = _model_params(data["model_params"], problems) or {}
+    speaker_events = data.get("speaker_events", base.speaker_events)
+    if not isinstance(speaker_events, bool):
+        problems.append("speaker_events must be true or false")
+        speaker_events = base.speaker_events
     out = VoiceSettings(
         enabled=enabled,
         window=(str(window[0]), str(window[1])),
@@ -245,6 +331,15 @@ def voice_from_dict(data: Any) -> VoiceSettings:
             data, "max_calls_per_run", base.max_calls_per_run, 1, 10, problems
         ),
         slow_models=tuple(slow),
+        model_params=model_params,
+        speech_timeout_ms=_int(
+            data,
+            "speech_timeout_ms",
+            base.speech_timeout_ms,
+            *SPEECH_TIMEOUT_MS,
+            problems,
+        ),
+        speaker_events=speaker_events,
     )
     if problems:
         raise SettingsError(problems)

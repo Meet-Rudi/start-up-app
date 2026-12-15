@@ -16,8 +16,11 @@ import datetime
 import io
 import json
 import os
+import socket
 import sys
+import threading
 import time
+import types
 import unittest
 import urllib.parse
 import zoneinfo
@@ -29,6 +32,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 
 import rudi_tenants
 from rudi_platform.db.tenant_guard import check_statement
+from rudi_platform.edge import voice_service
 from rudi_platform.edge.contracts import (
     Contact,
     EscalationSettings,
@@ -57,13 +61,17 @@ from rudi_platform.edge.voice_calls import (
 from rudi_platform.edge.voice_service import (
     FIRST_REPLY_NOTE,
     INTRODUCED_NOTE,
+    TIMING_FIELDS,
     CapturingRelay,
+    RelayWarmError,
     VoiceConfig,
     VoiceService,
     drop_reintroduction,
     mentions_ai,
+    warm_relay,
 )
 from rudi_platform.edge.voice_settings import (
+    DEFAULT_CALL_MODEL_PARAMS,
     DEFAULT_VOICES,
     CallAttempt,
     VoiceSettings,
@@ -89,7 +97,8 @@ from rudi_platform.memory.mirror import PlanetScaleMirror
 from rudi_platform.memory.mirror_voice import VoiceMirror
 from rudi_platform.memory.tenant_s3 import TenantS3Records
 from rudi_platform.registry import PLATFORM
-from rudi_platform.skills.packs import VOICE_CALL_SKILLS
+from rudi_platform.skills.packs import CALL_PACING_SKILLS, VOICE_CALL_SKILLS
+from rudi_skills.call_pacing import skill as pacing_skill
 from rudi_tenants import healthiest
 
 UTC = datetime.UTC
@@ -343,6 +352,8 @@ class Transport:
         self.replies: list[str] = []
         self.calls: list[dict[str, Any]] = []
         self.reflections: list[Any] = []
+        # Seconds each reply takes (a slow model: the late-reply phrase).
+        self.delay = 0.0
 
     def post_json(self, url, headers, payload, timeout):
         if is_reflection(payload["messages"]):  # the short-term memory's own call
@@ -353,7 +364,13 @@ class Transport:
                 ],
                 "usage": {"prompt_tokens": 12, "completion_tokens": 3},
             }
-        self.calls.append({"url": url, "messages": payload["messages"]})
+        # The request fields besides the messages (reasoning_effort on a call's gpt-oss).
+        fields = {k: v for k, v in payload.items() if k != "messages"}
+        self.calls.append(
+            {"url": url, "messages": payload["messages"], "fields": fields}
+        )
+        if self.delay:
+            time.sleep(self.delay)
         reply = self.replies.pop(0) if self.replies else "FAIL"
         if reply == "FAIL":
             raise TimeoutError("synthetic timeout")
@@ -453,6 +470,23 @@ class Harness(unittest.TestCase):
         )
         from rudi_platform.edge.routing import RouteTable
 
+        # Healthiest composes call-pacing (a phrase when a reply is not ready after 600 ms). A
+        # scripted model answers at once, but a busy machine must never make a phrase appear in a
+        # test that did not ask for one: the wait is 3 s unless a test sets filler_after_ms.
+        self.filler_after_ms = 3000
+        real_pacing_of = pacing_skill.pacing_of
+
+        def pacing_of(clone: Any) -> Any:
+            found = real_pacing_of(clone)
+            if not found.present:
+                return found
+            return dataclasses.replace(found, filler_after_ms=self.filler_after_ms)
+
+        pacing = mock.patch.object(pacing_skill, "pacing_of", pacing_of)
+        pacing.start()
+        self.addCleanup(pacing.stop)
+        # The relay warm-ups asked for (no socket is opened).
+        self.warmed: list[str] = []
         self.service = VoiceService(
             config=self.config,
             voice=VoiceConfig(WS_URL, WS_URL.replace("wss", "https"), STATUS_URL),
@@ -468,6 +502,7 @@ class Harness(unittest.TestCase):
             records_factory=self.make_records,
             clock=lambda: self.now,
             sleep=lambda s: None,
+            warmer=self.warmed.append,
         )
 
     def make_records(self, rt: Any) -> VoiceRecords:
@@ -1498,9 +1533,18 @@ class CallEscalations(Harness):
             env("Ik ben een AI-coach, daar kan ik niets over zeggen.")
         ]
         self.say("Mag ik mijn medicatie halveren?")
-        spoken = self.spoken()[-1]
-        self.assertTrue(spoken.startswith("Ik ben een AI-coach"), spoken)
-        self.assertTrue(spoken.endswith("contact met je op."), spoken)
+        # Over call-pacing's 25 words: the reply, then the hand-over line in a frame of its
+        # own, the last one closing the talk cycle (never cut mid-sentence).
+        frames = [f for f in self.frames() if f["type"] == "text"]
+        texts = frames[1:]  # after the opening
+        self.assertEqual(
+            texts[0]["token"], "Ik ben een AI-coach, daar kan ik niets over zeggen."
+        )
+        self.assertTrue(texts[-1]["token"].startswith("Ik heb dit doorgegeven"), texts)
+        self.assertTrue(texts[-1]["token"].endswith("contact met je op."), texts)
+        self.assertEqual(
+            [f["last"] for f in texts], [False] * (len(texts) - 1) + [True]
+        )
         [record] = self.escalations()
         self.assertEqual(record["kind"], "medical-question")
         history = self.records.get_contact(uid()).state["history"]
@@ -1733,6 +1777,682 @@ class SimulatedCalls(Harness):
             )
 
 
+# ------------------------------------------------------------- call latency: settings and wire
+LONG_REPLY = (
+    "Wat fijn dat je elke avond bent gaan wandelen, ook toen het regende. "
+    "Dat laat zien hoe graag je dit wilt volhouden. "
+    "Zullen we kijken wat je morgen doet?"
+)  # 29 words, three sentences: over call-pacing's 25
+
+
+def log_lines(output: list[str], event: str) -> list[dict[str, Any]]:
+    """The structured log lines (log_event's JSON) of one event."""
+    out = []
+    for line in output:
+        body = line.split(":", 2)[2] if line.count(":") >= 2 else ""
+        if body.startswith("{"):
+            data = json.loads(body)
+            if data.get("event") == event:
+                out.append(data)
+    return out
+
+
+class CallLatencySettings(unittest.TestCase):
+    """voice.json's model_params, speech_timeout_ms and speaker_events, and the TwiML."""
+
+    def test_defaults(self):
+        v = VoiceSettings()
+        self.assertEqual((v.speech_timeout_ms, v.speaker_events), (600, False))
+        for name in ("ovh-gpt-oss-20b", "ovh-gpt-oss-120b", "groq-gpt-oss-20b",
+                     "groq-gpt-oss-120b"):  # fmt: skip
+            self.assertEqual(v.model_params[name], {"reasoning_effort": "low"})
+        self.assertEqual([n for n in v.model_params if "llama" in n], [])
+        # A voice.json written before these keys (Healthiest has none at all) reads as them.
+        old = voice_from_dict({"enabled": True})
+        self.assertEqual(old.model_params, dict(DEFAULT_CALL_MODEL_PARAMS))
+        self.assertEqual((old.speech_timeout_ms, old.speaker_events), (600, False))
+
+    def test_round_trip(self):
+        v = VoiceSettings(
+            enabled=True,
+            model_params={
+                "ovh-gpt-oss-20b": {"reasoning_effort": "medium", "top_p": 0.9}
+            },
+            speech_timeout_ms=900,
+            speaker_events=True,
+        )
+        data = json.loads(json.dumps(voice_to_dict(v)))
+        self.assertEqual(data["speech_timeout_ms"], 900)
+        self.assertIs(data["speaker_events"], True)
+        self.assertEqual(
+            data["model_params"],
+            {"ovh-gpt-oss-20b": {"reasoning_effort": "medium", "top_p": 0.9}},
+        )
+        self.assertEqual(voice_from_dict(data), v)
+        # An empty object: no extra fields on any call endpoint.
+        self.assertEqual(voice_from_dict({"model_params": {}}).model_params, {})
+
+    def test_bad_values_are_refused(self):
+        oss = "ovh-gpt-oss-20b"
+        for data in (
+            {"speech_timeout_ms": 500},
+            {"speech_timeout_ms": 5001},
+            {"speech_timeout_ms": "700"},
+            {"speech_timeout_ms": True},
+            {"speaker_events": "yes"},
+            {"model_params": [oss]},
+            {"model_params": {"Bad Name": {}}},
+            {"model_params": {oss: "low"}},
+            {"model_params": {oss: {"model": "other"}}},
+            {"model_params": {oss: {"max_tokens": 10}}},
+            {"model_params": {oss: {"extra": {"nested": 1}}}},
+            {"model_params": {oss: {"reasoning_effort": "x" * 65}}},
+            {"model_params": {"ovh-llama-3.3-70b": {"reasoning_effort": "low"}}},
+        ):
+            with self.subTest(data=str(data)[:70]), self.assertRaises(SettingsError):
+                voice_from_dict(data)
+
+    def test_twiml_pause_and_speaker_events(self):
+        params = {"tenant": SLUG, "user": uid(), "call": "x"}
+        plain = build_twiml(WS_URL, DEFAULT_VOICES["nl"], params)
+        self.assertIn('speechTimeout="600"', plain)
+        self.assertNotIn('speechTimeout="700"', plain)
+        self.assertNotIn("events=", plain)
+        for dial in ('transcriptionProvider="Deepgram"', 'interruptible="any"',
+                     'reportInputDuringAgentSpeech="speech"', 'ignoreBackchannel="true"',
+                     'eotThreshold="0.6"'):  # fmt: skip
+            self.assertIn(dial, plain)  # CM's other dials stay
+        told = build_twiml(WS_URL, DEFAULT_VOICES["nl"], params, speech_timeout_ms=1200,
+                           speaker_events=True)  # fmt: skip
+        self.assertIn('speechTimeout="1200"', told)
+        self.assertIn('events="speaker-events"', told)
+        self.assertNotIn("tokens-played", told)  # it would carry the spoken text back
+        # Twilio's bounds hold whatever is asked.
+        for asked, kept in ((100, "600"), (9000, "5000")):
+            twiml = build_twiml(
+                WS_URL, DEFAULT_VOICES["nl"], params, speech_timeout_ms=asked
+            )
+            self.assertIn(f'speechTimeout="{kept}"', twiml)
+
+    def test_healthiest_calls_are_paced(self):
+        pacing = pacing_skill.pacing_of(CLONE)
+        self.assertTrue(pacing.present)
+        self.assertGreater(pacing.filler_after_ms, 0)
+        self.assertTrue(pacing.sentence_chunks)
+
+
+class RelayWarmUp(unittest.TestCase):
+    """warm_relay's handshake, against a socket on this machine (no network)."""
+
+    def serve(self, answer: bytes) -> tuple[str, dict[str, Any], threading.Thread]:
+        server = socket.create_server(("127.0.0.1", 0))
+        server.settimeout(5)
+        self.addCleanup(server.close)
+        seen: dict[str, Any] = {}
+
+        def run() -> None:
+            conn, _ = server.accept()
+            with conn:
+                conn.settimeout(5)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(1024)
+                    if not chunk:
+                        break
+                    data += chunk
+                seen["request"] = data.decode("latin-1")
+                conn.sendall(answer)
+                frame = b""
+                try:
+                    while len(frame) < 8:
+                        chunk = conn.recv(64)
+                        if not chunk:
+                            break
+                        frame += chunk
+                except OSError:
+                    pass
+                seen["close"] = frame
+
+        thread = threading.Thread(target=run, daemon=True)
+        thread.start()
+        return f"ws://127.0.0.1:{server.getsockname()[1]}/live", seen, thread
+
+    def test_opens_the_socket_for_the_tenant_and_closes_it(self):
+        url, seen, thread = self.serve(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+            b"Connection: Upgrade\r\n\r\n"
+        )
+        warm_relay(url, SLUG, timeout_s=3)
+        thread.join(5)
+        request = seen["request"]
+        self.assertTrue(
+            request.startswith(f"GET /live?warm={SLUG} HTTP/1.1\r\n"), request
+        )
+        for header in ("Upgrade: websocket", "Connection: Upgrade", "Sec-WebSocket-Version: 13",
+                       "Sec-WebSocket-Key: ", "Host: 127.0.0.1:"):  # fmt: skip
+            self.assertIn(header, request)
+        frame = seen["close"]
+        # A masked close frame, 2 bytes.
+        self.assertEqual(frame[:2], bytes([0x88, 0x82]))
+        mask, body = frame[2:6], frame[6:8]
+        code = bytes(b ^ mask[i] for i, b in enumerate(body))
+        self.assertEqual(int.from_bytes(code, "big"), 1000)
+
+    def test_another_answer_is_an_error(self):
+        url, _seen, thread = self.serve(
+            b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\n\r\n"
+        )
+        with self.assertRaises(RelayWarmError) as caught:
+            warm_relay(url, SLUG, timeout_s=3)
+        thread.join(5)
+        self.assertEqual(caught.exception.status, 403)
+
+    def test_only_a_websocket_address(self):
+        with self.assertRaises(ValueError):
+            warm_relay("https://example.test/live", SLUG)
+
+
+# ---------------------------------------------------------------- call latency on the wire
+class CallLatency(Harness):
+    """The call-latency work (2026-12-15): gpt-oss reasons "low" on calls, a 600 ms silence
+    wait, the relay woken when a call is placed, call-pacing's late-reply phrase and sentence
+    frames, every step timed, and the speaker events logged without text."""
+
+    def open_call(self) -> dict[str, str]:
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        params = self.twilio.params()
+        self.transport.replies = ["Hoi!"]
+        self.socket(
+            {"type": "setup", "callSid": "CA" + f"{1:032d}", "customParameters": params}
+        )
+        return params
+
+    def say(self, text: str) -> None:
+        self.socket({"type": "prompt", "voicePrompt": text})
+
+    def frames(self) -> list[dict[str, Any]]:
+        return [f for _, f in self.relay_out.frames]
+
+    def texts(self) -> list[dict[str, Any]]:
+        """The text frames after the opening's."""
+        return [f for f in self.frames() if f["type"] == "text"][1:]
+
+    def progress(self) -> dict[str, Any]:
+        return self.records.get_contact(uid()).extra["call"]
+
+    def slow(self) -> None:
+        """A model slower (0.3 s) than the phrase's wait (0.1 s)."""
+        self.filler_after_ms = 100
+        self.transport.delay = 0.3
+
+    def stored_out(self) -> list[str]:
+        base = f"tenants/{SLUG}/conversations/{uid()}/voice/messages/"
+        found = [self.s3.json(k) for k in self.s3.keys(base)]
+        return [m["text"] for m in found if m["direction"] == "out"]
+
+    def connect(self, query: dict[str, str] | None = None) -> dict[str, Any]:
+        event: dict[str, Any] = {
+            "requestContext": {"routeKey": "$connect", "connectionId": "w-1"}
+        }
+        if query is not None:
+            event["queryStringParameters"] = query
+        return self.service.relay(event)
+
+    # --- the TwiML
+    def test_a_check_in_call_waits_600_ms_without_speaker_events(self):
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        twiml = self.twilio.placed[-1]["twiml"]
+        self.assertIn('speechTimeout="600"', twiml)
+        self.assertNotIn("events=", twiml)
+
+    def test_a_test_call_has_speaker_events(self):
+        self.whatsapp()
+        self.enable()
+        out = self.service.admin(
+            {"action": "call_now", "tenant": SLUG, "handle": ALICE}
+        )
+        self.assertTrue(out["ok"], out)
+        self.assertIn('events="speaker-events"', self.twilio.placed[-1]["twiml"])
+
+    def test_voice_json_sets_the_pause_and_the_events(self):
+        vs = VoiceSettings(enabled=True, speech_timeout_ms=900, speaker_events=True)
+        self.s3.put_json(voice_settings_key(SLUG), voice_to_dict(vs))
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        twiml = self.twilio.placed[-1]["twiml"]
+        self.assertIn('speechTimeout="900"', twiml)
+        self.assertIn('events="speaker-events"', twiml)
+
+    # --- the warm-up
+    def test_placing_a_call_warms_the_relay_once(self):
+        self.whatsapp()
+        self.enable()
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.service.place_due({})
+        self.assertEqual(self.warmed, [SLUG])
+        [sent] = log_lines(logs.output, "relay_warm_sent")
+        self.assertEqual(sent["tenant"], SLUG)
+
+    def test_a_call_twilio_refused_is_not_warmed(self):
+        self.twilio.fail = "21215"
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        self.assertEqual(self.warmed, [])
+
+    def test_a_failed_warm_up_never_touches_the_call(self):
+        def refused(slug: str) -> None:
+            raise RelayWarmError(403)
+
+        self.whatsapp()
+        self.enable()
+        self.service.warmer = refused
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.service.place_due({})
+        params = self.twilio.params()
+        self.assertEqual(
+            self.records.get_attempt(uid(), params["call"]).status, "queued"
+        )
+        [failed] = log_lines(logs.output, "relay_warm_failed")
+        self.assertEqual((failed["error"], failed["status"]), ("refused", 403))
+
+        def timed_out(slug: str) -> None:
+            raise TimeoutError("synthetic")
+
+        self.service.warmer = timed_out
+        self.whatsapp(BOB)  # Alice's call still rings: a test call to someone else
+        self.enable(BOB)
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            out = self.service.admin(
+                {"action": "call_now", "tenant": SLUG, "handle": BOB}
+            )
+        self.assertTrue(out["ok"], out)
+        [failed] = log_lines(logs.output, "relay_warm_failed")
+        self.assertEqual(failed["error"], "TimeoutError")
+        self.assertNotIn("synthetic", "\n".join(logs.output))
+
+    def test_simulate_call_never_warms(self):
+        self.transport.replies = ["Hoi!", env("Hoe gaat het?")]
+        out = self.service.admin({"action": "simulate_call", "tenant": SLUG, "handle": SIM,
+                                  "texts": ["Hallo"], "locale": "nl"})  # fmt: skip
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(self.warmed, [])
+
+    def test_a_warm_connect_builds_the_tenant(self):
+        service = self.service
+        with (
+            mock.patch.object(self.runtimes, "get", wraps=self.runtimes.get) as get,
+            mock.patch.object(service, "records", wraps=service.records) as records,
+            mock.patch.object(service, "engine", wraps=service.engine) as engine,
+            self.assertLogs("rudi_platform.edge", level="INFO") as logs,
+        ):
+            out = self.connect({"warm": SLUG})
+        self.assertEqual(out["statusCode"], 200)
+        get.assert_called_once_with(SLUG)
+        records.assert_called_once()
+        engine.assert_called_once()
+        [warmed] = log_lines(logs.output, "relay_warmed")
+        self.assertEqual(warmed["tenant"], SLUG)
+        self.assertIsInstance(warmed["ms"], int)
+        # Its socket closes at once: nothing to finish, nothing written.
+        before = len(self.s3.puts)
+        out = self.service.relay(
+            {"requestContext": {"routeKey": "$disconnect", "connectionId": "w-1"}}
+        )
+        self.assertEqual((out["statusCode"], len(self.s3.puts)), (200, before))
+
+    def test_any_other_connect_builds_nothing(self):
+        with mock.patch.object(self.runtimes, "get", wraps=self.runtimes.get) as get:
+            self.assertEqual(self.connect()["statusCode"], 200)  # Twilio's
+            self.connect({"other": "x"})
+            with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+                self.assertEqual(self.connect({"warm": "nobody"})["statusCode"], 200)
+        get.assert_not_called()
+        self.assertTrue(log_lines(logs.output, "relay_warm_refused"))
+        self.assertNotIn("nobody", "\n".join(logs.output))
+
+    # --- the call's model fields
+    def test_gpt_oss_reasons_low_on_a_call_and_llama_does_not(self):
+        self.s3.put_json(
+            settings_key(SLUG),
+            settings_to_dict(
+                settings(
+                    model_endpoints=("ovh-gpt-oss-120b", "ovh-llama-3.3-70b", "fake")
+                )
+            ),
+        )
+        endpoints = self.s3.json("config/ai_endpoints.json")
+        endpoints["endpoints"].append(
+            {**endpoints["endpoints"][-1], "name": "ovh-llama-3.3-70b"}
+        )
+        self.s3.put_json("config/ai_endpoints.json", endpoints)
+        rt = self.runtimes.get(SLUG)
+        engine = self.service.engine(rt, self.service.voice_settings(SLUG))
+        self.assertEqual(
+            [(e.name, dict(e.params)) for e in engine.cascade],
+            [("fake", {}), ("ovh-gpt-oss-120b", {"reasoning_effort": "low"}),
+             ("ovh-llama-3.3-70b", {})],
+        )  # fmt: skip
+        self.assertTrue(
+            all(not e.params for e in rt.engine.cascade)
+        )  # WhatsApp's as it was
+
+    def test_the_model_request_carries_it(self):
+        self.open_call()
+        # The fast endpoint ("fake") fails, so the turn goes to gpt-oss-120b.
+        self.transport.replies = ["FAIL", env("Hoe gaat het?")]
+        self.say("Hallo")
+        fake, oss = self.transport.calls[-2:]
+        self.assertNotIn("reasoning_effort", fake["fields"])
+        self.assertEqual(oss["fields"]["reasoning_effort"], "low")
+        self.assertEqual(self.spoken()[-1], "Hoe gaat het?")
+
+    def test_the_call_engine_cache_follows_the_fields(self):
+        rt = self.runtimes.get(SLUG)
+        vs = self.service.voice_settings(SLUG)
+        first = self.service.engine(rt, vs)
+        self.assertIs(self.service.engine(rt, vs), first)
+        bare = self.service.engine(rt, dataclasses.replace(vs, model_params={}))
+        self.assertIsNot(bare, first)
+        self.assertEqual([dict(e.params) for e in bare.cascade], [{}, {}])
+        # The tenant's own order with fields is still a call engine, never WhatsApp's.
+        same_order = self.service.engine(rt, dataclasses.replace(vs, slow_models=()))
+        self.assertIsNot(same_order, rt.engine)
+        self.assertEqual(
+            [(e.name, dict(e.params)) for e in same_order.cascade],
+            [("ovh-gpt-oss-120b", {"reasoning_effort": "low"}), ("fake", {})],
+        )
+        plain = dataclasses.replace(vs, slow_models=(), model_params={})
+        self.assertIs(self.service.engine(rt, plain), rt.engine)
+
+    # --- the late-reply phrase
+    def test_a_late_reply_gets_a_phrase_first(self):
+        self.open_call()
+        self.slow()
+        reply = "Goed dat je belt. Hoe ging het wandelen?"
+        self.transport.replies = [env(reply)]
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.say("Hallo, met mij.")
+        phrase, said = self.texts()
+        library = pacing_skill.fillers("nl")
+        self.assertIn(phrase["token"], library["neutral"] + library["question"])
+        self.assertEqual((phrase["last"], phrase["interruptible"]), (False, True))
+        self.assertEqual((said["token"], said["last"]), (reply, True))
+        progress = self.progress()
+        self.assertEqual(progress["fillers_used"], [phrase["token"]])
+        self.assertEqual(progress["filler_turn"], 1)
+        # Part of what was said: in the model's history and the stored message, first.
+        history = self.records.get_contact(uid()).state["history"]
+        self.assertEqual(history[-1]["content"], f"{phrase['token']} {reply}")
+        self.assertIn(f"{phrase['token']} {reply}", self.stored_out())
+        # The log has its time, never its words.
+        [turn] = log_lines(logs.output, "call_turn")
+        self.assertLess(turn["filler_ms"], turn["first_text_ms"])
+        self.assertNotIn(phrase["token"], "\n".join(logs.output))
+
+    def test_a_quick_reply_gets_no_phrase(self):
+        self.open_call()
+        self.filler_after_ms = 1000
+        self.transport.replies = [env("Hoe ging het wandelen?")]
+        self.say("Hallo")
+        self.assertEqual([f["token"] for f in self.texts()], ["Hoe ging het wandelen?"])
+        self.assertNotIn("fillers_used", self.progress())
+
+    def test_not_on_the_next_turn_and_never_twice_in_a_call(self):
+        self.open_call()
+        self.slow()
+        self.transport.replies = [env("Eerste."), env("Tweede."), env("Derde.")]
+        with mock.patch.object(
+            pacing_skill, "pick_filler", wraps=pacing_skill.pick_filler
+        ) as pick:
+            for text in ("Hallo", "Goed", "Ja"):
+                self.say(text)
+        first, second = self.progress()["fillers_used"]
+        self.assertNotEqual(first, second)
+        self.assertEqual(
+            [f["token"] for f in self.texts()],
+            [first, "Eerste.", "Tweede.", second, "Derde."],
+        )
+        self.assertEqual(self.progress()["filler_turn"], 3)
+        self.assertEqual(pick.call_count, 2)
+        self.assertEqual(list(pick.call_args_list[1].args[2]), [first])  # what was said
+
+    def test_no_phrase_when_the_utterance_escalated(self):
+        self.team()
+        self.open_call()
+        self.slow()
+        self.transport.replies = [
+            env("Ik ben een AI-coach, daar kan ik niets over zeggen.")
+        ]
+        self.say("Mag ik mijn medicatie halveren?")
+        texts = self.texts()
+        self.assertEqual(
+            texts[0]["token"], "Ik ben een AI-coach, daar kan ik niets over zeggen."
+        )
+        self.assertNotIn("fillers_used", self.progress())
+
+    def test_a_failed_turn_after_a_phrase_closes_with_its_line(self):
+        self.open_call()
+        self.slow()
+        self.transport.replies = ["FAIL", "FAIL"]
+        self.say("Hallo")
+        phrase, line = self.texts()
+        self.assertFalse(phrase["last"])
+        self.assertIn("draad even kwijt", line["token"])
+        self.assertTrue(line["last"])
+        self.assertEqual(self.progress()["fillers_used"], [phrase["token"]])
+
+    def test_a_phrase_and_no_reply_closes_the_talk_cycle_then_hangs_up(self):
+        self.open_call()
+        rt = self.runtimes.get(SLUG)
+        real = self.service.engine(rt, self.service.voice_settings(SLUG))
+
+        def turn(state: Any, text: str, **kw: Any) -> Any:
+            time.sleep(0.3)
+            return types.SimpleNamespace(
+                generation=None, leak_reason="", envelope="json", halt=None, reply="",
+                reply_masked="", masked_inbound=text, stage="committed",
+                stage_before="committed", signals={}, ended=True, state=state.copy(),
+                vault=kw["vault"], leak_blocked=False,
+            )  # fmt: skip
+
+        quiet = types.SimpleNamespace(detector=real.detector, turn=turn)
+        self.filler_after_ms = 100
+        with mock.patch.object(self.service, "engine", return_value=quiet):
+            self.say("Hallo")
+        phrase, close, end = self.frames()[-3:]
+        self.assertEqual((phrase["type"], phrase["last"]), ("text", False))
+        self.assertEqual(
+            (close["type"], close["token"], close["last"]), ("text", "", True)
+        )
+        self.assertEqual(end["type"], "end")
+        self.assertIn(phrase["token"], self.stored_out())
+
+    # --- sentence by sentence
+    def test_a_long_reply_goes_sentence_by_sentence(self):
+        self.open_call()
+        self.transport.replies = [env(LONG_REPLY)]
+        self.say("Goed, elke avond gewandeld.")
+        texts = self.texts()
+        self.assertEqual(
+            [f["token"] for f in texts], pacing_skill.sentences(LONG_REPLY)
+        )
+        self.assertEqual([f["last"] for f in texts], [False, False, True])
+        self.assertIn(LONG_REPLY, self.stored_out())  # stored whole
+
+    def test_a_clone_without_call_pacing_calls_as_before(self):
+        self.open_call()
+        self.transport.delay = 0.3
+        self.transport.replies = [env(LONG_REPLY)]
+        with (
+            mock.patch.object(
+                pacing_skill, "pacing_of", return_value=pacing_skill.Pacing()
+            ),
+            mock.patch("concurrent.futures.ThreadPoolExecutor") as pool,
+        ):
+            self.say("Goed, elke avond gewandeld.")
+        self.assertEqual(
+            [(f["token"], f["last"]) for f in self.texts()], [(LONG_REPLY, True)]
+        )
+        pool.assert_not_called()  # the model runs as it did, no worker thread
+        self.assertNotIn("fillers_used", self.progress())
+
+    # --- the timing
+    def test_simulate_call_reports_the_phrase_and_each_step(self):
+        self.filler_after_ms = 100
+        self.transport.delay = 0.3
+        self.transport.replies = ["Hoi!", env("Hoe ging het wandelen deze week?")]
+        out = self.service.admin({"action": "simulate_call", "tenant": SLUG, "handle": SIM,
+                                  "texts": ["Hallo"], "locale": "nl"})  # fmt: skip
+        opening, turn = out["turns"]
+        self.assertEqual(opening["filler"], "")
+        self.assertTrue(turn["filler"])
+        # The opening also reports the memory read at setup.
+        memory = {"memory_read_ms", "memory_age_s"}
+        self.assertLessEqual(memory, set(opening["timing"]))
+        self.assertIsInstance(opening["timing"]["memory_read_ms"], int)
+        for report in (opening, turn):
+            timing = report["timing"]
+            self.assertEqual(
+                set(timing) - memory, {*TIMING_FIELDS, "recv_at_ms", "first_text_at_ms"}
+            )
+        self.assertFalse(memory & set(turn["timing"]))
+        for report in (opening, turn):
+            timing = report["timing"]
+            for key in ("load_ms", "model_ms", "gateway_ms", "first_text_ms", "post_ms",
+                        "chunks", "words", "save_ms"):  # fmt: skip
+                self.assertIsInstance(timing[key], int, key)
+                self.assertGreaterEqual(timing[key], 0, key)
+            self.assertIsNone(timing["route_ms"])  # no socket in a simulation
+            self.assertGreaterEqual(timing["first_text_ms"], timing["model_ms"])
+            self.assertEqual(
+                timing["first_text_at_ms"],
+                timing["recv_at_ms"] + timing["first_text_ms"],
+            )
+        self.assertIsNone(opening["timing"]["filler_ms"])
+        self.assertIsNone(opening["timing"]["detect_ms"])
+        steps = turn["timing"]
+        self.assertGreaterEqual(steps["model_ms"], 250)  # a 0.3 s model; coarse clocks
+        self.assertLess(steps["filler_ms"], steps["first_text_ms"])
+        self.assertEqual(
+            (steps["opening_wait_ms"], steps["chunks"], steps["words"]), (0, 1, 6)
+        )
+        self.assertIsInstance(steps["detect_ms"], int)
+
+    def test_every_turn_logs_its_steps_without_text(self):
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        params = self.twilio.params()
+        self.transport.replies = ["Hoi!", env("Hoe ging het wandelen?")]
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.socket({"type": "setup", "callSid": "CA" + f"{1:032d}",
+                         "customParameters": params})  # fmt: skip
+            self.say("Hallo, met Synthia.")
+        [opened] = log_lines(logs.output, "call_opened")
+        [turn] = log_lines(logs.output, "call_turn")
+        for line in (opened, turn):
+            for key in ("route_ms", "load_ms", "model_ms", "gateway_ms", "first_text_ms",
+                        "post_ms", "chunks", "words", "save_ms", "recv_at_ms",
+                        "first_text_at_ms", "conn"):  # fmt: skip
+                self.assertIn(key, line)
+        self.assertIn("detect_ms", turn)
+        self.assertEqual(turn["opening_wait_ms"], 0)
+        self.assertNotIn("filler_ms", turn)  # no phrase on this turn: not logged
+        self.assertEqual(turn["recv_at_ms"], int(NOW.timestamp() * 1000))
+        self.assertEqual(turn["conn"], opened["conn"])
+        text = "\n".join(logs.output)
+        for said in ("Synthia", "Hoe ging", "Hoi!"):
+            self.assertNotIn(said, text)
+
+    # --- the memory read at setup
+    def open_with_memory(self, record: dict[str, Any] | None, delay: float = 0.0):
+        def load(rt: Any, user_id: str) -> dict[str, Any] | None:
+            time.sleep(delay)
+            return record
+
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        params = self.twilio.params()
+        self.transport.replies = ["Hoi!"]
+        with (
+            mock.patch.object(voice_service.memory_jobs, "load_record", load),
+            self.assertLogs("rudi_platform.edge", level="INFO") as logs,
+        ):
+            self.socket({"type": "setup", "callSid": "CA" + f"{1:032d}",
+                         "customParameters": params})  # fmt: skip
+        [opened] = log_lines(logs.output, "call_opened")
+        return opened, "\n".join(logs.output)
+
+    def test_the_memory_read_is_timed_at_setup(self):
+        record = {"v": 2, "facts": [{"id": "f1", "text": "Wandelt graag"}], "next": 2,
+                  "through": (NOW - datetime.timedelta(hours=3)).isoformat(), "hot": []}  # fmt: skip
+        opened, text = self.open_with_memory(record, delay=0.05)
+        self.assertIsInstance(opened["memory_read_ms"], int)
+        self.assertGreaterEqual(opened["memory_read_ms"], 40)
+        self.assertNotIn("Wandelt", text)  # numbers only, never the memory's content
+
+    def test_the_memory_age_counts_from_through(self):
+        through = (NOW - datetime.timedelta(hours=3)).isoformat()
+        opened, _ = self.open_with_memory({"v": 2, "facts": [], "through": through})
+        self.assertEqual(opened["memory_age_s"], 3 * 3600)
+
+    def test_no_memory_logs_a_null_age(self):
+        opened, _ = self.open_with_memory(None)
+        self.assertIn("memory_age_s", opened)
+        self.assertIsNone(opened["memory_age_s"])
+        self.assertIsInstance(opened["memory_read_ms"], int)
+
+    def test_a_missing_or_unreadable_through_is_a_null_age(self):
+        age = voice_service._memory_age_s
+        for record in ({"v": 2, "facts": []}, {"through": None}, {"through": "never"},
+                       {"through": ""}, "not a record"):  # fmt: skip
+            with self.subTest(record=record):
+                self.assertIsNone(age(record, NOW))  # type: ignore[arg-type]
+        naive = (NOW - datetime.timedelta(seconds=90)).replace(tzinfo=None).isoformat()
+        self.assertEqual(age({"through": naive}, NOW), 90)  # stored without a zone: UTC
+
+    # --- speaker events
+    def test_speaker_events_are_logged_without_text(self):
+        self.open_call()
+        value = {"status": "started", "durationMs": 1200, "interrupted": False,
+                 "text": "Hallo daar", "lastSpokenText": "Hoi", "note": "twee woorden"}  # fmt: skip
+        with (
+            mock.patch.object(
+                self.service, "_call_from_link", wraps=self.service._call_from_link
+            ) as lookup,
+            self.assertLogs("rudi_platform.edge", level="INFO") as logs,
+        ):
+            out = self.socket({"type": "info", "name": "agentSpeaking", "value": value})
+            self.socket({"type": "info", "name": "clientSpeaking", "value": "on"})
+        self.assertEqual(out["statusCode"], 200)
+        lookup.assert_not_called()  # no S3 read for a speaker event
+        first, second = log_lines(logs.output, "relay_info")
+        self.assertEqual(first["name"], "agentspeaking")
+        self.assertEqual(
+            (
+                first["value_status"],
+                first["value_durationms"],
+                first["value_interrupted"],
+            ),
+            ("started", 1200, False),
+        )
+        for dropped in ("value_text", "value_lastspokentext", "value_note"):
+            self.assertNotIn(dropped, first)
+        self.assertEqual(first["keys"], ["name", "type", "value"])
+        self.assertEqual(first["at_ms"], int(NOW.timestamp() * 1000))
+        self.assertEqual((second["name"], second["value"]), ("clientspeaking", "on"))
+        text = "\n".join(logs.output)
+        for said in ("Hallo daar", "twee woorden", "Hoi"):
+            self.assertNotIn(said, text)
+
+
 # --------------------------------------------------------------------- Healthiest on WhatsApp
 class HealthiestWhatsAppUnchanged(unittest.TestCase):
     """Adding calls changed nothing on WhatsApp: same prompts, same memory, same journey."""
@@ -1744,7 +2464,7 @@ class HealthiestWhatsAppUnchanged(unittest.TestCase):
             "skills": [
                 s
                 for s in healthiest.COMPOSITION["skills"]
-                if s["skill"] not in VOICE_CALL_SKILLS
+                if s["skill"] not in (*VOICE_CALL_SKILLS, *CALL_PACING_SKILLS)
             ],
         }
         journey = {k: v for k, v in healthiest.JOURNEY.items() if k != "channels"}

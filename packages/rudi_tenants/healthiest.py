@@ -45,6 +45,9 @@ memory field changes. On a call:
     or "stop calling me" must stop the calls, and Rudi should sound like the same Rudi.
   - Call-backs are promised only inside the check-in hours (`CHECK_IN_HOURS`).
   - The guidance is the same asset on both channels (no `health_guidance@voice`).
+  - The Call-pacing pack (skill `call-pacing`, its defaults): replies of at most 25 words, and
+    a short neutral phrase ("Oké.", "Even kijken.") when a reply is not ready 600 ms after they
+    stopped talking, so the caller is never left in silence (the edge speaks it).
 
 The registry is in memory until PlanetScale holds it: `seed()` builds the clone into a store at
 every start, with the ids of the tenant's TenantIdentity, so the edge serves the same ids each time.
@@ -84,6 +87,7 @@ from rudi_platform.registry import (
 from rudi_platform.skills.manifest import SkillManifest
 from rudi_platform.skills.packs import (
     BASELINE_SKILLS,
+    CALL_PACING_SKILLS,
     COACHING_SKILLS,
     CONVERSATION_SKILLS,
     MEMORY_SKILLS,
@@ -223,7 +227,7 @@ PROMPT_OVERRIDES: dict[str, dict[str, dict[str, Any]]] = {
 def _skills() -> list[dict[str, Any]]:
     slugs = [*BASELINE_SKILLS, *CONVERSATION_SKILLS, *COACHING_SKILLS, *MEMORY_SKILLS]
     if "voice" in CHANNELS:
-        slugs += VOICE_CALL_SKILLS
+        slugs += [*VOICE_CALL_SKILLS, *CALL_PACING_SKILLS]
     out: list[dict[str, Any]] = []
     for slug in slugs:
         item: dict[str, Any] = {"skill": slug, "major": 1}

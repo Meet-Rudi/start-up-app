@@ -39,6 +39,7 @@ from rudi_platform.registry import (
 )
 from rudi_platform.skills.packs import (
     BASELINE_SKILLS,
+    CALL_PACING_SKILLS,
     COACHING_SKILLS,
     CONVERSATION_SKILLS,
     MEMORY_SKILLS,
@@ -116,6 +117,7 @@ class Seeding(unittest.TestCase):
                 *COACHING_SKILLS,
                 *MEMORY_SKILLS,  # the short-term user memory (2026-12-10)
                 *VOICE_CALL_SKILLS,  # checkpoint 2 (test_edge_voice.py)
+                *CALL_PACING_SKILLS,  # calls only (test_call_pacing.py)
                 "get-to-know",  # live from 2026-12-14 (test_get_to_know.py)
             },
         )

@@ -1,6 +1,6 @@
 # Rudi's skills catalogue
 
-Rudi's engine — WhatsApp, web chat and voice call — split into **38 separable skills** (plus five
+Rudi's engine — WhatsApp, web chat and voice call — split into **39 separable skills** (plus five
 *planned* skills, targets not built yet): what each
 does, what good looks like, where it lives in the code, how a test sees it, and its known gaps.
 It is the map the Training Arena's **Improvement Extractor** uses: every weak point it finds and
@@ -116,6 +116,7 @@ page), call = voice call. Arena ✓ = the Training Arena's chat channel exercise
 | `call-turn-taking-and-speech` | **Speaking on a call.** Speakable replies: 1–2 sentences (3 at most), about 40 words, one question placed last, no markdown or emoji, numbers as words; follows interruptions; asks for a repeat when unintelligible. | call | — | `brain.py:VOICE_STYLE` |
 | `call-goals-and-whatsapp-handoff` | **Call goals and the WhatsApp hand-off.** Each call has a hidden system goal: GET_TO_KNOW (first call; ends by asking for any WhatsApp message), SET_NEARTERM_GOAL or GOAL_FOLLOWUP (second call), REINSTATE_TALK after 7 quiet days; runner call-backs for a promise, a WhatsApp reminder 22 h after GET_TO_KNOW, and recommit. | call | — | `brain.py:_goal_note` |
 | `call-closing-and-time-budget` | **Ending a call.** The call ends the moment the person commits: that turn confirms the commitment, says when Rudi will be back in touch, thanks them by name and wishes them well. | call | — | `brain.py:FAREWELL` |
+| `call-pacing` | **Call pacing — short replies, never a silence.** A platform skill and pack of its own, calls only, every part a setting: each reply at most `max_words` words (25), the most important thing first, and no opening "okay" or "good question"; when no reply is ready `filler_after_ms` (600 ms) after the person stopped talking, the call edge speaks a short neutral phrase from `fillers.json` (English and Dutch, at least 40 neutral and 15 question phrases each; never agreement, praise, empathy or a promise; never the same one twice in a call, never two turns in a row); a reply longer than `max_words` goes to the call sentence by sentence. Not in the Voice-call pack, so CM's calls are unchanged; Healthiest composes it. | call | — | `call_pacing/skill.py:Skill` |
 | `call-voicemail-and-failure-recovery` | **Voicemail and failure recovery on calls.** Never talks to a machine: Twilio AMD plus a screen of the first utterance (≥60 characters and a voicemail phrase means a silent hang-up). | call | — | `relay.py:looks_like_voicemail` |
 | `call-dispatch-and-follow-up-calls` | **Placing calls.** Dials only with consent, an active contact, outside quiet hours and to the registered number; tester limits (5 connected calls each, 40 a day, one at a time); at most one Rudi-initiated reach-back; a speak-only call when the AI has no headroom; a frozen WhatsApp thread cancels every pending call. | call | — | `dispatcher.py:place_call` |
 
