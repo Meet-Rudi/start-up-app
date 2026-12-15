@@ -22,24 +22,40 @@ person at tenants/{slug}/conversations/{usr}/memory.json, one writer, and loads 
     {"v": 2,
      "facts": [{"id": "f1", "kind": "routine", "topic": "work_shifts",
                 "text": "Works night shifts three nights a week",
-                "noted": "2026-12-10", "until": null}],
+                "noted": "2026-12-10", "from": null, "until": null, "core": true}],
      "next": 2,                                  # the number of the next fact id
      "through": "2026-12-10T08:12:00+00:00",     # the last person's message reflected on
      "hot": [{"line": "- [routine] \"Works night shifts three nights a week\" (noted 10 Dec 2026)",
-              "until": null}]}                   # the summary every turn shows, pre-made
+              "from": null, "until": null}]}     # the summary every turn shows, pre-made
 
-`noted` is the day (in the person's time zone) a fact was added or last changed; `until` the last
-day a temporary fact holds; a hot line past its `until` is left out without remaking anything. A
-version 1 record (no "hot") is read as is and rendered from its facts.
+`noted` is the day (in the person's time zone) a fact was added or last changed; `from` the first
+day a situation still to come holds and `until` the last day a temporary fact holds (absolute days
+in the person's zone, or null); `core` marks a fact the coach needs in almost every conversation.
+A hot line past its `until` is left out without remaking anything; one whose `from` is still ahead
+gets "not started yet: starts this coming Monday" added at each turn (the line itself is made
+ahead, so it carries absolute days only). `from` and `core` came on 2026-12-15: a stored fact or
+hot line without them reads as null and false, no migration. A version 1 record (no "hot") is read
+as is and rendered from its facts.
 
 Coaching facts only. With `exclude_medical` (the default) the model is told to keep no medical
 details, and MEDICAL, a conservative English and Dutch backstop, drops a fact that still names
-one. The other deterministic guards on what the model proposes: kinds must be in `categories` and
+one; with `exclude_money` (the default) the same holds for money matters (income, debts, loans,
+benefits, bank details, sums of money) and MONEY. Both backstops also keep a fact stored before
+them out of every prompt (stored hot lines included) and out of the next reflection, which drops
+it. The other deterministic guards on what the model proposes: kinds must be in `categories` and
 ids must be on file; a text is clipped to `max_fact_chars`; an alias placeholder ("<| Person_A |>")
 becomes "someone", because aliases are per session and a stored one would later point at nobody
 or at somebody else, while a fact holding a redacted identifier (an e-mail address, a phone
-number) is dropped whole; expired facts go; the sheet keeps `max_facts`, the oldest-noted first
-out.
+number) is dropped whole; expired facts go; the sheet keeps `max_facts`, the least important out
+first: a fact not marked core before a core one, then the kinds in `priority` from its end (a kind
+not listed first), the oldest-noted first among equals. So a flood of small details never pushes
+out who the person is.
+
+Honest about the notes: section `notes` goes in every prompt (also before there are any). Asked,
+the clone says plainly that it keeps a few short notes and what they never hold (by the settings
+above), tells what it remembers in its own words (it cannot show or send the notes), and takes out
+what the person asks it to forget: the reflection removes it (rule in `reflect`). It promises
+nothing more.
 
 `through` moves past every message reflected on, also when the model found nothing new, so each
 message is reflected on once. An answer that cannot be read changes nothing and moves nothing:
@@ -132,6 +148,50 @@ MEDICAL = re.compile(
     re.IGNORECASE,
 )
 
+# The exclude_money backstop: income, wages, debts, loans, benefits, bank details and sums of
+# money, English and Dutch. As MEDICAL, the prompt is the first line and this catches what slips
+# through. Precise on purpose, so the practical part a coach needs passes: "Shops on a tight
+# budget", "Can't afford a gym membership", "Saving up for new running shoes", "Works at a bank",
+# "Earned a medal at the 10k", "Reads about the health benefits of walking", "Has a big sleep
+# debt", "Cares about animal welfare", "Is met pensioen" (retired), "Voelt zich schuldig" and
+# "eigen schuld" (schuld alone is guilt or fault), "verdient een pluim" (verdienen is also
+# deserve). Not caught on purpose: money, budget, cheap, expensive, afford, rent, pension.
+MONEY = re.compile(
+    r"\b(?:"
+    # income
+    r"incomes?|salar(?:y|ies|ied)|wages?|paychecks?|pay ?cheques?|pay ?slips?|earnings"
+    r"|inkomens?|salaris(?:sen)?|wedde|(?:bruto|netto|uur|maand|minimum|start)?loon"
+    r"|loonbrie(?:f|ven)|loonstrook(?:je|jes)?"
+    # debts and loans
+    r"|(?<!sleep )debts?|indebted|(?<!on )loans?|mortgages?|overdra(?:ft|fts|wn)"
+    r"|bankrupt(?:cy)?|insolven(?:t|cy)|bailiffs?"
+    r"|schulden|schuldhulp\w*|schuldsanering|schuldbemiddeling|schuldenregeling|schuldeisers?"
+    r"|leningen|lening|hypothe(?:ek|ken)|krediet(?:en)?|afbetaling(?:en)?|afloss\w*"
+    r"|failliet|faillissement|deurwaarders?|budgetbeheer|budgetbegeleiding|rood staan"
+    # benefits
+    r"|(?:unemployment|disability|housing|child|sickness|state|social|welfare"
+    r"|jobseeker(?:'|’)?s?) (?:benefits?|allowance|assistance|payments?)"
+    r"|on (?:benefits(?! of)|welfare|the dole)|universal credit"
+    r"|(?:receiv(?:es|ed|ing)?|claim(?:s|ed|ing)?) benefits"
+    r"|\w*uitkering(?:en)?|bijstand|leefloon|kinderbijslag|groeipakket|\w*toeslag(?:en)?|ocmw"
+    # bank details
+    r"|iban|bank (?:accounts?|details)|account numbers?|sort codes?|card numbers?"
+    r"|bankrekening(?:en)?|rekeningnummers?|bankgegevens|kaartnummers?"
+    r")\b"
+    # earning, with a level or a sum
+    r"|\bearn(?:s|ed|ing)?\s+(?:very\s+|too\s+)?(?:little|not much)\b"
+    r"|\bearn(?:s|ed|ing)?\s+(?:about\s+|around\s+|roughly\s+|only\s+|just\s+)?\d[\d.,]*\s?k\b"
+    r"|\bverdien(?:t|en|de|den)?\s+(?:heel\s+|te\s+)?(?:goed|weinig|niet veel|bijna niets)\b"
+    r"|\bsta(?:at|an)?\s+(?:\w+\s+){0,2}rood\b"
+    # owing money
+    r"|\bowes?\s+(?:\w+\s+){0,3}(?:money|[€£$]|\d)"
+    # sums of money
+    r"|[€£$]\s?\d"
+    r"|\b\d[\d.,]*\s?(?:k\s?)?(?:[€£$]|(?:euros?|eur|dollars?|usd|gbp)\b)"
+    r"|\b(?:hundred|thousand|honderd|duizend)\s+(?:euros?|eur|dollars?)\b",
+    re.IGNORECASE,
+)
+
 
 # ---------------------------------------------------------------------------------- the record
 def empty_record() -> dict[str, Any]:
@@ -174,15 +234,26 @@ def _stored_fact(item: object) -> dict[str, Any] | None:
         and noted is not None
     ):
         return None
-    until = _date(item.get("until"))
+    start, until = _period(item.get("from"), item.get("until"))
     return {
         "id": fact_id,
         "kind": kind,
         "topic": topic,
         "text": text,
         "noted": noted.isoformat(),
-        "until": until.isoformat() if until else None,
+        "from": start,
+        "until": until,
+        "core": item.get("core") is True,  # missing (stored before 2026-12-15): not core
     }
+
+
+def _period(start: object, until: object) -> tuple[str | None, str | None]:
+    """A fact's first and last day as stored: ISO days or None. A first day after the last is
+    dropped (the last day is the one that makes a fact go)."""
+    first, last = _date(start), _date(until)
+    if first is not None and last is not None and last < first:
+        first = None
+    return (first.isoformat() if first else None, last.isoformat() if last else None)
 
 
 def _hot_lines(value: object) -> list[dict[str, Any]] | None:
@@ -193,10 +264,8 @@ def _hot_lines(value: object) -> list[dict[str, Any]] | None:
     out = []
     for item in value:
         if isinstance(item, Mapping) and isinstance(item.get("line"), str):
-            until = _date(item.get("until"))
-            out.append(
-                {"line": item["line"], "until": until.isoformat() if until else None}
-            )
+            start, until = _period(item.get("from"), item.get("until"))
+            out.append({"line": item["line"], "from": start, "until": until})
     return out
 
 
@@ -291,13 +360,47 @@ def is_medical(text: str) -> bool:
     return bool(MEDICAL.search(text or ""))
 
 
-def _keep_newest(facts: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
-    """At most `cap` facts, the oldest-noted out first; the order is kept."""
+def is_money(text: str) -> bool:
+    return bool(MONEY.search(text or ""))
+
+
+def _keep(
+    facts: list[dict[str, Any]], cap: int, priority: Sequence[str]
+) -> list[dict[str, Any]]:
+    """At most `cap` facts, the least important out first: a fact not marked core before a core
+    one, then by kind, `priority` listing the kinds most important first (a kind not listed goes
+    before every listed one), then the oldest-noted. The order is kept."""
     if len(facts) <= cap:
         return facts
-    by_age = sorted(facts, key=lambda f: (f["noted"], _number(f["id"])))
-    keep = {f["id"] for f in by_age[len(by_age) - cap :]}
+    rank: dict[str, int] = {}
+    for i, kind in enumerate(priority):
+        rank.setdefault(kind, len(priority) - i)
+    by_worth = sorted(
+        facts,
+        key=lambda f: (
+            bool(f.get("core")),
+            rank.get(f["kind"], 0),
+            f["noted"],
+            _number(f["id"]),
+        ),
+    )
+    keep = {f["id"] for f in by_worth[len(by_worth) - cap :]}
     return [f for f in facts if f["id"] in keep]
+
+
+def _ahead(item: Mapping[str, Any], today: datetime.date) -> str:
+    """What a hot line made ahead cannot say itself: that its situation has not started yet,
+    placed from today. "" when it has no `from` or it has begun."""
+    start = _date(item.get("from"))
+    if start is None or start < today:
+        return ""
+    if start == today:
+        return " — starts today"
+    days = (start - today).days
+    when = timeline.relative_day(start, today)
+    if 1 < days <= 6:
+        when += f" (in {days} days)"
+    return f" — not started yet: starts {when}"
 
 
 # ------------------------------------------------------------------------------------- history
@@ -402,18 +505,37 @@ class Skill(RealTimeSkill):
     def _medical(self, req: SkillRequest) -> bool:
         return bool(self._setting(req, "exclude_medical"))
 
+    def _money(self, req: SkillRequest) -> bool:
+        return bool(self._setting(req, "exclude_money"))
+
+    def _allowed(self, req: SkillRequest, text: str) -> bool:
+        """Whether a fact (or a hot line) passes the backstops that are switched on."""
+        if self._medical(req) and is_medical(text):
+            return False
+        return not (self._money(req) and is_money(text))
+
+    def _keep(
+        self, req: SkillRequest, facts: list[dict[str, Any]]
+    ) -> list[dict[str, Any]]:
+        return _keep(
+            facts,
+            int(self._setting(req, "max_facts")),
+            [str(k) for k in self._setting(req, "priority") or []],
+        )
+
     # ----------------------------------------------------------------------------- the sheet
     def _live(
         self, req: SkillRequest, facts: Sequence[Mapping[str, Any]]
     ) -> list[dict]:
-        """The facts that hold today and pass the medical rule, at most max_facts (newest)."""
-        today, medical = self._today(req), self._medical(req)
+        """The facts that hold today and pass the backstops, at most max_facts (the most
+        important)."""
+        today = self._today(req)
         live = [
             dict(f)
             for f in facts
-            if not _expired(f, today) and not (medical and is_medical(f["text"]))
+            if not _expired(f, today) and self._allowed(req, f["text"])
         ]
-        return _keep_newest(live, int(self._setting(req, "max_facts")))
+        return self._keep(req, live)
 
     def hot(
         self, req: SkillRequest, facts: Sequence[Mapping[str, Any]]
@@ -430,20 +552,25 @@ class Skill(RealTimeSkill):
         for f in live:
             quoted = f["text"].replace('"', "'")
             when = f"noted {_day_label(datetime.date.fromisoformat(f['noted']))}"
-            until = _date(f.get("until"))
+            start, until = _date(f.get("from")), _date(f.get("until"))
+            if start is not None:
+                when += f", from {_day_label(start)}"
             if until is not None:
-                when += f", until {_day_label(until)}"
+                when += (" " if start else ", ") + f"until {_day_label(until)}"
             lines.append(
                 {
                     "line": f'- [{f["kind"]}] "{quoted}" ({when})',
+                    "from": start.isoformat() if start else None,
                     "until": until.isoformat() if until else None,
                 }
             )
         return lines
 
     def contribute(self, req: SkillRequest) -> SkillResult:
-        """Every turn: the pre-made hot summary (lines past their `until` left out) and the
-        history cap. No model call; a version 1 record is rendered from its facts."""
+        """Every turn: the pre-made hot summary (lines past their `until` or caught by a
+        backstop left out, a line whose `from` is ahead marked as not started yet), the rule on
+        talking about the notes, and the history cap. No model call; a version 1 record is
+        rendered from its facts."""
         out: dict[str, Any] = {"prompt": []}
         cap = int(self._setting(req, "window_chars"))
         if cap > 0:
@@ -453,11 +580,28 @@ class Skill(RealTimeSkill):
         if lines is None:
             lines = self.hot(req, record["facts"])
         today = self._today(req)
-        shown = [h["line"] for h in lines if not _expired(h, today)]
+        shown = [
+            h["line"] + _ahead(h, today)
+            for h in lines
+            if not _expired(h, today) and self._allowed(req, h["line"])
+        ]
         if shown:
             text = self.section(req, "memory") + "\n" + "\n".join(shown)
-            out["prompt"] = [self.part("memory", text)]
+            out["prompt"].append(self.part("memory", text))
+        out["prompt"].append(self.part("memory", self._notes(req), 60))
         return SkillResult(output=out)
+
+    def _notes(self, req: SkillRequest) -> str:
+        """Section `notes` with what the notes never hold, by the backstops switched on."""
+        kept_out = " ".join(
+            self.section(req, name)
+            for name, on in (
+                ("notes_medical", self._medical(req)),
+                ("notes_money", self._money(req)),
+            )
+            if on
+        )
+        return fill(self.section(req, "notes"), {"kept_out": kept_out})
 
     # ---------------------------------------------------------------------------- reflection
     def _pending(
@@ -481,7 +625,10 @@ class Skill(RealTimeSkill):
         if not fresh:
             return SkillResult(output={})
         medical = self.section(req, "medical") if self._medical(req) else ""
-        system = fill(self.section(req, "reflect"), {"medical_rule": medical})
+        money = self.section(req, "money") if self._money(req) else ""
+        system = fill(
+            self.section(req, "reflect"), {"medical_rule": medical, "money_rule": money}
+        )
         return SkillResult(
             output={
                 "messages": [
@@ -526,7 +673,12 @@ class Skill(RealTimeSkill):
             return "\n".join(out)
 
         today = self._today(req)
-        facts = [f for f in record["facts"] if not _expired(f, today)]
+        # A fact a backstop catches (stored before it) is not sent again; the merge drops it.
+        facts = [
+            f
+            for f in record["facts"]
+            if not _expired(f, today) and self._allowed(req, f["text"])
+        ]
         on_file = "\n".join(json.dumps(f, ensure_ascii=False) for f in facts)
         blocks = [f"Facts on file (refer to them by id):\n{on_file or '(none yet)'}"]
         if context:
@@ -590,7 +742,7 @@ class Skill(RealTimeSkill):
             text = "S" + text[1:]
         if not any(ch.isalnum() for ch in text):
             return None
-        if self._medical(req) and is_medical(text):
+        if not self._allowed(req, text):
             return None
         return _clip(text, int(self._setting(req, "max_fact_chars")))
 
@@ -604,9 +756,8 @@ class Skill(RealTimeSkill):
     ) -> tuple[list[dict[str, Any]], int]:
         """The facts after the model's proposal, checked: (facts, the next id number)."""
         noted = today.isoformat()
-        medical = self._medical(req)
-        # A fact kept before the medical rule was switched on goes now.
-        by_id = {f["id"]: f for f in facts if not (medical and is_medical(f["text"]))}
+        # A fact kept before a backstop was switched on (or existed) goes now.
+        by_id = {f["id"]: f for f in facts if self._allowed(req, f["text"])}
 
         removals = answer.get("remove")
         for item in removals if isinstance(removals, list) else []:
@@ -625,9 +776,14 @@ class Skill(RealTimeSkill):
                 if text is None:
                     continue  # refused: the fact stays as it was
                 changed["text"] = text
-            if "until" in item:
-                until = _date(item.get("until"))
-                changed["until"] = until.isoformat() if until else None
+            for name in ("from", "until"):
+                if name in item:
+                    changed[name] = item.get(name)
+            changed["from"], changed["until"] = _period(
+                changed.get("from"), changed.get("until")
+            )
+            if "core" in item:
+                changed["core"] = item.get("core") is True
             if changed != fact:
                 changed["noted"] = noted
                 by_id[fact["id"]] = changed
@@ -640,8 +796,8 @@ class Skill(RealTimeSkill):
             text = self._text(req, item.get("text"))
             if text is None or any(_same(text, f["text"]) for f in by_id.values()):
                 continue
-            until = _date(item.get("until"))
-            if until is not None and until < today:
+            start, until = _period(item.get("from"), item.get("until"))
+            if until is not None and until < noted:  # ISO days compare as days
                 continue  # already over
             fact_id = f"f{following}"
             following += 1
@@ -651,8 +807,10 @@ class Skill(RealTimeSkill):
                 "topic": _topic(item.get("topic"), kind),
                 "text": text,
                 "noted": noted,
-                "until": until.isoformat() if until else None,
+                "from": start,
+                "until": until,
+                "core": item.get("core") is True,
             }
 
         out = [f for f in by_id.values() if not _expired(f, today)]
-        return _keep_newest(out, int(self._setting(req, "max_facts"))), following
+        return self._keep(req, out), following
