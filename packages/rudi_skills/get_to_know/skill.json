@@ -98,6 +98,12 @@
       "overridable": true,
       "description": "Offer a short get-to-know call first. The call is offered only when this is true and the edge says a call is possible (get_to_know.call_options is present); otherwise the questions are asked in the chat."
     },
+    "retry_offer": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "When the reply on the turn that should offer the call comes back without call_offered, the engine writes it once more with the offer as its only task, if the turn still has time; otherwise the next message offers it."
+    },
     "call_minutes": {
       "type": "int",
       "default": 10,
