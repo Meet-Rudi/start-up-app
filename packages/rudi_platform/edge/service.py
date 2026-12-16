@@ -1179,10 +1179,24 @@ class EdgeService:
         slug = str(body.get("tenant") or "")
         user_id = str(body.get("user_id") or "")
         channel = str(body.get("channel") or "")
-        if slug not in self.routes.tenants():
+        web = channel == memory_jobs.WEB
+        known = slug in self.routes.tenants() or (
+            web  # a tenant on the chat API only (edge-api.md): its api.json names it
+            and naming.TENANT_SLUG_RE.match(slug) is not None
+            and read_json(self.runtimes.clients.s3, self.config.bucket,
+                          naming.tenant_s3_key(slug, "config", "api.json")) is not None
+        )  # fmt: skip
+        if not known:
             log_event(log, "memory_job_unknown_tenant", level=logging.WARNING)
             return TurnResult("skipped", reason="unknown_tenant")
         rt = self.runtimes.get(slug)
+        if web:  # the person's web conversation (edge-api.md §3), not their WhatsApp contact
+            from .api_store import web_records
+
+            rt = dataclasses.replace(
+                rt,
+                records=web_records(rt, self.runtimes.clients.s3, self.config.bucket),
+            )
         done = memory_jobs.run(rt, body, clock=self.clock)
         memory_jobs.log_result(slug, user_id, channel, done)
         return TurnResult(

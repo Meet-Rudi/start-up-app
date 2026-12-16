@@ -25,6 +25,8 @@ Components:
                                           socket, status callback, admin; deploy after every
                                           edge-whatsapp deploy: same layer version)
                     (setup order: services/edge-whatsapp/README.md, docs/platform/edge-voice.md)
+    edge-api -> stack meetrudi-tenant-prod-pool-edge-api : the chat API for the widget and
+                                          tenants' apps (deploy after edge-whatsapp: same layer)
     janitor -> stack meetrudi-internal-prod-janitor : the data janitor, the only deleter (runs
                                           the edge layer: deploy after edge-whatsapp; its role
                                           is console-made, infra/iam/README.md §12)
@@ -274,6 +276,26 @@ COMPONENTS = {
     "edge-voice": {
         "stack": "meetrudi-tenant-prod-pool-edge-voice",
         "template": "services/edge-voice/template.yaml",
+        "build": True,
+        "params": {
+            "Release": {"from_git": True},
+            "EdgeLayerArn": {
+                "from_stack": ("meetrudi-tenant-prod-pool-edge-whatsapp", "EdgeLayerArn"),
+                "required": "deploy edge-whatsapp first: python deploy.py edge-whatsapp",
+            },
+            "DbHost": {"from_config": "planetscale_host"},
+            "DbPort": {"from_config": "planetscale_port"},
+            "DbName": {"from_config": "planetscale_database"},
+            "AlertMailFrom": {"from_config": "tester_mail_from"},
+            "AlertMailTo": {"from_config": "tester_support_email"},
+        },
+    },
+    # The chat API (docs/platform/edge-api.md, decision #60): a tenant's signed-in people chat
+    # with its clone from the tenant's app or the widget. Runs the layer edge-whatsapp deployed
+    # last, so deploy it after every edge-whatsapp deploy.
+    "edge-api": {
+        "stack": "meetrudi-tenant-prod-pool-edge-api",
+        "template": "services/edge-api/template.yaml",
         "build": True,
         "params": {
             "Release": {"from_git": True},
@@ -728,6 +750,10 @@ def main():
         print(">> Now: python deploy.py edge-scheduler   (check-ins run this same layer version)")
         print(">> A sender reaches the edge only once its webhook points here: admin")
         print("   set_sender_webhook, see services/edge-whatsapp/README.md.")
+    elif name == "edge-api":
+        print("Chat API    :", _stack_output(comp["stack"], "ApiUrl") + "v1/<tenant>/messages")
+        print(">> A tenant is on only with tenants/<tenant>/config/api.json (enabled, issuer,")
+        print("   audience, jwks_url, origins): docs/platform/edge-api.md §6.")
     elif name == "edge-scheduler":
         print("Function    :", _stack_output(comp["stack"], "FunctionName"))
         print(">> Runs at :00 and :30 (UTC); each tenant's own hours and pauses apply in code.")
