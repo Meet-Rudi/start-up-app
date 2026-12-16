@@ -335,7 +335,7 @@ COMPONENTS = {
 # pseudonym salt (services/tenant-keys). Add a slug when its module in packages/rudi_tenants
 # joins the edge. The ten_ id comes from the tenant's identity.json (tools/edge_tenant.py
 # bootstrap), else its cockpit record; it never changes, nor do the key and salt it names.
-EDGE_TENANTS = ("healthiest",)
+EDGE_TENANTS = ("healthiest", "webdemo")  # webdemo: the chat API's synthetic test tenant
 for _slug in EDGE_TENANTS:
     COMPONENTS["tenant-keys-" + _slug] = {
         "stack": "meetrudi-tenant-prod-pool-keys-" + _slug,
