@@ -836,6 +836,8 @@ class EdgeService:
             last = parse_iso(contact.last_inbound_at)
             contact.last_inbound_at = iso(max(at, last) if last else at)
             contact.vault = vault.to_dict()
+            # They wrote: proactive sends may be tried again (outreach.record_send's markers).
+            outreach.clear_failures(contact)
             _remember(contact, "seen", ref)
             rt.records.put_contact(contact)
 
@@ -1007,7 +1009,11 @@ class EdgeService:
         result.latency_ms = latency
         guard = {
             k: v
-            for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
+            for k, v in (
+                ("leak", o.leak_reason),
+                ("envelope", o.envelope),
+                ("repair", getattr(o, "repair", "")),
+            )
             if v and v != "json"
         }
         if o.halt:
@@ -1583,7 +1589,7 @@ class EdgeService:
             tz = contact.timezone or rt.settings.timezone
             options = gtk.call_options(
                 now, self.voice_settings(rt.slug), policy, tz,
-                parse_iso(contact.last_inbound_at),
+                parse_iso(contact.last_inbound_at), days=rt.settings.cadence.days,
             )  # fmt: skip
         if options is not None:
             field["call_options"] = options
@@ -1659,7 +1665,8 @@ class EdgeService:
             return ""
         # A new time while one is booked is checked against the times open now.
         options = offered or gtk.call_options(
-            now, self.voice_settings(rt.slug), policy, tz, parse_iso(contact.last_inbound_at)
+            now, self.voice_settings(rt.slug), policy, tz, parse_iso(contact.last_inbound_at),
+            days=rt.settings.cadence.days,
         )
         if at is None or not gtk.offered(at, options):
             log_event(log, "call_at_refused", tenant=rt.slug, user=user,
@@ -1877,8 +1884,11 @@ class EdgeService:
         field = _gtk_field(state)
         locale = contact.locale or rt.settings.default_locale
         tz = contact.timezone or rt.settings.timezone
+        # Never to a synthetic contact or one a permanent send error stopped (cadence.hold);
+        # a backoff does not hold it: this follows a call they picked up, once.
         can_send = (
             contact.status == "active" and not rt.settings.paused and bool(contact.handle)
+            and cadence.hold(contact, now) not in (cadence.SYNTHETIC, cadence.HELD_UNREACHABLE)
         )
         in_window = contact.in_window(now)
         if status == gtk.DONE:
@@ -1991,6 +2001,7 @@ class EdgeService:
         job.sent = job.sent or sent.ok
         if not sent.ok:
             log_event(log, "send_failed", level=logging.WARNING, error=_label(sent.error))
+        outreach.record_send(contact, AFTER_CALL, now, sent)
         rt.records.add_message(
             contact,
             self._out_message(contact, "", now, turn_id, sent, author="clone",
@@ -2067,6 +2078,7 @@ class EdgeService:
         )  # fmt: skip
         if sent.ok:
             contact.last_outbound_at = iso(now)
+        outreach.record_send(contact, "call_event", now, sent)
 
     # ------------------------------------------------------------------------------ check-ins
     def check_in(
@@ -2112,6 +2124,12 @@ class EdgeService:
         if synthetic and contact.extra.get("synthetic") is not True:
             raise SimulationRefused("not a synthetic conversation")
         result.admitted_via, result.stage = contact.admitted_via, contact.stage
+        # A synthetic contact gets nothing outside a synthetic run; an unreachable one nothing
+        # until they write; after failed sends nothing before the backoff (cadence.hold).
+        held = cadence.hold(contact, now, synthetic_run=synthetic)
+        if held == cadence.SYNTHETIC or (held and not force):
+            result.reason = held
+            return result
         if settings.paused or settings.checkins_paused:
             result.reason = "paused"
             return result
@@ -2213,6 +2231,7 @@ class EdgeService:
                 gen.endpoint if gen is not None else "",
             ),
         )  # fmt: skip
+        outreach.record_send(contact, kind, now, sent)
         if sent.ok:
             contact.state = to_flat(new_state, schema)
             contact.vault = vault.to_dict()
@@ -2289,6 +2308,7 @@ class EdgeService:
                  "purpose": choice.purpose}, None, "",
             ),
         )  # fmt: skip
+        outreach.record_send(contact, kind, now, sent)
         if sent.ok:
             self._mark_checked_in(contact, kind, now)
         self._schedule(rt, contact, now)
@@ -2365,7 +2385,7 @@ class EdgeService:
         )  # fmt: skip
         if sent.ok:
             self._mark_checked_in(contact, kind, now)
-        outreach.mark_outreach(contact, kind, now, sent.ok, template.template_key)
+        outreach.record_send(contact, kind, now, sent, template.template_key)
         self._schedule(rt, contact, now)
         rt.records.put_contact(contact)
         result.outcome = "replied" if sent.ok else "failed"
@@ -2535,7 +2555,7 @@ class SchedulerService:
         now = self.clock()
         started = self.monotonic()
         totals = dict.fromkeys(
-            ("tenants", "contacts", "due", "enqueued", "skipped", "errors"), 0
+            ("tenants", "contacts", "due", "enqueued", "skipped", "held", "errors"), 0
         )
         stopped = False
         for slug in self.routes.tenants():
@@ -2583,6 +2603,9 @@ class SchedulerService:
         if contact is None:
             return
         totals["contacts"] += 1
+        if cadence.hold(contact, now):  # synthetic, unreachable, or backing off: not picked up
+            totals["held"] += 1
+            return
         p = cadence.plan(contact, settings, now)
         if p is None or p.at > now:
             return

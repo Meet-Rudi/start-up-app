@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 
 import test_edge_voice as tv
 from rudi_platform.edge import get_to_know as gtk
-from rudi_platform.edge.contracts import Contact, Inbound, TemplateRef, iso
+from rudi_platform.edge.contracts import Cadence, Contact, Inbound, TemplateRef, iso
 from rudi_platform.edge.routing import RouteTable
 from rudi_platform.edge.service import (
     CapturingChannel,
@@ -281,6 +281,22 @@ class Offer(Flow):
         self.edge._voice_settings = type(self.edge._voice_settings)()
         self.say("En nu?")
         self.assertNotIn("call_options", self.field())
+
+    def test_times_and_bookings_only_on_the_tenants_days(self):
+        # Wednesday 11:00; the tenant reaches out on Thursday only (settings cadence.days).
+        self.s3.put_json(settings_key(SLUG), settings_to_dict(settings(
+            cadence=Cadence(days=("thu",)))))  # fmt: skip
+        self.runtimes.tenant_config._settings = type(self.runtimes.tenant_config._settings)()
+        self.newcomer()
+        self.say("Hoi")
+        options = self.field()["call_options"]
+        self.assertEqual({r["from"][:10] for r in options["ranges"]}, {"2026-12-10"})
+        self.assertTrue(all(s.startswith("2026-12-10") for s in options["suggest"]))
+        out = self.say("Vandaag om 14:00", call_at="2026-12-09T14:00+01:00")
+        self.assertTrue(out.reply.endswith(self.text("get_to_know_time_refused")))
+        self.assertEqual(self.booking(), {})
+        self.say("Morgen dan", call_at="2026-12-10T09:00+01:00")
+        self.assertEqual(self.booking()["local_at"], "2026-12-10T09:00+01:00")
 
     def test_no_offer_outside_the_stage(self):
         self.newcomer(stage="goal", state={"phase": "goal", "session_id": 1, "history": []})

@@ -18,6 +18,13 @@ and channel profiles. One turn, in order:
     model                  one JSON-mode generation through the ModelGateway, within the
                            channel's time budget
     reply gates            on_reply — a blocked reply is replaced and its signals dropped
+    repair                 a contribute may say what this turn's reply must do ({"expect":
+                           {"signal": name, "note": text}}: the signal must come back true).
+                           A reply that passed the gates without it is written once more, the
+                           note added at the end of the system prompt, while the turn has at
+                           least MIN_REPAIR_S of its time left (the channel's budget, else
+                           REPAIR_TURN_S); that second reply is used when it passes the gates,
+                           else the first stands. TurnOutcome.repair says what happened
     signals                the stage skill's on_signals reports an outcome → the journey (this
                            channel's variant) moves, on_enter of the next stage runs; then every
                            other skill's on_signals (any may conclude the session: a call that
@@ -67,7 +74,8 @@ to say.
 from __future__ import annotations
 
 import datetime
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -96,6 +104,14 @@ REFLECT_BUDGET_S = 40.0  # a reflection's time budget when its reflector names n
 SKIPPED, UNCHANGED, UPDATED, FAILED = "skipped", "unchanged", "updated", "failed"
 # Least to most notable: with several reflectors, reflect() reports the most notable.
 REFLECTION_RANK = ("", SKIPPED, UNCHANGED, UPDATED, FAILED)
+# The repair (a reply written once more because it missed what a skill expected): the turn's
+# time when the channel names no budget (WhatsApp tolerates 10–15 s for a reply), and the least
+# of it that must be left for a second generation.
+REPAIR_TURN_S = 14.0
+MIN_REPAIR_S = 4.0
+# TurnOutcome.repair: the second reply had the signal, still lacked it, there was no time for
+# one, or it failed (an error, a blocked or empty reply: the first reply stands).
+REPAIRED, MISSED, NO_TIME = "repaired", "missed", "no_time"
 
 
 class EngineError(Exception):
@@ -119,6 +135,9 @@ class TurnOutcome:
     # output's envelope shape (Envelope.shape).
     leak_reason: str = ""
     envelope: str = ""
+    # The repair, safe to log: "" (nothing expected, or the first reply had it), "repaired",
+    # "missed", "no_time" or "failed" (see the module docstring).
+    repair: str = ""
     greeted: bool = False
     new_contact: bool = False
     halt: dict[str, Any] | None = None  # set when an inbound gate stopped the turn
@@ -231,11 +250,14 @@ class TurnEngine:
         clone: LoadedClone,
         gateway: ModelGateway,
         cascade: Sequence[ModelEndpoint],
+        *,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         self.clone = clone
         self.gateway = gateway
         self.cascade = list(cascade)
         self.detector = HeuristicDetector(keep=clone.persona_names)
+        self.monotonic = monotonic  # the turn's elapsed time, for the repair
 
     # ---------------------------------------------------------------------------- public api
     def open(
@@ -427,6 +449,11 @@ class _Turn:
         self.reflectors = [b for b in self.here if b.has("reflect")]
         # The history cap the contributing skills asked for (_system sets it).
         self.history_chars: int | None = None
+        # What this turn's reply must do ({"signal", "note"}), as the contributing skills said
+        # (_system sets it), and when the turn started (the repair's time).
+        self.expect: list[dict[str, str]] = []
+        self._monotonic = getattr(engine, "monotonic", time.monotonic)
+        self.started = self._monotonic()
 
     # ---------------------------------------------------------------------------- the turn
     def run(
@@ -486,6 +513,13 @@ class _Turn:
         signals = dict(envelope.signals)
 
         reply, reason = self._gate(base, reply, system, signals)
+        repair = ""
+        missing = [] if reason else self._missing(signals)
+        if missing:
+            fixed, repair = self._repair(base, messages, missing, stage_skill)
+            if fixed is not None:
+                generation, envelope, reply, signals, messages = fixed
+                system = str(messages[0]["content"])
         blocked = bool(reason)
         if blocked:  # text we refused to send must not move the conversation along
             keep = self.lang_signal and signals.get("lang")
@@ -546,10 +580,46 @@ class _Turn:
             leak_blocked=blocked,
             leak_reason=reason,
             envelope=envelope.shape,
+            repair=repair,
             generation=generation,
             system=system,
             messages=messages,
         )
+
+    def _missing(self, signals: Mapping[str, Any]) -> list[dict[str, str]]:
+        """The expectations this turn's signals do not meet (the signal is not true)."""
+        return [e for e in self.expect if signals.get(e["signal"]) is not True]
+
+    def _repair(
+        self,
+        base: Mapping[str, Any],
+        messages: list[dict[str, Any]],
+        missing: Sequence[Mapping[str, str]],
+        stage_skill: BoundSkill | None,
+    ) -> tuple[tuple[Any, ...] | None, str]:
+        """The reply written once more, the notes of what it missed added at the end of the
+        system prompt (the messages keep their order), within the time the turn has left.
+        Returns ((generation, envelope, reply, signals, messages) to use, or None to keep the
+        first reply, and the TurnOutcome.repair label)."""
+        budget = self.profile.budget_s or REPAIR_TURN_S
+        left = budget - (self._monotonic() - self.started)
+        if left < MIN_REPAIR_S:
+            return None, NO_TIME
+        notes = "\n\n".join(e["note"] for e in missing)
+        system = f"{messages[0]['content']}\n\n{notes}"
+        again = [{"role": "system", "content": system}, *messages[1:]]
+        try:
+            generation = self._generate(again, stage_skill, json_mode=True, budget_s=left)
+        except Exception:  # noqa: BLE001 - AllRateLimited, AIError, anything: the first reply stands
+            return None, FAILED
+        envelope = parse_envelope(generation.text)
+        reply = timeline.strip_markers(envelope.reply)
+        signals = dict(envelope.signals)
+        reply, reason = self._gate(base, reply, system, signals)
+        if reason or not reply.strip():
+            return None, FAILED
+        label = MISSED if self._missing(signals) else REPAIRED
+        return (generation, envelope, reply, signals, again), label
 
     def greet(
         self, state: ConversationState, vault: AliasVault, *, first: bool, redacted: str
@@ -728,6 +798,7 @@ class _Turn:
         silent = self.journey.stage_skills - {self.journey.stage(stage_key).skill}
         parts: list[PromptPart] = []
         caps: list[int] = []
+        expect: list[dict[str, str]] = []
         for b in self.here:
             if b.has("contribute") and b.slug not in silent:
                 result = self._call(b, "contribute", base)
@@ -740,7 +811,11 @@ class _Turn:
                             f"{b.ref}.contribute: history_chars must be an integer >= 0"
                         )
                     caps.append(cap)
+                wanted = result.output.get("expect")
+                if wanted is not None:
+                    expect.append(self._expectation(b, wanted))
         self.history_chars = min(caps) if caps else None
+        self.expect = expect
         if self.profile.brief:
             parts.append(
                 PromptPart(
@@ -749,17 +824,35 @@ class _Turn:
             )
         return render_system(parts, self.persona.name)
 
+    @staticmethod
+    def _expectation(b: BoundSkill, wanted: Any) -> dict[str, str]:
+        """A contribute's `expect`, checked: {"signal": one of the skill's own signals, "note":
+        instruction text for a second try}."""
+        signal = wanted.get("signal") if isinstance(wanted, Mapping) else None
+        note = wanted.get("note") if isinstance(wanted, Mapping) else None
+        if (
+            not isinstance(signal, str)
+            or signal not in b.resolved.manifest.signals
+            or not isinstance(note, str)
+            or not note.strip()
+        ):
+            raise EngineError(
+                f"{b.ref}.contribute: expect must be {{signal: one of its signals, note: text}}"
+            )
+        return {"signal": signal, "note": note.strip()}
+
     def _generate(
         self,
         messages: list[dict[str, Any]],
         stage_skill: BoundSkill | None,
         json_mode: bool,
+        budget_s: float | None = None,
     ) -> Generation:
         return self.e.gateway.generate(
             messages,
             self.e.cascade,
             json_mode=json_mode,
-            budget_s=self.profile.budget_s,
+            budget_s=self.profile.budget_s if budget_s is None else budget_s,
             attempt_timeout_s=self.profile.attempt_timeout_s,
             max_tokens=self.profile.max_tokens,
             require_reply=json_mode and self.profile.require_reply,

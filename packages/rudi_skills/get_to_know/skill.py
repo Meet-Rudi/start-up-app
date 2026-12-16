@@ -8,7 +8,8 @@ something given back in every reply, no advice before it is done, and never a qu
 diagnoses, medication, weight, measurements or test results.
 
 Everything is a setting (skill.json says what each does): which questions and how many, whether
-a call is offered, how long it lasts, what happens on a decline, whether questions may be
+a call is offered (and whether an offer the reply forgot is written once more, retry_offer), how
+long it lasts, what happens on a decline, whether questions may be
 skipped, whether someone who wants to start at once moves on. The questions are data:
 `questions.json` is the library (key → instruction for the model, purpose, memory category). Four
 settings are the edge's alone (call_tries, retry_after_minutes, prefer_within_window,
@@ -37,7 +38,12 @@ On a chat channel, what a turn does follows from the record (`Skill.mode`):
               declined or unreached and not
               chat_when_declined
     offer     status new, offer_call, call_options,     offer a short call with 2-3 suggested
-              nothing asked yet                         times (call_offered → status offered)
+              nothing asked yet                         times (call_offered → status offered);
+                                                        with retry_offer, a reply without
+                                                        call_offered is written once more with
+                                                        the offer as its only task (the Turn
+                                                        Engine's repair, contribute's `expect`),
+                                                        else the next turn offers it again
     offered   status offered, offer_call, call_options  a yes to a time → call_at (the edge checks
                                                         it and sets scheduled); a no → declined
     chat      otherwise                                 the questions, one per reply; unreached
@@ -186,6 +192,14 @@ NO_RESCHEDULE = (
 NO_CALL = (
     "The call you offered can no longer be arranged: do not offer it again. If they ask for "
     "it, say kindly that it is not possible after all."
+)
+# The offer turn's repair note (retry_offer): added to the system prompt when the reply came
+# back without call_offered, for one more try with the offer as its only task.
+OFFER_AGAIN = (
+    "[Runtime: your draft of this reply did not offer the call. Write this reply again: at "
+    "most one short sentence on what they said, then offer the short call with the suggested "
+    "times above, as the reply's only question, in their language, and set `call_offered` to "
+    "true.]"
 )
 
 
@@ -440,7 +454,11 @@ class Skill(RealTimeSkill):
         elif mode == CHAT and rec["status"] == OFFERED:
             parts.append(self.part("stage", NO_CALL))
         parts.append(self.part("stage_note", self._note(req, rec, mode)))
-        return SkillResult(output={"prompt": parts})
+        output: dict[str, Any] = {"prompt": parts}
+        if mode == OFFER and options and self.setting(req, "retry_offer"):
+            # The offer is this reply's task: without call_offered it is written once more.
+            output["expect"] = {"signal": "call_offered", "note": OFFER_AGAIN}
+        return SkillResult(output=output)
 
     def on_signals(self, req: SkillRequest) -> SkillResult:
         memory = req.input.get("memory") or {}
