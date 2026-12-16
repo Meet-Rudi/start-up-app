@@ -425,6 +425,21 @@ class Triggers(unittest.TestCase):
         reply = "I can't help with that. What would you like to work on instead?"
         self.assertFalse(awkward.declined(reply, "en"))
 
+    def test_a_flagged_refusal_that_asks_on_gets_no_bridge(self):
+        # Seen live: the model flagged refused and moved on with a question of its own.
+        reply = "Ik ben een AI, dus ik heb geen relatie. Hoe gaat het met je doel?"
+        self.assertFalse(
+            awkward.triggered(self.on, None, {"refused": True}, reply, "nl")
+        )
+        self.assertTrue(
+            awkward.triggered(
+                self.on, None, {"refused": True}, "Dat deel ik niet.", "nl"
+            )
+        )
+        # A medical turn still gets it: the hand-over line comes between reply and bridge.
+        asks = "Dat is iets voor je zorgteam. Wil je het noteren?"
+        self.assertTrue(awkward.triggered(self.on, "medical-question", {}, asks, "nl"))
+
     def test_the_backstop_keeps_every_rule(self):
         reply = self.DECLINES["en"][0]
         everything = awkward.bridge_from({"triggers": sorted(awkward.ALLOWED_TRIGGERS)})

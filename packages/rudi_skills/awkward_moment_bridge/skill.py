@@ -130,6 +130,9 @@ def triggered(
         return True
     if REFUSED not in bridge.triggers:
         return False
+    # Rudi already moved on with a question of its own: a bridge would ask a second one.
+    if asks_on(reply):
+        return False
     if isinstance(signals, Mapping) and signals.get(REFUSED) is True:
         return True
     return declined(reply, locale)
@@ -185,12 +188,21 @@ def _declines() -> dict[str, list[re.Pattern[str]]]:
     return _DECLINES
 
 
+def _plain(reply: str) -> str:
+    return (reply or "").replace("’", "'").replace("‘", "'").strip()
+
+
+def asks_on(reply: str) -> bool:
+    """Whether Rudi's reply ends with a question of its own (the conversation goes on)."""
+    return _plain(reply).rstrip(" \"')»").endswith("?")
+
+
 def declined(reply: str, locale: str) -> bool:
     """Whether Rudi's `reply` declines in a catalogued way of its language. Never when the
     reply ends with a question: then Rudi carries the conversation on itself, and a bridge
     would ask a second question. A locale without declines: False."""
-    text = (reply or "").replace("’", "'").replace("‘", "'").strip()
-    if not text or text.endswith("?"):
+    text = _plain(reply)
+    if not text or asks_on(text):
         return False
     patterns = _declines().get(normalize_locale(locale) or "", [])
     sentences = _SENTENCE.findall(text)
