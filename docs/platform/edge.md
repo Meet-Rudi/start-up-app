@@ -571,7 +571,10 @@ without the skill (CM) runs exactly as before; Healthiest composes it with its d
   of Rudi's message, in the record and in the model's history. Never on a safety turn (those never
   reach a turn), a halted or frozen conversation, a turn that concludes the session, a greeting or
   a reply the leak gate blocked. The engine keeps every signal of the model's envelope, so
-  `refused` reaches the edge as `TurnOutcome.signals`.
+  `refused` reaches the edge as `TurnOutcome.signals`. The rule asks for `refused` (true or
+  false) on every turn; as a backstop, the model's own reply also counts as a refusal when it
+  declines in one of the ways `declines.json` lists for its language and does not end with a
+  question (`declined`). Both count only when `refused` is among the `triggers`.
 - **The record.** `contact.extra["bridge"] = {"at", "used", "closing_after"}`: the lines used
   (`pick` repeats none until all were used, then never the last one) and when the closing is due
   (`chat_closing_after_minutes`, 180, after the bridge; None when `chat_closing` is off). Any

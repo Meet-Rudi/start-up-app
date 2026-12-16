@@ -513,7 +513,8 @@ Added 2026-12-15, `edge/voice_service.py`; the lines and settings are the genera
 without it calls exactly as before.
 
 1. **The bridge.** On a turn whose escalation kind (the detector: `medical-question`) or the
-   model's signal `refused` is one of the skill's `triggers` (`triggered`), and that does not end
+   model's signal `refused` (or, as a backstop, its reply declining in a way `declines.json`
+   lists, see edge.md) is one of the skill's `triggers` (`triggered`), and that does not end
    the call (no farewell, no engine end, which includes the call-closing skill's time budget; no
    safety, halt or failed turn), the reply is spoken as usual (late-reply phrase first when the
    reply is late, sentence frames, the hand-over line after a medical question) and then a

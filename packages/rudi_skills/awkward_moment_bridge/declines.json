@@ -1,0 +1,30 @@
+{
+  "format": "rudi-bridge-declines@1",
+  "about": "Rudi's own ways of declining, per language: a backstop for when the model declines but forgets the refused signal. Regular expressions, matched case-insensitively within one sentence of Rudi's reply (curly apostrophes read as straight ones). Keep them about declining, never about the person's words.",
+  "declines": {
+    "en": [
+      "\\b(i'm|i am) (sorry,? )?(but )?(not able|unable) to (help|assist|answer|advise|give|discuss|comment|share)",
+      "\\bi (can't|cannot|can not|won't) (really )?(help|assist) (you )?with (that|this|those)",
+      "\\bi (can't|cannot|can not|don't|do not|won't) (discuss|talk about|comment on|weigh in|take sides|give (you )?(medical )?advice|give (you )?(an |my )?opinion|share (an |my )?opinion|recommend who)",
+      "\\b(that's|that is|this is|it's|it is) (not )?something i (can't|cannot|can not|don't|do not|am not able to|'m not able to) (help|discuss|talk|comment|advise|answer)",
+      "\\b(that's|that is|this is) (outside|beyond|not part of) (of )?what i (can|do)\\b",
+      "\\b(that's|that is|this is) (outside|beyond|not part of) my (role|remit|job)\\b",
+      "\\b(that's|that is|this is) not (a topic|something) i (can|do|discuss|cover)\\b",
+      "\\bi'd rather not (go into|discuss|talk about|comment)",
+      "\\bi'?m not the right (one|person|place) (for|to)\\b",
+      "\\b(that's|that is|this is) not (really )?relevant (to|for) (our|my|the)\\b"
+    ],
+    "nl": [
+      "\\bkan\\b[^.?!]{0,30}\\bniet\\b[^.?!]{0,20}\\b(helpen|adviseren|op ingaan|over oordelen|over uitspreken)\\b",
+      "\\bkan\\b[^.?!]{0,20}\\bgeen\\b[^.?!]{0,25}\\b(advie(s|zen)|mening(en)?|stemadvie(s|zen)|oordeel)\\b",
+      "\\bik (geef|heb|deel)\\b[^.?!]{0,15}\\bgeen\\b[^.?!]{0,25}\\b(mening(en)?|advie(s|zen)|stemadvie(s|zen)|oordeel|standpunt(en)?)\\b",
+      "\\b(dat|dit) is niet relevant voor (onze|de|ons|mijn)\\b",
+      "\\bonderwerp waar ik\\b[^.?!]{0,15}\\bniet\\b",
+      "\\b(dat|dit) valt buiten wat ik\\b",
+      "\\b(dat|dit) (is|valt) buiten mijn (rol|taak|terrein)\\b",
+      "\\b(ga|wil) ik\\b[^.?!]{0,15}\\b(liever )?niet op in\\b",
+      "\\bik (ga|wil)\\b[^.?!]{0,15}\\b(liever )?niet op in\\b",
+      "\\bdaar ben ik niet de (juiste|geschikte)\\b"
+    ]
+  }
+}

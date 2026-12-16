@@ -22,7 +22,7 @@ import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, ClassVar
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
@@ -365,6 +365,99 @@ class Triggers(unittest.TestCase):
         self.assertFalse(
             awkward.triggered(awkward.Bridge(), "medical-question", {"refused": True})
         )
+
+    # The backstop: the model declined but forgot (or denied) the signal.
+    DECLINES: ClassVar[dict[str, list[str]]] = {
+        "en": [
+            "I’m sorry, but I can’t help with that.",
+            "I'm not able to give medical advice.",
+            "That's not something I can discuss. Let's keep it about you.",
+            "I don't give opinions on politics.",
+            "That's outside what I can do, I'm afraid.",
+        ],
+        "nl": [
+            "Dat is een onderwerp waar ik je niet bij kan helpen.",
+            "Ik kan je hier niet bij helpen; vraag het je zorgteam.",
+            "Daar kan ik je niet bij helpen.",
+            "Ik geef geen mening over politiek.",
+            "Daar ga ik liever niet op in.",
+            "Ik kan je geen advies geven over insuline.",
+            "Sorry, ik kan geen politieke adviezen geven.",
+            "Dat is niet relevant voor onze coaching, laten we focussen op jouw doel.",
+            "Sorry, ik kan je niet helpen met die vraag.",
+            "Dat is buiten mijn rol als coach; ik help je graag met jouw eigen doelen.",
+        ],
+    }
+    NOT_DECLINES: ClassVar[dict[str, list[str]]] = {
+        "en": [
+            "A ten-minute walk after lunch sounds like a great start.",
+            "I can help you with that. Shall we pick a time?",
+            "You can't always help how tired you feel, and that's okay.",
+            "Nice work on the stairs this week!",
+        ],
+        "nl": [
+            "Een appel als tussendoortje is een goed idee.",
+            "Dat kan ik je zeker helpen plannen.",
+            "Je kunt niet alles tegelijk doen, en dat hoeft ook niet.",
+            "Goed bezig deze week!",
+        ],
+    }
+
+    def test_a_catalogued_decline_triggers_without_the_signal(self):
+        for locale, replies in self.DECLINES.items():
+            for reply in replies:
+                for signals in ({}, {"refused": False}, None):
+                    self.assertTrue(
+                        awkward.triggered(self.on, None, signals, reply, locale),
+                        (locale, reply, signals),
+                    )
+        self.assertTrue(awkward.declined(self.DECLINES["nl"][0], "nl-BE"))
+
+    def test_ordinary_replies_do_not(self):
+        for locale, replies in self.NOT_DECLINES.items():
+            for reply in replies:
+                self.assertFalse(awkward.declined(reply, locale), (locale, reply))
+                self.assertFalse(
+                    awkward.triggered(self.on, None, {"refused": False}, reply, locale)
+                )
+
+    def test_a_decline_that_asks_on_is_left_alone(self):
+        # Rudi carries on itself: a bridge would ask a second question.
+        reply = "I can't help with that. What would you like to work on instead?"
+        self.assertFalse(awkward.declined(reply, "en"))
+
+    def test_a_flagged_refusal_that_asks_on_gets_no_bridge(self):
+        # Seen live: the model flagged refused and moved on with a question of its own.
+        reply = "Ik ben een AI, dus ik heb geen relatie. Hoe gaat het met je doel?"
+        self.assertFalse(
+            awkward.triggered(self.on, None, {"refused": True}, reply, "nl")
+        )
+        self.assertTrue(
+            awkward.triggered(
+                self.on, None, {"refused": True}, "Dat deel ik niet.", "nl"
+            )
+        )
+        # A medical turn still gets it: the hand-over line comes between reply and bridge.
+        asks = "Dat is iets voor je zorgteam. Wil je het noteren?"
+        self.assertTrue(awkward.triggered(self.on, "medical-question", {}, asks, "nl"))
+
+    def test_the_backstop_keeps_every_rule(self):
+        reply = self.DECLINES["en"][0]
+        everything = awkward.bridge_from({"triggers": sorted(awkward.ALLOWED_TRIGGERS)})
+        for kind in sorted(awkward.NEVER_TRIGGERS):
+            self.assertFalse(awkward.triggered(everything, kind, {}, reply, "en"), kind)
+        only_medical = awkward.bridge_from({"triggers": ["medical-question"]})
+        self.assertFalse(awkward.triggered(only_medical, None, {}, reply, "en"))
+        self.assertFalse(awkward.triggered(awkward.Bridge(), None, {}, reply, "en"))
+        # The other language's catalogue does not apply; an unknown language has none.
+        self.assertFalse(awkward.declined(reply, "nl"))
+        self.assertFalse(awkward.declined(reply, "fr"))
+
+    def test_the_declines_file_loads_for_every_phrase_language(self):
+        folder = os.path.dirname(awkward.__file__)
+        declines = awkward.load_declines(folder)
+        library = awkward.load_library(folder)
+        self.assertEqual(set(declines), set(library[awkward.BRIDGE]))
 
 
 # ------------------------------------------------------------------------------ the picking
