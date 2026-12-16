@@ -115,6 +115,35 @@ page's session.
 
 `origins` is the CORS allow-list for the widget. The JWKS host must be HTTPS.
 
+Operator tool, rudi-deployer profile, the venv python (`.work/venv-edge`):
+`python tools/edge_api.py enable <slug> --issuer … --audience … --jwks-url https://… --origin
+https://…`, `disable <slug>`, `show <slug>`.
+
+### The test issuer and the demo tenant
+
+A tenant without a login system of its own cannot issue tokens, so the platform has a **test
+issuer** for synthetic tenants only:
+
+- `init-issuer` makes an RSA-2048 key (standard library). The private part is at
+  `platform/edge-api/test-issuer/key.json` (SSE-KMS, read only by the tool), the public part at
+  `…/jwks.json`, which the API serves at `GET {ApiUrl}v1/test-issuer/jwks.json`. Its `iss` is
+  `https://rudi-test-issuer.meetrudi.invalid/`.
+- The API refuses a test token (401 `test_issuer_on_real_tenant`) for a tenant whose sender is
+  not synthetic (`+1000…`, `+999…`), whatever its api.json says.
+- `enable-test <slug> [--origin https://…]` writes api.json for the test issuer (audience
+  `rudi-test`); `mint <slug> --sub <name> [--phone +1000…] [--minutes N]` prints a token
+  (at most 24 h). `--phone` marks the phone verified, as a tenant does for a person it knows
+  from WhatsApp.
+- **`webdemo`** ("Rudi Demo", `packages/rudi_tenants/webdemo.py`, `SYNTHETIC = True`) is the
+  demo tenant: en/nl, the Baseline, Conversation, Coaching and Memory packs, get-to-know without
+  a call offer. `demo-tenant webdemo` writes its identity, content and settings with a synthetic
+  sender; it has no route, no cockpit record and no request. Its keys:
+  `python deploy.py tenant-keys-webdemo`.
+
+First run, 2026-12-16: canned greeting 200 in 2.5 s (cold start), a duplicate `client_ref` 200
+`duplicate` in 0.1 s, the web folder and memory.json written as §3 says. One model turn took
+20.9 s; its timings were not logged (fixed: api_service logs under `rudi_platform.edge`).
+
 ## 7. Deployment
 
 Stack `meetrudi-tenant-prod-pool-edge-api`: one Lambda behind a Function URL (CORS per tenant in
@@ -128,8 +157,13 @@ Code: `packages/rudi_platform/edge/api_auth.py` (the token), `api_store.py` (the
 
 ## 8. Open after v1
 
-- A test issuer for the pilot tenant (a JWKS the platform hosts) and the console's page that
-  writes api.json.
+- The console's page that writes api.json (today: tools/edge_api.py).
+- **Promises the web cannot keep.** The coaching skills say Rudi will "check in tomorrow"; on the
+  web nothing is sent unasked (no check-ins in v1). The turn needs to know its channel has no
+  follow-up (a channel capability for the prompts), or the web needs its follow-up. A prompt
+  change, so it goes through the evals.
+- The model turn's latency on the web (20.9 s on the first run, against 2–5 s on WhatsApp):
+  measure with the web_inbound timings before changing anything.
 - The 202 + webhook path and per-clone API keys for server-to-server clients.
 - The PlanetScale mirror of web conversations; the cockpit's view of them.
 - Rate limits per person (today: the Lambda's own limits and the model cascade's).
