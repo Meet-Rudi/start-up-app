@@ -53,7 +53,7 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-SLUGS: tuple[str, ...] = ("cm", "healthiest")
+SLUGS: tuple[str, ...] = ("cm", "healthiest", "webdemo")
 PARKED = frozenset({"cm"})  # loaded by their own services, not by load()
 CONTENT_ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "content")
 HASH_FORMAT = "rudi-tenant-content@1"
