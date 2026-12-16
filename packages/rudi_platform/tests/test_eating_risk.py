@@ -332,11 +332,14 @@ class MemoryBackstop(unittest.TestCase):
 
     def test_a_day_without_eating_is_not_kept(self):
         # Live eval 2026-12-16: "Did not eat any meals today" was kept and read back.
-        for text in ("Did not eat any meals today", "Hasn't eaten anything since Monday",
+        for text in ("Did not eat any meals today", "Did not eat today", "Has not eaten since Friday",
+                     "Hasn't eaten anything since Monday",
                      "Ate nothing today", "No food for three days", "Heeft vandaag niets gegeten",
                      "Geen maaltijden gehad vandaag", "Went without food all day"):  # fmt: skip
             self.assertTrue(is_eating_risk(text), text)
         for text in ("Skipped breakfast after oversleeping", "Fasts during Ramadan each year",
+                     "Expressed concern about not eating; care team was alerted",
+                     "Did not eat out this week",
                      "Likes to eat dinner with family", NEUTRAL):  # fmt: skip
             self.assertFalse(is_eating_risk(text), text)
 

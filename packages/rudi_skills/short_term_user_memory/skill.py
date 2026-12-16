@@ -380,7 +380,8 @@ def is_eating_risk(text: str) -> bool:
 # A fact (third person, no subject) that they ate nothing for a day or longer, en and nl.
 NOT_EATING_FACT = re.compile(
     r"\b(?:did ?n[o']t|has ?n[o']t|have ?n[o']t|had ?n[o']t|not|never) (?:eat|eaten|had)\b"
-    r"(?: (?:any|a single))? (?:thing|meals?|food|anything)\b"
+    r"(?:(?: (?:any|a single))? (?:thing|meals?|food|anything)\b"
+    r"|(?: \w+)? (?:today|all day|yesterday|since|for (?:a|\w+) days?)\b)"
     r"|\bate (?:nothing|no (?:meals?|food))\b|\bno (?:meals?|food) (?:today|all day|for \w+ days?)\b"
     r"|\bnot eaten (?:all day|today|for)\b|\bwent without (?:food|eating|meals)\b"
     r"|\bniets (?:gegeten|eten)\b|\bgeen (?:maaltijden?|eten) (?:gehad|gegeten|vandaag)\b"
