@@ -938,7 +938,9 @@ class HeldContacts(OutreachHarness):
         self.assertEqual((totals["held"], totals["enqueued"]), (1, 0))
         # Past the two hours, in the contact hours again: the check-in goes, the failures go.
         self.channel.send_template = sent_ok
-        self.now = WEEKEND + DAY - HOUR
+        # Sunday 19:30 Brussels: after anyone's spread start (09:00 + at most 599 minutes; 18:00
+        # failed for late-starting user ids) and before the contact hours close at 20:00.
+        self.now = WEEKEND + DAY + 30 * MINUTE
         result = self.edge.check_in(SLUG, uid())
         self.assertEqual(result.template_key, "rudi-readdress-1@en", result.reason)
         self.assertNotIn("proactive_failures", self.contact().extra)
