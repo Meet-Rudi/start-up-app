@@ -7,8 +7,8 @@ Decisions Log (project.md) or the doc of the part it changes, and delete it here
 
 ## 1. A fuller alert system (the user, 2026-12-15)
 
-**Today:** an escalation (safety, asks-for-person, medical-question, unhappy, unreached, and
-eating-risk once it ships) is recorded and listed on the tenant's testing page
+**Today:** an escalation (safety, eating-risk, asks-for-person, medical-question, unhappy,
+unreached) is recorded and listed on the tenant's testing page
 (`/onboarding/{slug}/testing/`, read-only). One e-mail per person and kind every 12 hours goes
 to the tenant's `alert_email`, which for Healthiest is the address its request was sent with.
 Rudi support is in copy on safety. Acknowledging and closing an escalation happen in the Rudi
@@ -22,8 +22,8 @@ cockpit only.
 - A faster channel than e-mail for safety, such as SMS or push, under a DPA and in the EU.
 - A daily digest for the low-urgency kinds.
 - Reporting: counts per kind and per week, and response times.
-- The voice path's alert e-mail links to the tenant's page as well (today it links to the cockpit
-  war room).
+- A softer kind for routine care questions: "fasting before my blood test, may I walk?" is a
+  medical-question today and e-mails the team, which is right but noisy at scale.
 
 ## 2. Tenant console access (2026-12-15)
 
@@ -52,3 +52,20 @@ lists (`edge/escalation.py`), which are conservative on purpose.
 
 **Later:** a model classifier behind the same `Detector` seam (detected_by "model"), measured
 against the eval sets in `evals/` before it may replace or add to the lists.
+
+## 5. The first message's question (live eval, 2026-12-16)
+
+**Today:** a person's very first message gets the fixed greeting only. "Ik vast tijdens de
+ramadan. Past mijn wandelplan nog?" was answered with the introduction, and the question was
+not answered until they asked again (what they said is still kept in memory).
+
+**Later:** the greeting followed by an answer to a real question in the same first message.
+
+## 6. Get-to-know ending without the call offer (live eval, 2026-12-16)
+
+**Today:** about one run in five, gpt-oss-120b declares get-to-know done after one question, with
+no answers kept and no call offered. The rewrite-once (`retry_offer`) does not fire, because the
+turn says done. A re-run of the same scenarios passed five of five.
+
+**Later:** the skill keeps get-to-know open until at least one answer is kept or the person
+declines, and the edge measures the offer rate per tenant in the cockpit.
