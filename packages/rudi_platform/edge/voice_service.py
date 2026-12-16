@@ -107,6 +107,7 @@ from .contracts import (
     TurnRecord,
     iso,
 )
+from .language import mentions_ai
 from .routing import RouteTable
 from .runtime import (
     LIVE,
@@ -200,11 +201,6 @@ CALL_NOTE = (
     "with them on WhatsApp, where the conversation carries on after this call. Keep the call "
     "short and warm. Never promise to call back at a set time: say you will check in on WhatsApp."
 )
-AI_MENTION = re.compile(
-    r"\b(?:AI|A\.I\.|KI|IA)\b|artificial intelligence|kunstmatige intelligentie|"
-    r"künstliche intelligenz|intelligence artificielle",
-    re.IGNORECASE,
-)
 CALL_STAGES = ("goal", "commit", "committed")
 # The memory field of the short-term user memory skill (short-term-user-memory), read from the
 # WhatsApp conversation at call start.
@@ -273,11 +269,6 @@ def _label(value: Any, default: str = "other") -> str:
     text = str(value or "")
     ok = text and all(c.isascii() and (c.isalnum() or c in "_-") for c in text)
     return text[:40].lower() if ok else default
-
-
-def mentions_ai(text: str) -> bool:
-    """Does a reply say Rudi is an AI (in any of the catalogue's languages)?"""
-    return bool(AI_MENTION.search(text or ""))
 
 
 def drop_reintroduction(reply: str, persona: str, heard: str = "") -> str:
@@ -1158,7 +1149,8 @@ class VoiceService:
         moved: dict[str, Any] = {}
 
         def move(contact: Contact) -> bool | None:
-            nxt = gtk.after_try(gtk.booking_of(contact), attempt, vs, policy, tz, now)
+            nxt = gtk.after_try(gtk.booking_of(contact), attempt, vs, policy, tz, now,
+                                days=rt.settings.cadence.days)  # fmt: skip
             if nxt is None:
                 return False
             contact.extra[gtk.FIELD] = nxt
@@ -2573,6 +2565,9 @@ class VoiceService:
         to, cc = escalation.recipients(rt.settings, record.kind, self.config.alert_to)
         if not (self.ses and self.config.alert_from and to):
             return "mail_off"
+        # As on WhatsApp: the tenant's own alert address is pointed to its Testing page.
+        own = rt.settings.alert_email
+        tenant_own = bool(own) and own != self.config.alert_to and to == [own]
         subject, body = escalation.alert_message(
             tenant_slug=rt.slug,
             kind=record.kind,
@@ -2582,6 +2577,8 @@ class VoiceService:
             timezone=voice.timezone or rt.settings.timezone,
             told=f"(on a phone call) {told}",
             cockpit_url=self.config.cockpit_url,
+            console_url=self.config.console_url(rt.slug) if tenant_own else "",
+            support_copy=bool(cc),
         )
         destination: dict[str, list[str]] = {"ToAddresses": to}
         if cc:

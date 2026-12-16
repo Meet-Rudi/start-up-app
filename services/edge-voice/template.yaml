@@ -46,6 +46,14 @@ Parameters:
   AlertMailTo:
     Type: String
     Default: support@meetrudi.eu
+  # As edge-whatsapp: the cockpit's war room for Rudi support, the tenant's Testing page
+  # ("{slug}" filled in) for an alert to the tenant's own alert_email.
+  CockpitUrl:
+    Type: String
+    Default: ""
+  TenantConsoleUrl:
+    Type: String
+    Default: "https://meet-rudi.github.io/start-up-app/onboarding/{slug}/testing/"
   Mirror:
     Type: String
     Default: "on"
@@ -75,6 +83,8 @@ Globals:
         AI_ENDPOINTS_KEY: config/ai_endpoints.json
         ALERT_MAIL_FROM: !Ref AlertMailFrom
         ALERT_MAIL_TO: !Ref AlertMailTo
+        COCKPIT_URL: !Ref CockpitUrl
+        TENANT_CONSOLE_URL: !Ref TenantConsoleUrl
         MIRROR: !Ref Mirror
         LOG_LEVEL: !Ref LogLevel
         # CM's Twilio voice account and caller number ({account_sid, auth_token, from_number}).
