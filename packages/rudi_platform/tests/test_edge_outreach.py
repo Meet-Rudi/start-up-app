@@ -32,6 +32,7 @@ import test_edge_orchestration as orch
 from rudi_platform.edge import cadence, outreach, voice_calls
 from rudi_platform.edge.cadence import awaiting_first_touch, due_checkin, plan
 from rudi_platform.edge.contracts import (
+    PERMANENT_SEND_ERRORS,
     WEEKDAYS,
     Cadence,
     ReEngagement,
@@ -776,15 +777,203 @@ class FirstTouch(OutreachHarness):
             return SendResult(ok=False, error="twilio_63016")
 
         self.channel.send_template = failing
+        reasons = []
         with self.assertLogs("rudi_platform.edge", level="DEBUG") as logs:
-            for _ in range(5):
-                self.edge.check_in(SLUG, uid())
+            # The same run again, an hour later (backing off), then on the next days.
+            for at in (EVENING, EVENING + MINUTE, EVENING + HOUR, EVENING + DAY,
+                       EVENING + 2 * DAY, EVENING + 3 * DAY):  # fmt: skip
+                self.now = at
+                reasons.append(self.edge.check_in(SLUG, uid()).reason)
         self.assertEqual(len(tries), cadence.MAX_TOUCH_TRIES)
+        self.assertEqual(reasons[1:3], ["backoff", "backoff"])
         marker = self.contact().extra["first_touch"]
-        self.assertEqual((marker["status"], marker["tries"]), ("failed", 3))
+        self.assertEqual(marker["status"], "failed")
+        failures = self.contact().extra["proactive_failures"]
+        self.assertEqual((failures["count"], failures["error"]), (3, "twilio_63016"))
         self.assertEqual(sum("first_touch_given_up" in line for line in logs.output), 1)
         self.assertEqual(self.contact().proactive_sent, [])
         self.assertTrue(awaiting_first_touch(self.contact()))  # still no call before it
+
+
+# --------------------------------------------- holds: synthetic, backing off, unreachable
+SYNTH = "+10000000001"
+SYNTH_999 = "+99900000001"
+WEEKEND = NOW + datetime.timedelta(days=3, hours=8)  # Saturday 19:00 Brussels: out of window
+
+
+class Holds(unittest.TestCase):
+    """cadence.hold, the backoff steps and outreach.record_send on +1000 contacts."""
+
+    def test_synthetic_by_marker_or_number(self):
+        for c, synthetic in (
+            (make_contact(handle=SYNTH), True),
+            (make_contact(handle=SYNTH_999), True),
+            (make_contact(extra={"synthetic": True}), True),
+            (make_contact(), False),
+        ):
+            with self.subTest(handle=c.handle, extra=c.extra):
+                self.assertEqual(cadence.is_synthetic(c), synthetic)
+                self.assertEqual(cadence.hold(c, NOW), "synthetic" if synthetic else "")
+                self.assertEqual(cadence.hold(c, NOW, synthetic_run=True), "")
+        due = make_contact(handle=SYNTH, last_inbound_at=iso(NOW - 60 * HOUR))
+        self.assertIsNone(plan(due, settings(), NOW))
+        self.assertIsNone(cadence.next_checkin_at(due, settings(), NOW))
+
+    def test_failures_back_off_two_six_then_twenty_four_hours(self):
+        c = make_contact(handle=SYNTH)
+        steps = []
+        at = NOW
+        for _ in range(4):
+            outreach.record_send(c, "cadence", at, SendResult(ok=False, error="63016"))
+            until = cadence.backoff_until(c)
+            steps.append(until - at)
+            self.assertEqual(cadence.hold(c, until - MINUTE, synthetic_run=True), "backoff")
+            self.assertEqual(cadence.hold(c, until, synthetic_run=True), "")
+            at = until
+        self.assertEqual(steps, [2 * HOUR, 6 * HOUR, DAY, DAY])
+        self.assertEqual(
+            c.extra["proactive_failures"],
+            {"count": 4, "last_at": iso(at - DAY), "error": "63016"},
+        )
+        self.assertNotIn("unreachable", c.extra)
+        outreach.record_send(c, "cadence", at, SendResult(ok=True, provider_ref="SM1"))
+        self.assertNotIn("proactive_failures", c.extra)
+
+    def test_permanent_errors_stop_at_once(self):
+        self.assertEqual(
+            sorted(PERMANENT_SEND_ERRORS),
+            ["21211", "21610", "21614", "63003", "63024"],
+        )
+        for code in PERMANENT_SEND_ERRORS:
+            self.assertTrue(SendResult(ok=False, error=code).permanent)
+        self.assertFalse(SendResult(ok=False, error="63016").permanent)
+        self.assertFalse(SendResult(ok=True, error="21211").permanent)
+        c = make_contact(handle=SYNTH)
+        with self.assertLogs("rudi_platform.edge", level="WARNING") as logs:
+            outreach.record_send(c, "cadence", NOW, SendResult(ok=False, error="21211"))
+            outreach.record_send(c, "cadence", NOW + DAY, SendResult(ok=False, error="21211"))
+        self.assertEqual(c.extra["unreachable"], {"since": iso(NOW), "error": "21211"})
+        self.assertEqual(len(logs.output), 1)  # one warning, not one per try
+        self.assertIn(uid(), logs.output[0])
+        self.assertIn("21211", logs.output[0])
+        self.assertNotIn(SYNTH[1:], logs.output[0])
+        self.assertEqual(cadence.hold(c, NOW + 30 * DAY, synthetic_run=True), "unreachable")
+        self.assertTrue(outreach.clear_failures(c))
+        self.assertEqual(cadence.hold(c, NOW, synthetic_run=True), "")
+        self.assertFalse(outreach.clear_failures(c))
+
+    def test_an_error_is_stored_as_a_code_only(self):
+        c = make_contact(handle=SYNTH)
+        outreach.record_send(
+            c, "cadence", NOW, SendResult(ok=False, error="To +10000000001 is bad")
+        )
+        self.assertEqual(c.extra["proactive_failures"]["error"], "other")
+
+
+class HeldContacts(OutreachHarness):
+    """The real check-in path and the scheduler, in and out of the 24-hour window."""
+
+    def seed(self, **fields):
+        self.write("Hello")
+        contact = self.contact()
+        for k, v in fields.items():
+            setattr(contact, k, v)
+        self.records.contacts[contact.user_id] = contact
+        self.channel.sent.clear()
+        return contact
+
+    def test_a_synthetic_contact_gets_nothing_proactive_in_or_out_of_window(self):
+        for label, fields in (
+            ("marker", {"extra": {"synthetic": True}}),
+            ("+1000", {"handle": SYNTH}),
+            ("+999", {"handle": SYNTH_999}),
+        ):
+            with self.subTest(label):
+                self.records.contacts.clear()
+                self.now = NOW
+                self.seed(commitment_at=iso(NOW + HOUR), **fields)
+                # In the window, a promise due: no opening.
+                self.now = NOW + 2 * HOUR
+                self.assertTrue(self.contact().in_window(self.now))
+                result = self.edge.check_in(SLUG, uid())
+                self.assertEqual((result.outcome, result.reason), ("skipped", "synthetic"))
+                # Out of the window, a check-in due: no template, not even forced.
+                self.now = WEEKEND
+                for force in (False, True):
+                    self.assertEqual(
+                        self.edge.check_in(SLUG, uid(), force=force).reason, "synthetic"
+                    )
+                self.assertEqual(self.channel.sent, [])
+                # The scheduler skips them and nothing is planned for them.
+                self.sqs.sent.clear()
+                totals = self.scheduler.run({})
+                self.assertEqual((totals["held"], totals["enqueued"]), (1, 0))
+                self.assertIsNone(
+                    cadence.next_checkin_at(self.contact(), self.runtimes.get(SLUG).settings,
+                                            self.now)
+                )  # fmt: skip
+
+    def test_simulate_still_checks_in_a_synthetic_conversation(self):
+        self.seed(extra={"synthetic": True})
+        self.now = WEEKEND
+        result = self.edge.check_in(SLUG, uid(), force=True, synthetic=True)
+        self.assertEqual(
+            (result.outcome, result.template_key), ("replied", "rudi-readdress-1@en")
+        )
+        self.assertEqual([s["kind"] for s in self.channel.sent], ["template"])
+
+    def test_out_of_window_a_failed_template_backs_off_until_it_goes(self):
+        self.seed()
+        self.now = WEEKEND
+        sent_ok = self.channel.send_template
+        self.channel.send_template = lambda *a, **k: SendResult(ok=False, error="63016")
+        self.edge.check_in(SLUG, uid())
+        failures = self.contact().extra["proactive_failures"]
+        self.assertEqual((failures["count"], failures["error"]), (1, "63016"))
+        self.assertEqual(self.contact().proactive_sent, [])
+        self.now = WEEKEND + HOUR
+        self.assertEqual(self.edge.check_in(SLUG, uid()).reason, "backoff")
+        totals = self.scheduler.run({})
+        self.assertEqual((totals["held"], totals["enqueued"]), (1, 0))
+        # Past the two hours, in the contact hours again: the check-in goes, the failures go.
+        self.channel.send_template = sent_ok
+        self.now = WEEKEND + DAY - HOUR
+        result = self.edge.check_in(SLUG, uid())
+        self.assertEqual(result.template_key, "rudi-readdress-1@en", result.reason)
+        self.assertNotIn("proactive_failures", self.contact().extra)
+
+    def test_in_window_a_failed_opening_counts_too(self):
+        self.seed(commitment_at=iso(NOW + HOUR))
+        self.now = NOW + 2 * HOUR
+        self.channel.send_text = lambda *a, **k: SendResult(ok=False, error="63016")
+        self.edge.check_in(SLUG, uid())
+        self.assertEqual(self.contact().extra["proactive_failures"]["count"], 1)
+        self.now += HOUR
+        self.assertEqual(self.edge.check_in(SLUG, uid()).reason, "backoff")
+
+    def test_a_permanent_error_stops_outreach_until_the_person_writes(self):
+        self.seed()
+        self.now = WEEKEND
+        self.channel.send_template = lambda *a, **k: SendResult(ok=False, error="21211")
+        with self.assertLogs("rudi_platform", level="DEBUG") as logs:
+            self.edge.check_in(SLUG, uid())
+        warnings = [line for line in logs.output if "proactive_unreachable" in line]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn(uid(), warnings[0])
+        self.assertIn("21211", warnings[0])
+        self.assertEqual(leaks("\n".join(logs.output)), [])
+        self.assertEqual(
+            self.contact().extra["unreachable"], {"since": iso(WEEKEND), "error": "21211"}
+        )
+        # Long past any backoff: still held.
+        self.now = WEEKEND + 10 * DAY
+        self.assertEqual(self.edge.check_in(SLUG, uid()).reason, "unreachable")
+        self.assertEqual(self.scheduler.run({})["held"], 1)
+        # They write: both markers go and the cadence picks them up again.
+        self.write("I'm back")
+        self.assertNotIn("unreachable", self.contact().extra)
+        self.assertNotIn("proactive_failures", self.contact().extra)
+        self.assertEqual(cadence.hold(self.contact(), self.now), "")
 
 
 # ------------------------------------------------------------------------------------ nudges

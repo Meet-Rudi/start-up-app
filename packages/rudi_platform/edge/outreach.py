@@ -53,12 +53,15 @@ from .. import timeline
 from ..ids import Cat, new_id, pseudonym_id
 from . import admission
 from .cadence import (
+    FAILURES,
     FIRST_TOUCH,
     MAX_TOUCH_TRIES,
     NUDGE,
     TOUCH_DUE,
     TOUCH_FAILED,
     TOUCH_SENT,
+    UNREACHABLE,
+    failure_count,
     first_touch_of,
     prune_sent,
 )
@@ -67,6 +70,7 @@ from .contracts import (
     ConsentRecord,
     Contact,
     InvitationCode,
+    SendResult,
     iso,
 )
 from .runtime import TenantRuntime
@@ -314,34 +318,68 @@ def import_contacts(
 
 
 # ------------------------------------------------------------------------- after a send
-def mark_outreach(
+def _code(error: str) -> str:
+    """A send error as it may be stored and logged: [a-z0-9_-], 40 at most."""
+    text = str(error or "")
+    ok = text and all(c.isascii() and (c.isalnum() or c in "_-") for c in text)
+    return text[:40].lower() if ok else "other"
+
+
+def record_send(
     contact: Contact,
     kind: str,
     now: datetime.datetime,
-    ok: bool,
-    template_key: str,
+    sent: SendResult,
+    template_key: str = "",
 ) -> None:
-    """Note a nudge or a first touch on the contact (the caller records it in proactive_sent
-    as well when it went): a sent nudge in extra["nudges"] (the policy's count); the first
-    touch's marker as sent, or one more failed try (given up after MAX_TOUCH_TRIES)."""
-    if kind == NUDGE and ok:
-        kept = [v for v in contact.extra.get("nudges") or [] if isinstance(v, str)]
-        contact.extra["nudges"] = prune_sent(kept, now) + [iso(now)]
-    elif kind == FIRST_TOUCH:
+    """Note one proactive send on the contact (any kind: a check-in, a nudge, a first touch,
+    the after-call message or a get-to-know line; the caller records a check-in in
+    proactive_sent as well when it went).
+
+    Sent: the failures on file are cleared; a nudge goes in extra["nudges"] (the policy's
+    count); a first touch's marker becomes sent. Failed: one more failure in a row,
+    extra["proactive_failures"] = {"count", "last_at", "error"} (cadence.BACKOFF then holds
+    the next try back); a permanent error (contracts.PERMANENT_SEND_ERRORS) marks the contact
+    extra["unreachable"] = {"since", "error"}, and nothing proactive goes to them until they
+    write in (one warning, user id and error code only). A first touch is given up after
+    MAX_TOUCH_TRIES failures in a row, counted by the same marker, or at once on a permanent
+    error. Error codes and times only, never content or a number."""
+    if sent.ok:
+        contact.extra.pop(FAILURES, None)
+        if kind == NUDGE:
+            kept = [v for v in contact.extra.get("nudges") or [] if isinstance(v, str)]
+            contact.extra["nudges"] = prune_sent(kept, now) + [iso(now)]
+        elif kind == FIRST_TOUCH:
+            marker = dict(first_touch_of(contact))
+            marker.pop("tries", None)
+            marker.update(status=TOUCH_SENT, sent_at=iso(now), template_key=template_key)
+            contact.extra["first_touch"] = marker
+        return
+    code = _code(sent.error)
+    count = failure_count(contact) + 1
+    contact.extra[FAILURES] = {"count": count, "last_at": iso(now), "error": code}
+    if sent.permanent and UNREACHABLE not in contact.extra:
+        contact.extra[UNREACHABLE] = {"since": iso(now), "error": code}
+        log_event(log, "proactive_unreachable", level=logging.WARNING,
+                  user=contact.user_id, error=code)  # fmt: skip
+    if kind == FIRST_TOUCH:
         marker = dict(first_touch_of(contact))
-        if ok:
-            marker.update(
-                status=TOUCH_SENT, sent_at=iso(now), template_key=template_key
-            )
-        else:
-            before = marker.get("tries")
-            tries = (before if isinstance(before, int) else 0) + 1
-            marker["tries"] = tries
-            if tries >= MAX_TOUCH_TRIES:
-                marker["status"] = TOUCH_FAILED
-                log_event(log, "first_touch_given_up", level=logging.WARNING,
-                          user=contact.user_id, tries=tries)  # fmt: skip
+        marker.pop("tries", None)
+        if marker.get("status") != TOUCH_FAILED and (
+            count >= MAX_TOUCH_TRIES or sent.permanent
+        ):
+            marker["status"] = TOUCH_FAILED
+            log_event(log, "first_touch_given_up", level=logging.WARNING,
+                      user=contact.user_id, tries=count, error=code)  # fmt: skip
         contact.extra["first_touch"] = marker
+
+
+def clear_failures(contact: Contact) -> bool:
+    """The person wrote in: the failures and the unreachable stop go. True when one was there."""
+    found = FAILURES in contact.extra or UNREACHABLE in contact.extra
+    contact.extra.pop(FAILURES, None)
+    contact.extra.pop(UNREACHABLE, None)
+    return found
 
 
 # ------------------------------------------------------------------------------------- CSV

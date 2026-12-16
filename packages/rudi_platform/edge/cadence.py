@@ -46,6 +46,12 @@ first touches are recorded in `proactive_sent` like check-ins, so each counts ag
 first touch goes on a day one went already (or a check-in call connected). The one exception is
 a commitment follow-up, Rudi keeping a promise made in a live conversation inside the window.
 
+Who never gets one (`hold`): a synthetic contact (simulate's: extra["synthetic"] true, or a +1000 /
++999 number), and someone a permanent send error marked unreachable (extra["unreachable"]); and,
+after failed sends (extra["proactive_failures"]), nobody before the backoff has passed (BACKOFF:
+2, 6, then every 24 hours). edge/outreach.py writes both markers after a send and clears them when
+the person writes in.
+
 `plan()` gives the next proactive message: when (`at`, never before `now`), which kind, and since
 when it has been owed (`since`, stable from one scheduler run to the next: the dedupe key). It is
 due when `at <= now`. `due_checkin` and `next_checkin_at` are the two views of it the edge needs.
@@ -64,6 +70,7 @@ from .. import timeline
 from .admission import is_admitted
 from .contracts import (
     RUDI_FIRST,
+    SIMULATED_PREFIXES,
     WEEKDAYS,
     WINDOW,
     Contact,
@@ -84,6 +91,18 @@ SPREAD_MARGIN_MIN = 60  # the latest spread start leaves this much of the day (2
 KEEP_SENT = datetime.timedelta(days=35)  # Contact.proactive_sent keeps this much
 HORIZON_DAYS = 21  # how far ahead a slot is looked for
 WEEK_HOURS = 7 * 24
+# The contact markers of failed proactive sends (edge/outreach.py writes them; error codes and
+# times only): {"count", "last_at", "error"} for consecutive failures, {"since", "error"} once a
+# permanent error stopped proactive sends. Both go when the person writes in.
+FAILURES = "proactive_failures"
+UNREACHABLE = "unreachable"
+# How long after the n-th failure in a row nothing proactive is tried (the last one repeats).
+BACKOFF = (
+    datetime.timedelta(hours=2),
+    datetime.timedelta(hours=6),
+    datetime.timedelta(hours=24),
+)
+SYNTHETIC, HELD_UNREACHABLE, BACKING_OFF = "synthetic", "unreachable", "backoff"
 
 
 @dataclass(frozen=True)
@@ -161,6 +180,52 @@ def awaiting_first_touch(contact: Contact | None) -> bool:
     return bool(marker) and marker.get("status") != TOUCH_SENT
 
 
+def is_synthetic(contact: Contact) -> bool:
+    """simulate's made-up person: marked synthetic, or on a +1000 / +999 number. Never sent
+    anything proactive outside a synthetic run."""
+    return contact.extra.get("synthetic") is True or str(contact.handle or "").startswith(
+        SIMULATED_PREFIXES
+    )
+
+
+def failures_of(contact: Contact) -> Mapping[str, object]:
+    raw = contact.extra.get(FAILURES)
+    return raw if isinstance(raw, Mapping) else {}
+
+
+def failure_count(contact: Contact) -> int:
+    count = failures_of(contact).get("count")
+    return count if isinstance(count, int) and not isinstance(count, bool) else 0
+
+
+def backoff_until(contact: Contact) -> datetime.datetime | None:
+    """When the next proactive send may be tried after failed ones; None: no failure on file."""
+    count = failure_count(contact)
+    last = timeline.parse(failures_of(contact).get("last_at"))
+    if count <= 0 or last is None:
+        return None
+    return last + BACKOFF[min(count, len(BACKOFF)) - 1]
+
+
+def is_unreachable(contact: Contact) -> bool:
+    return isinstance(contact.extra.get(UNREACHABLE), Mapping)
+
+
+def hold(
+    contact: Contact, now: datetime.datetime, *, synthetic_run: bool = False
+) -> str:
+    """Why nothing proactive may go to this person now: "synthetic" (not in a synthetic run),
+    "unreachable", "backoff"; "" when nothing holds it."""
+    if is_synthetic(contact) and not synthetic_run:
+        return SYNTHETIC
+    if is_unreachable(contact):
+        return HELD_UNREACHABLE
+    until = backoff_until(contact)
+    if until is not None and now < until:
+        return BACKING_OFF
+    return ""
+
+
 def _first_slot(
     start: datetime.datetime,
     tz: datetime.tzinfo,
@@ -193,6 +258,11 @@ def plan(
         return None
     if contact.status != "active" or not is_admitted(contact, settings):
         return None
+    if is_synthetic(contact) or is_unreachable(contact):
+        return None  # never picked up by the scheduler; their schedule is dropped
+    # After failed sends, nothing before the backoff has passed (`at` moves, `since` stays).
+    until = backoff_until(contact)
+    not_before = max(now, until) if until is not None else now
     cadence = settings.cadence
     tz = timeline.zone(contact.timezone, default=settings.timezone)
     opens_at, closes_at = (_hhmm(h) for h in cadence.hours)
@@ -231,7 +301,7 @@ def plan(
             contact.created_at
         )
         since = since or now
-        at = _first_slot(max(since, now), tz, spread(cadence.hours), closes_at, free)
+        at = _first_slot(max(since, not_before), tz, spread(cadence.hours), closes_at, free)
         return Plan(at, FIRST_TOUCH, since) if at is not None else None
 
     engaged = max([last_in, *calls])  # a connected call is the person engaging too
@@ -249,7 +319,7 @@ def plan(
         if len(nudged) < nudging.max_nudges:
             since = last_any + quiet
             hours = nudging.window or cadence.hours
-            at = _first_slot(max(since, now), tz, spread(hours), _hhmm(hours[1]), free)
+            at = _first_slot(max(since, not_before), tz, spread(hours), _hhmm(hours[1]), free)
             if at is not None:
                 plans.append(Plan(at, NUDGE, since))
 
@@ -261,7 +331,7 @@ def plan(
             if last_out is not None:
                 since = max(since, last_out + COMMITMENT_SPACING)
             # A promise kept is not outreach: it may follow another message the same day.
-            at = _first_slot(max(since, now), tz, opens_at, closes_at, room)
+            at = _first_slot(max(since, not_before), tz, opens_at, closes_at, room)
             if at is not None and at < last_in + WINDOW:
                 plans.append(Plan(at, COMMITMENT, since))
 
@@ -269,7 +339,7 @@ def plan(
         if unanswered and cadence.per_week_min > 0:
             gap = max(gap, datetime.timedelta(hours=WEEK_HOURS / cadence.per_week_min))
         since = last_any + gap
-        at = _first_slot(max(since, now), tz, spread(cadence.hours), closes_at, free)
+        at = _first_slot(max(since, not_before), tz, spread(cadence.hours), closes_at, free)
         if at is not None and (quiet_from is None or at < quiet_from):
             plans.append(Plan(at, CADENCE, since))
 

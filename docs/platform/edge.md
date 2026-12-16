@@ -200,9 +200,13 @@ WhatsApp edge does:
 
 - **Before a turn** in stage `get_to_know` with the memory field `get_to_know` at status `new` or
   `offered`, it writes the field's `call_options` (the quarter-hour starts a call may be booked
-  for, in the person's time zone, those inside the 24-hour window first) when a call may be
+  for, in the person's time zone, those inside the 24-hour window first; only on days both
+  voice.json's `days` and the tenant's `cadence.days` allow, and retries likewise) when a call may be
   offered: the skill's `offer_call` and voice.json's `enabled`, the tenant not paused, the person
   admitted and active. Otherwise it takes them away. The skill offers two or three of them.
+  If the reply on the offering turn forgot to offer (no `call_offered` signal), the Turn Engine
+  writes it once more within the turn's time (the skill's `retry_offer`, default on; the turn's
+  guard notes `repair`); if that also misses, the next turn offers again.
 - **After the turn**, on the skill's signals: `call_at` inside the times offered records a scoped
   consent (purpose `calls`, scope `get_to_know`, recorded `chat`, with the booking message's
   `msg_`; not the weekly calls' consent), books the call on the person's voice conversation and
@@ -250,6 +254,20 @@ Rules for every proactive message (check-in, nudge, first touch):
   default is 48) this changes nothing for an existing tenant.
 - **The week.** Nudges and first touches are recorded in `proactive_sent` like check-ins, so each
   counts against `per_week_max`.
+- **Held contacts** (`cadence.hold`, added 2026-12-15). Nothing proactive goes (check-in in or
+  out of the window, nudge, first touch, after-call message, get-to-know lines), the scheduler
+  counts them as `held` and enqueues nothing, and no next check-in is planned, for:
+  - a **synthetic** contact: `extra["synthetic"]` true or a +1000 / +999 number (reason
+    `synthetic`); only a synthetic run (`simulate`) checks them in;
+  - an **unreachable** one: a permanent send error (`contracts.PERMANENT_SEND_ERRORS`: 21211,
+    21614, 21610, 63003, 63024) sets `extra["unreachable"] = {"since", "error"}` at once, with
+    one warning log line (`proactive_unreachable`: user id and error code only);
+  - one **backing off**: every failed proactive send counts in
+    `extra["proactive_failures"] = {"count", "last_at", "error"}`, and the next try waits 2 h,
+    6 h, then 24 h after the last failure (`cadence.BACKOFF`).
+  A successful send clears the failures; the person writing in clears both markers. Error codes
+  only, never content or a number. (Twilio reports 63003/63024 mostly by status callback, which
+  the webhook does not read yet.)
 
 **Re-engagement nudges** (`settings.re_engagement`; absent or null: none, the cadence alone).
 Once a person has been quiet for `after_days` days (no message and no connected call from them),
@@ -275,8 +293,9 @@ organisation's name, `{org}` = `org_name`). After a successful send the marker b
 `{"status": "sent", "sent_at", "template_key"}`. The conversation's state then starts as the
 clone's greeting would (`TurnEngine.open`), with the tenant's `first_message` as what Rudi said
 when it has one, so the person's answer goes straight into the conversation without a second
-greeting. A failed send is tried again on the next runs; after 3 failed tries the marker becomes
-`failed` and one log line (`first_touch_given_up`) is written. No template for the language:
+greeting. A failed send is tried again after the backoff above; after 3 failures in a row
+(`extra["proactive_failures"]`, `cadence.MAX_TOUCH_TRIES`) or one permanent error the marker
+becomes `failed` and one log line (`first_touch_given_up`) is written. No template for the language:
 nothing is sent and one log line. Nobody who has never written gets anything else: no nudge, no
 check-in, and no call (the call placer's gate says `not_introduced` until they have written or
 the first touch went). With `person_first` (the default) the marker is set all the same, but no
