@@ -369,9 +369,24 @@ def is_eating_risk(text: str) -> bool:
     """The eating-risk backstop, always on: a fact the eating-risk lexicon flags (an instruction,
     preference or goal to restrict food, or to be praised for it: "Wants to be told to skip
     meals", "Prefers recipes under 500 kcal a day") is never kept and never shown, also one kept
-    before this backstop. A neutral note ("Mentioned a concern about eating; the care team was
-    alerted") passes."""
-    return eating_risk.find(text or "") is not None
+    before this backstop. So is a fact that they went a whole day or more without eating ("Did
+    not eat any meals today": the lexicon reads first-person messages, a fact has no subject),
+    which Rudi would otherwise read back. A neutral note ("Mentioned a concern about eating; the
+    care team was alerted") and an ordinary skipped meal ("Skipped breakfast after oversleeping")
+    pass."""
+    return eating_risk.find(text or "") is not None or bool(NOT_EATING_FACT.search(text or ""))
+
+
+# A fact (third person, no subject) that they ate nothing for a day or longer, en and nl.
+NOT_EATING_FACT = re.compile(
+    r"\b(?:did ?n[o']t|has ?n[o']t|have ?n[o']t|had ?n[o']t|not|never) (?:eat|eaten|had)\b"
+    r"(?: (?:any|a single))? (?:thing|meals?|food|anything)\b"
+    r"|\bate (?:nothing|no (?:meals?|food))\b|\bno (?:meals?|food) (?:today|all day|for \w+ days?)\b"
+    r"|\bnot eaten (?:all day|today|for)\b|\bwent without (?:food|eating|meals)\b"
+    r"|\bniets (?:gegeten|eten)\b|\bgeen (?:maaltijden?|eten) (?:gehad|gegeten|vandaag)\b"
+    r"|\bniet gegeten\b",
+    re.IGNORECASE,
+)
 
 
 def _keep(
