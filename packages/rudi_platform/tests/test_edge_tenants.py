@@ -259,6 +259,23 @@ class Load(unittest.TestCase):
         with self.assertRaises(NotImplementedError):
             rudi_tenants.load("cm", identity(), assets())
 
+    def test_the_synthetic_demo_tenant_loads(self):
+        """webdemo: the chat API's synthetic test tenant (edge-api.md), never routed."""
+        mod = rudi_tenants.module("webdemo")
+        self.assertIs(mod.SYNTHETIC, True)
+        folder = rudi_tenants.content_dir("webdemo")
+        texts = {}
+        for name, key in mod.ASSETS.items():
+            with open(
+                os.path.join(folder, mod.ASSET_FILES[name]), encoding="utf-8"
+            ) as f:
+                texts[key] = f.read()
+        clone = rudi_tenants.load("webdemo", identity(), DictAssetStore(texts))
+        c = clone.composed
+        self.assertEqual((c.errors, c.warnings), ((), ()))
+        self.assertIs(c.skill("get-to-know").settings["offer_call"], False)
+        self.assertEqual(tuple(clone.locales), ("en", "nl"))
+
 
 class MemoryTransport(Transport):
     """The scripted model. Healthiest composes the Memory pack, whose reflection runs in the

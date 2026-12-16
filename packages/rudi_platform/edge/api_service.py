@@ -27,7 +27,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from ..ids import Cat, is_id, new_id
-from ..naming import TENANT_SLUG_RE, tenant_s3_key
+from ..naming import TENANT_SLUG_RE, platform_s3_key, tenant_s3_key
 from ..privacy.deid import AliasVault, redact, scrub_inbound
 from . import escalation
 from .api_auth import (
@@ -40,6 +40,7 @@ from .api_auth import (
 )
 from .api_store import WEB, web_records
 from .contracts import Contact, MessageRecord, iso, parse_iso
+from .get_to_know import synthetic
 from .language import guess_locale
 from .service import (
     NO_REPLY_STATUSES,
@@ -57,6 +58,12 @@ from .settings import log_event, read_json
 log = logging.getLogger("rudi.edge.api")
 
 API_FILE = "api.json"
+# The platform's test issuer (tools/edge_api.py): its `iss`, its JWKS path on this API and the
+# S3 object holding the public keys. Its private key is in TEST_KEY_KEY, read only by the tool.
+TEST_ISSUER = "https://rudi-test-issuer.meetrudi.invalid/"
+TEST_ISSUER_PATH = "test-issuer"
+TEST_JWKS_KEY = platform_s3_key("edge-api", "test-issuer", "jwks.json")
+TEST_KEY_KEY = platform_s3_key("edge-api", "test-issuer", "key.json")
 MAX_TEXT = 2000
 CLIENT_REF_MAX = 80
 SETTINGS_TTL_S = 60
@@ -265,6 +272,8 @@ class ApiDoor:
             str(k).lower(): str(v) for k, v in (event.get("headers") or {}).items()
         }
         parts = [p for p in path.split("/") if p]
+        if parts == ["v1", TEST_ISSUER_PATH, "jwks.json"] and method == "GET":
+            return self.test_jwks()
         if len(parts) != 3 or parts[0] != "v1" or parts[2] != "messages":
             return _reply(404, {"ok": False, "error": "not_found"})
         slug = parts[1]
@@ -296,6 +305,8 @@ class ApiDoor:
         try:
             claims = verify(token, api, self.keys, time.time())
             rt = self.edge.runtimes.get(slug)
+            if api.issuer == TEST_ISSUER and not synthetic(rt.settings.sender):
+                raise AuthError("test_issuer_on_real_tenant")
             person = person_of(claims, rt.salt, rt.identity.clone_id)
         except AuthError as e:
             log_event(log, "web_refused", tenant=slug, reason=e.reason)
@@ -321,6 +332,15 @@ class ApiDoor:
             },
             cors,
         )
+
+    def test_jwks(self) -> dict[str, Any]:
+        """The platform's test issuer's public keys (tools/edge_api.py init-issuer wrote them),
+        for synthetic tenants only (a test token is refused for a tenant with a real sender)."""
+        data = read_json(self.edge.runtimes.clients.s3, self.edge.config.bucket,
+                         TEST_JWKS_KEY)  # fmt: skip
+        if not isinstance(data, Mapping) or not isinstance(data.get("keys"), list):
+            return _reply(404, {"ok": False, "error": "no_test_issuer"})
+        return _reply(200, {"keys": data["keys"]}, {"Cache-Control": "max-age=300"})
 
 
 def _cors(origin: str, api: ApiSettings) -> dict[str, str]:

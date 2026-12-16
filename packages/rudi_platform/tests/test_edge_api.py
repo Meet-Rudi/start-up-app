@@ -31,7 +31,14 @@ from rudi_platform.edge.api_auth import (
     rs256_valid,
     verify,
 )
-from rudi_platform.edge.api_service import ApiDoor, WebEdge, api_settings_key
+from rudi_platform.edge.api_service import (
+    TEST_ISSUER,
+    TEST_JWKS_KEY,
+    ApiDoor,
+    WebEdge,
+    api_settings_key,
+)
+from rudi_platform.edge.get_to_know import synthetic
 from rudi_platform.ids import pseudonym_id
 
 ISSUER = "https://login.example.test/"
@@ -305,6 +312,30 @@ class WebChat(mem.ChatMemory):
             "rawPath": "/v1/x/other",
         }
         self.assertEqual(self.door.handle(event)["statusCode"], 404)
+
+    def test_the_test_issuers_keys_are_served(self):
+        event = {
+            "requestContext": {"http": {"method": "GET"}},
+            "rawPath": "/v1/test-issuer/jwks.json",
+        }
+        self.assertEqual(self.door.handle(event)["statusCode"], 404)  # none yet
+        self.s3.put_json(TEST_JWKS_KEY, jwks())
+        out = self.door.handle(event)
+        self.assertEqual(out["statusCode"], 200)
+        self.assertEqual(json.loads(out["body"]), jwks())
+
+    def test_the_test_issuer_is_refused_for_a_real_tenant(self):
+        self.assertFalse(synthetic(self.runtimes.get(wa.SLUG).settings.sender))
+        self.s3.put_json(
+            api_settings_key(wa.SLUG),
+            {"enabled": True, "issuer": TEST_ISSUER, "audience": AUDIENCE,
+             "jwks_url": JWKS_URL, "origins": [ORIGIN]},
+        )  # fmt: skip
+        self.door._settings.clear()
+        token = sign({**claims(time.time()), "iss": TEST_ISSUER})
+        status, body, _ = self.post("Hi", token=token)
+        self.assertEqual((status, body["error"]), (401, "test_issuer_on_real_tenant"))
+        self.assertFalse([k for k in self.s3.objects if "/conversations/" in k])
 
     def test_a_web_person_gets_a_web_conversation_and_a_memory_job(self):
         status, body, _ = self.post(mem.FIRST)
