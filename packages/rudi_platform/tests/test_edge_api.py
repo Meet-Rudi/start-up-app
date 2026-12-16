@@ -313,6 +313,13 @@ class WebChat(mem.ChatMemory):
         }
         self.assertEqual(self.door.handle(event)["statusCode"], 404)
 
+    def test_the_web_turn_is_logged_under_the_edges_logger(self):
+        """configure_logging sets the level of rudi_platform.edge only: a logger outside it
+        loses its INFO lines in Lambda (the first deploy lost web_inbound and its timings)."""
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.post(mem.FIRST)
+        self.assertTrue(any('"web_inbound"' in line for line in logs.output))
+
     def test_the_test_issuers_keys_are_served(self):
         event = {
             "requestContext": {"http": {"method": "GET"}},

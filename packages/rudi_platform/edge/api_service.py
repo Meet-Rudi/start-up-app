@@ -55,7 +55,7 @@ from .service import (
 )
 from .settings import log_event, read_json
 
-log = logging.getLogger("rudi.edge.api")
+log = logging.getLogger(__name__)  # under rudi_platform.edge, whose level the handler sets
 
 API_FILE = "api.json"
 # The platform's test issuer (tools/edge_api.py): its `iss`, its JWKS path on this API and the
