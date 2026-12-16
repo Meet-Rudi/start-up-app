@@ -51,7 +51,9 @@ On a chat channel, what a turn does follows from the record (`Skill.mode`):
 
 In the chat the stage reports `done` when the model sets get_to_know_done, when nothing is left
 to ask, after `max_chat_turns` question turns, and on a decline when not chat_when_declined.
-Entering the stage with status done reports `done` at once (on_enter), so a person the clone
+A get_to_know_done on the opening turn (status new, no question turn yet) with nothing kept,
+skipped or declined is ignored once: that turn counts as a question turn, so the next one may
+close the stage, but a model cannot end get-to-know before it has asked anything. Entering the stage with status done reports `done` at once (on_enter), so a person the clone
 already knows passes straight through. When it reports done, status becomes done, unless a call
 is still arranged (scheduled, calling): that call goes ahead unless they cancel it.
 
@@ -477,6 +479,20 @@ class Skill(RealTimeSkill):
             elif mode == OFFER and signals.get("call_offered") is True:
                 rec["status"] = OFFERED
             chat = bool(self.setting(req, "chat_when_declined"))
+            # Done before anything was asked (the model closing on the opening turn): ignored
+            # once, and the turn counted, so a second done (they really want to stop) ends it.
+            opening = before["status"] == NEW and _count(memory, TURNS) == 0
+            if (
+                finish
+                and opening
+                and mode != FINISHED
+                and not declined
+                and not rec["answers"]
+                and not rec["skipped"]
+            ):
+                finish = False
+                if mode != CHAT:
+                    writes.append(MemoryWrite(TURNS, 1))
             if mode == CHAT or (declined and chat and mode != FINISHED):
                 turns = _count(memory, TURNS) + 1
                 writes.append(MemoryWrite(TURNS, turns))

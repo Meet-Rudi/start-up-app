@@ -61,11 +61,10 @@ not answered until they asked again (what they said is still kept in memory).
 
 **Later:** the greeting followed by an answer to a real question in the same first message.
 
-## 6. Get-to-know ending without the call offer (live eval, 2026-12-16)
+## 6. The call-offer rate in the cockpit (live eval, 2026-12-16)
 
-**Today:** about one run in five, gpt-oss-120b declares get-to-know done after one question, with
-no answers kept and no call offered. The rewrite-once (`retry_offer`) does not fire, because the
-turn says done. A re-run of the same scenarios passed five of five.
+**Today:** get-to-know no longer ends on its opening turn with nothing kept (the skill ignores
+that first `get_to_know_done` once, 2026-12-16). Whether the call was offered is visible per
+person only.
 
-**Later:** the skill keeps get-to-know open until at least one answer is kept or the person
-declines, and the edge measures the offer rate per tenant in the cockpit.
+**Later:** the edge measures the offer rate per tenant and shows it in the cockpit.

@@ -485,7 +485,10 @@ class Signals(unittest.TestCase):
         self.assertEqual(w["get_to_know"]["status"], "done")
 
     def test_the_flag_and_the_turn_cap_finish(self):
-        outcome, w = self.signals({"get_to_know_done": True})
+        outcome, w = self.signals({"get_to_know_done": True}, turns=1)
+        self.assertEqual((outcome, w["get_to_know"]["status"]), ("done", "done"))
+        outcome, w = self.signals({"get_to_know_done": True,
+                                   "answers": {"tone": "short"}})  # fmt: skip
         self.assertEqual((outcome, w["get_to_know"]["status"]), ("done", "done"))
         outcome, w = self.signals({}, turns=11)
         self.assertEqual((outcome, w["get_to_know"]["status"]), ("done", "done"))
@@ -493,6 +496,33 @@ class Signals(unittest.TestCase):
         self.assertEqual(outcome, "done")
         outcome, _ = self.signals({}, turns=1, settings={"max_chat_turns": 3})
         self.assertIsNone(outcome)
+
+    def test_done_on_the_opening_turn_with_nothing_kept_is_ignored_once(self):
+        # The live eval (polish list §6): the model closed get-to-know after one question.
+        outcome, w = self.signals({"get_to_know_done": True})
+        self.assertIsNone(outcome)
+        self.assertNotIn("get_to_know", w)  # still new
+        self.assertEqual(w["get_to_know_turns"], 1)
+        # ...so a second done (they really want to stop) ends it.
+        outcome, w = self.signals({"get_to_know_done": True}, turns=1)
+        self.assertEqual(outcome, "done")
+        # The offer turn: the offer is kept, the done ignored, and the turn counted once.
+        on = {"offer_call": True}
+        outcome, w = self.signals({"get_to_know_done": True},
+                                  rec(call_options=options()), on)  # fmt: skip
+        self.assertIsNone(outcome)
+        self.assertEqual(w["get_to_know_turns"], 1)
+        outcome, w = self.signals({"get_to_know_done": True, "call_offered": True},
+                                  rec(call_options=options()), on)  # fmt: skip
+        self.assertIsNone(outcome)
+        self.assertEqual(w["get_to_know"]["status"], "offered")
+        # A skip or a decline on the opening turn is an answer: done stands.
+        outcome, _ = self.signals({"get_to_know_done": True, "skipped": ["why"]})
+        self.assertEqual(outcome, "done")
+        outcome, _ = self.signals({"get_to_know_done": True, "call_declined": True},
+                                  rec("offered", call_options=options()),
+                                  {**on, "chat_when_declined": False})  # fmt: skip
+        self.assertEqual(outcome, "done")
 
     def test_skipping_follows_allow_skip(self):
         _, w = self.signals({"skipped": ["why", "nope"]})
@@ -812,7 +842,8 @@ class Turns(unittest.TestCase):
         self.assertFalse(o.leak_blocked)
         self.transport.replies.append(env("Thanks! What would you like to start on?",
                                           get_to_know_done=True))  # fmt: skip
-        o = self.turn("get_to_know", "Let's just start.", get_to_know=rec())
+        o = self.turn("get_to_know", "Let's just start.", get_to_know=rec(),
+                      get_to_know_turns=1)  # fmt: skip
         self.assertEqual(o.stage, "goal")
         self.assertEqual(o.state.memory["get_to_know"]["status"], "done")
 
