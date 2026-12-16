@@ -2056,7 +2056,7 @@ class VoiceService:
         bridge_line = (
             ""
             if ending or not o.reply
-            else self._bridge_line(rt, progress, kind, o.signals, language)
+            else self._bridge_line(rt, progress, kind, o.signals, language, o.reply)
         )
         if bridge_line:
             _append_to_last_reply(o.state, bridge_line)
@@ -2256,17 +2256,21 @@ class VoiceService:
         kind: str,
         signals: Mapping[str, Any] | None,
         language: str,
+        reply: str = "",
     ) -> str:
         """The bridge line for this turn: the clone composes awkward-moment-bridge and the
-        turn's escalation kind or the model's `refused` signal triggers it (never a crisis: the
-        skill's triggered). A line from the skill's catalogue, none said before on this call;
-        "" when no bridge. Never raises."""
+        turn's escalation kind or a refusal (the model's `refused` signal, or its `reply`
+        declining in a catalogued way) triggers it (never a crisis: the skill's triggered).
+        A line from the skill's catalogue, none said before on this call; "" when no bridge.
+        Never raises."""
         plan = _bridge(rt)
         if plan is None:
             return ""
         bridge_skill, settings = plan
         try:
-            if not bridge_skill.triggered(settings, kind or None, signals):
+            if not bridge_skill.triggered(
+                settings, kind or None, signals, reply or "", language
+            ):
                 return ""
             used = _bridge_lines(progress)
             picked = bridge_skill.pick(bridge_skill.BRIDGE, language, used)

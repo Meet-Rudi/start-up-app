@@ -2,9 +2,11 @@
 
 A general real-time skill for WhatsApp and calls; a clone adds it or runs exactly as before.
 
-  - The prompt rule (`prompts/rule.md`, slot `rules`, order 35): when the model declines
-    something or the turn turns awkward, it adds the signal `"refused": true` and ends its reply
-    without a question of its own.
+  - The prompt rule (`prompts/rule.md`, slot `rules`, order 35): the model answers the signal
+    `"refused"` on every turn, true when it declines something or the turn turns awkward, and
+    then ends its reply without a question of its own. Models forget optional signals, so a
+    backstop (`declines.json`, `declined`) also counts the model's own reply as a refusal when
+    it declines in one of the catalogued ways of its language and does not ask on.
   - The edge adds the **bridge** after such a reply ("Shall we leave that there and talk about
     something else?"): on a turn whose escalation kind (the edge's detector, e.g.
     medical-question) or the model's `refused` signal is in `triggers`. Never on a crisis turn
@@ -25,6 +27,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -108,11 +111,16 @@ def bridge_of(clone: Any) -> Bridge:
 
 
 def triggered(
-    bridge: Bridge, escalation_kind: str | None, signals: Mapping[str, Any] | None
+    bridge: Bridge,
+    escalation_kind: str | None,
+    signals: Mapping[str, Any] | None,
+    reply: str = "",
+    locale: str = "",
 ) -> bool:
     """Whether this turn gets the bridge: the clone has the skill, the turn is no crisis and
-    does not end the conversation, and its escalation kind or the model's `refused` signal
-    (true) is one of the triggers."""
+    does not end the conversation, and its escalation kind or a refusal is one of the
+    triggers. A refusal: the model's `refused` signal (true), or, when the model forgot it,
+    the model's own `reply` declining in one of the catalogued ways of `locale` (declined)."""
     if not bridge.present:
         return False
     kind = escalation_kind or ""
@@ -120,8 +128,73 @@ def triggered(
         return False
     if kind and kind in bridge.triggers:
         return True
-    refused = isinstance(signals, Mapping) and signals.get(REFUSED) is True
-    return refused and REFUSED in bridge.triggers
+    if REFUSED not in bridge.triggers:
+        return False
+    if isinstance(signals, Mapping) and signals.get(REFUSED) is True:
+        return True
+    return declined(reply, locale)
+
+
+# ------------------------------------------------------------------- the declines (backstop)
+DECLINES_FILE = "declines.json"
+DECLINES_FORMAT = "rudi-bridge-declines@1"
+_SENTENCE = re.compile(r"[^.?!]+[.?!]*")
+
+
+def load_declines(directory: str) -> dict[str, list[re.Pattern[str]]]:
+    """declines.json: language -> [compiled pattern, ...] (case-insensitive); SkillLoadError
+    when the file is missing, broken, or a pattern does not compile."""
+    path = os.path.join(directory, DECLINES_FILE)
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = json.load(f)
+    except (OSError, ValueError) as e:
+        raise SkillLoadError(f"{SLUG}: {DECLINES_FILE}: {e}") from None
+    if not isinstance(raw, Mapping) or raw.get("format") != DECLINES_FORMAT:
+        raise SkillLoadError(f"{SLUG}: {DECLINES_FILE} is not {DECLINES_FORMAT}")
+    table = raw.get("declines")
+    if not isinstance(table, Mapping) or not table:
+        raise SkillLoadError(f"{SLUG}: {DECLINES_FILE}: no declines")
+    problems: list[str] = []
+    out: dict[str, list[re.Pattern[str]]] = {}
+    for code, patterns in table.items():
+        if normalize_locale(code) != code:
+            problems.append(f"{code!r} needs a 2-3 letter language code")
+            continue
+        if not isinstance(patterns, list) or not patterns:
+            problems.append(f"{code}: must be a list of patterns")
+            continue
+        compiled: list[re.Pattern[str]] = []
+        for pattern in patterns:
+            try:
+                compiled.append(re.compile(str(pattern), re.IGNORECASE))
+            except re.error as e:
+                problems.append(f"{code}: {pattern!r}: {e}")
+        out[code] = compiled
+    if problems:
+        raise SkillLoadError(f"{SLUG}: {DECLINES_FILE}: " + "; ".join(problems))
+    return out
+
+
+_DECLINES: dict[str, list[re.Pattern[str]]] = {}
+
+
+def _declines() -> dict[str, list[re.Pattern[str]]]:
+    if not _DECLINES:
+        _DECLINES.update(load_declines(os.path.dirname(os.path.abspath(__file__))))
+    return _DECLINES
+
+
+def declined(reply: str, locale: str) -> bool:
+    """Whether Rudi's `reply` declines in a catalogued way of its language. Never when the
+    reply ends with a question: then Rudi carries the conversation on itself, and a bridge
+    would ask a second question. A locale without declines: False."""
+    text = (reply or "").replace("’", "'").replace("‘", "'").strip()
+    if not text or text.endswith("?"):
+        return False
+    patterns = _declines().get(normalize_locale(locale) or "", [])
+    sentences = _SENTENCE.findall(text)
+    return any(p.search(s) for p in patterns for s in sentences)
 
 
 # ------------------------------------------------------------------------------- the library
@@ -225,3 +298,4 @@ class Skill(StaticSkill):
         super().__init__(directory)
         # A broken phrases.json fails the build at load, as call-pacing's fillers.json does.
         self.library = load_library(directory)
+        self.declines = load_declines(directory)

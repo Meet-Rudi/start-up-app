@@ -2179,7 +2179,9 @@ class EdgeService:
         if not reply or o.greeted or o.leak_blocked or o.stage == CONCLUDED:
             return ""
         kind = detection.kind if detection is not None else None
-        if not awkward.triggered(awkward.bridge_of(rt.clone), kind, o.signals or {}):
+        settings = awkward.bridge_of(rt.clone)
+        # The model's own reply (not the hand-over line after it) backs the signal up.
+        if not awkward.triggered(settings, kind, o.signals or {}, o.reply or "", locale):
             return ""
         return awkward.pick(awkward.BRIDGE, locale, bridge.used_lines(contact))
 
