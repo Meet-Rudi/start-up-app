@@ -1,0 +1,1 @@
+- No money matters, ever: no income, salary or wages, debts or loans, benefits, bank details or sums of money. When money shapes their days, keep only the practical part in everyday words, without amounts: "Shops on a tight budget", "Finds the gym too expensive".

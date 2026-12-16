@@ -16,7 +16,7 @@ import json
 import os
 import sys
 import unittest
-from typing import Any
+from typing import Any, ClassVar
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
@@ -46,6 +46,7 @@ from rudi_skills.short_term_user_memory.skill import (
     NEW_CHARS,
     NEW_TOTAL_CHARS,
     is_medical,
+    is_money,
     load_record,
     parse_answer,
 )
@@ -120,9 +121,10 @@ def chat() -> list[dict[str, Any]]:
     ]  # fmt: skip
 
 
-def fact(fid: str, kind: str, text: str, noted: str = TODAY, until=None, topic="x"):
+def fact(fid: str, kind: str, text: str, noted: str = TODAY, until=None, topic="x",
+         start=None, core=False):
     return {"id": fid, "kind": kind, "topic": topic, "text": text, "noted": noted,
-            "until": until}  # fmt: skip
+            "from": start, "until": until, "core": core}  # fmt: skip
 
 
 def record(*facts, through=None, following=None) -> dict[str, Any]:
@@ -166,7 +168,7 @@ def merge(reply: str, rec: dict[str, Any] | None = None, **kw: Any) -> SkillResu
 class Manifest(unittest.TestCase):
     def test_the_manifest(self):
         m = MEMORY.manifest
-        self.assertEqual((m.slug, m.version), ("short-term-user-memory", (1, 1, 0)))
+        self.assertEqual((m.slug, m.version), ("short-term-user-memory", (1, 2, 0)))
         self.assertEqual(m.hooks, {"contribute", "reflect", "on_reflection"})
         self.assertEqual(MEMORY.implemented_hooks(), m.hooks)
         self.assertEqual(m.channels, {"whatsapp", "api", "widget", "telegram", "voice"})
@@ -174,7 +176,9 @@ class Manifest(unittest.TestCase):
         self.assertNotIn(FIELD, m.memory_session)  # it survives sessions
         self.assertTrue(m.prompt_sections["reflect"].overridable)
         self.assertTrue(m.prompt_sections["memory"].overridable)
-        self.assertFalse(m.prompt_sections["medical"].overridable)
+        for section in ("medical", "money", "notes", "notes_medical", "notes_money"):
+            self.assertFalse(m.prompt_sections[section].overridable, section)
+        self.assertIn("# if they ask about your notes", m.markers)
         defaults = {k: s.default for k, s in m.settings.items()}
         self.assertEqual(
             defaults,
@@ -185,7 +189,10 @@ class Manifest(unittest.TestCase):
                 "window": 8,
                 "categories": ["person", "routine", "preference", "motivation",
                                "obstacle", "progress", "situation", "intent"],
+                "priority": ["person", "routine", "motivation", "obstacle", "preference",
+                             "situation", "progress", "intent"],
                 "exclude_medical": True,
+                "exclude_money": True,
                 "reflect_channels": ["whatsapp", "api", "widget", "telegram", "voice"],
                 "max_fact_chars": 200,
             },
@@ -206,15 +213,23 @@ class Manifest(unittest.TestCase):
 
 
 # -------------------------------------------------------------------------------------- render
+def fact_parts(output: dict[str, Any]) -> list[dict[str, Any]]:
+    """The prompt parts that show facts (the notes rule, always there, left out)."""
+    return [p for p in output["prompt"] if p["text"].startswith("# What you know")]
+
+
 class Render(unittest.TestCase):
     def parts(self, rec, **kw) -> list[dict[str, Any]]:
         req = request(MEMORY, "contribute", memory={FIELD: rec}, **kw)
-        return MEMORY.contribute(req).output["prompt"]
+        return fact_parts(MEMORY.contribute(req).output)
 
     def test_an_empty_sheet_contributes_nothing(self):
-        # Nothing in the prompt; the history cap holds all the same.
-        self.assertEqual(MEMORY.contribute(request(MEMORY, "contribute")).output,
-                         {"prompt": [], "history_chars": 2000})  # fmt: skip
+        # No facts: only the rule on talking about the notes; the history cap holds all the
+        # same.
+        out = MEMORY.contribute(request(MEMORY, "contribute")).output
+        self.assertEqual(out["history_chars"], 2000)
+        self.assertEqual([p["slot"] for p in out["prompt"]], ["memory"])
+        self.assertTrue(out["prompt"][0]["text"].startswith("# If they ask about your notes"))
         expired = record(fact("f1", "situation", "Is on holiday", "2026-12-01",
                               until="2026-12-09"))  # fmt: skip
         self.assertEqual(self.parts(expired), [])
@@ -242,7 +257,7 @@ class Render(unittest.TestCase):
             ],
         )  # the expired fact is not shown; kinds in the order of `categories`; absolute days,
         # because the summary is made ahead and read on later days
-        self.assertIn("never mention notes", parts[0]["text"])
+        self.assertIn("Never read them out as they are written here", parts[0]["text"])
 
     def test_a_clone_may_append_hints(self):
         rec = record(fact("f1", "routine", "Runs on Sundays"))
@@ -575,10 +590,10 @@ class Merge(unittest.TestCase):
         add = [{"kind": "obstacle", "topic": "t", "text": "Too tired after shifts"},
                {"kind": "intent", "topic": "t", "text": "Wants to sleep better"}]  # fmt: skip
         out = reflected(self.merge(answer(add=add), rec, settings={"max_facts": 3}))
-        # The oldest-noted go first: f1 (1 Nov), then f3 (10 Nov).
+        # The least important kinds go first (`priority`): intent, then preference.
         self.assertEqual(
             texts(out),
-            ["Works night shifts", "Too tired after shifts", "Wants to sleep better"],
+            ["Has two teenagers", "Works night shifts", "Too tired after shifts"],
         )
         long = "Walks " + "very " * 80 + "slowly"
         clipped = texts(reflected(self.merge(
@@ -761,6 +776,343 @@ class Medical(unittest.TestCase):
         )
         allowed = merge(answer(add=add[:1]), settings={"exclude_medical": False})
         self.assertEqual(texts(reflected(allowed)), ["Takes metformin with breakfast"])
+
+
+# ------------------------------------------------- smoke suite 2026-12-14: defects 2, 3, 4 and 5
+class Eviction(unittest.TestCase):
+    """Defect 2: a full sheet lost its core facts first (oldest-noted out) and kept trivia."""
+
+    def flood(self) -> dict[str, Any]:
+        """Two core facts from the intro, then trivia noted later, of the same kinds too."""
+        return record(
+            fact("f1", "routine", "Works night shifts in a factory", "2026-12-01", core=True),
+            fact("f2", "person", "Single parent of two teenagers", "2026-12-01", core=True),
+            fact("f3", "preference", "Wants short messages without emoji", "2026-12-02",
+                 core=True),
+            fact("f4", "preference", "Likes green tea", "2026-12-05"),
+            fact("f5", "preference", "Favourite fruit is mango", "2026-12-06"),
+            fact("f6", "person", "Collects vinyl records", "2026-12-07"),
+            fact("f7", "routine", "Showers in the evening", "2026-12-08"),
+            through=at(25),
+        )  # fmt: skip
+
+    def test_core_facts_survive_a_flood_of_trivia(self):
+        add = [{"kind": "preference", "topic": "t", "text": "Hates broccoli"},
+               {"kind": "person", "topic": "t", "text": "Has a cat"}]  # fmt: skip
+        out = reflected(merge(answer(add=add), self.flood(), settings={"max_facts": 5}))
+        kept = texts(out)
+        for core in ("Works night shifts in a factory", "Single parent of two teenagers",
+                     "Wants short messages without emoji"):  # fmt: skip
+            self.assertIn(core, kept)
+        self.assertEqual(len(kept), 5)
+        # Among the rest, kinds by `priority`: person before routine before preference.
+        self.assertEqual(kept[3:], ["Collects vinyl records", "Has a cat"])
+
+    def test_the_hot_summary_keeps_the_same_facts(self):
+        req = request(MEMORY, "contribute", settings={"max_facts": 3})
+        lines = [h["line"] for h in MEMORY.hot(req, self.flood()["facts"])]
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(all("Likes green tea" not in ln for ln in lines))
+        self.assertTrue(any("Single parent" in ln for ln in lines))
+
+    def test_the_priority_is_a_setting(self):
+        rec = record(
+            fact("f1", "person", "Has a cat", "2026-12-01"),
+            fact("f2", "progress", "Walked three times last week", "2026-12-01"),
+            through=at(25),
+        )
+        add = [{"kind": "intent", "topic": "t", "text": "Curious about meal prep"}]
+        default = reflected(merge(answer(add=add), rec, settings={"max_facts": 2}))
+        self.assertEqual(texts(default), ["Has a cat", "Walked three times last week"])
+        mine = reflected(merge(answer(add=add), rec,
+                               settings={"max_facts": 2, "priority": ["progress", "intent"]}))
+        # A kind not listed (person) goes first.
+        self.assertEqual(texts(mine), ["Walked three times last week", "Curious about meal prep"])
+        # No priority at all: core, then the oldest-noted out first, as before.
+        flat = reflected(merge(answer(add=add), rec, settings={"max_facts": 2, "priority": []}))
+        self.assertEqual(texts(flat), ["Walked three times last week", "Curious about meal prep"])
+
+    def test_core_is_set_and_changed_by_the_model(self):
+        add = [{"kind": "preference", "topic": "t", "text": "Wants one tip at a time",
+                "core": True},
+               {"kind": "preference", "topic": "t", "text": "Likes jazz", "core": "yes"}]
+        out = reflected(merge(answer(add=add)))
+        self.assertEqual([f["core"] for f in out["facts"]], [True, False])  # strict booleans
+        rec = record(fact("f1", "routine", "Cycles to work", "2026-12-01"), through=at(25))
+        up = reflected(merge(answer(update=[{"id": "f1", "core": True}]), rec))
+        self.assertEqual((up["facts"][0]["core"], up["facts"][0]["noted"]), (True, TODAY))
+
+    def test_a_fact_stored_before_the_fix_still_loads(self):
+        old = {"id": "f1", "kind": "routine", "topic": "x", "text": "Runs", "noted": TODAY,
+               "until": None}  # no from, no core
+        rec = load_record({"v": 2, "facts": [old], "next": 2, "through": None,
+                           "hot": [{"line": '- [routine] "Runs"', "until": None}]})
+        self.assertEqual(rec["facts"], [fact("f1", "routine", "Runs")])
+        self.assertEqual(rec["hot"], [{"line": '- [routine] "Runs"', "from": None, "until": None}])
+
+    def test_the_reflection_is_told_about_core(self):
+        system = MEMORY.reflect(request(MEMORY, "reflect", history=chat())).output[
+            "messages"][0]["content"]  # fmt: skip
+        self.assertIn('Mark a fact "core": true', system)
+        self.assertIn("how they want Rudi to talk with them", system)
+
+
+class Money(unittest.TestCase):
+    """Defect 3: income and debts were stored; the rule was prompt-only."""
+
+    MONEY_EN = (
+        "Earns about 1400 euro a month",
+        "Has debts",
+        "Is paying off a student loan",
+        "Has a mortgage on their flat",
+        "Lives on benefits",
+        "Gets 900 euro in unemployment benefit",
+        "Receives disability benefits",
+        "Their salary comes in on the 25th",
+        "Has a low income",
+        "Works for minimum wage",
+        "Gave their IBAN for the gym",
+        "Shared their bank account number",
+        "Owes their brother money",
+        "Is often overdrawn at the end of the month",
+        "Earns too little to eat out",
+        "Earns 40k a year",
+        "Saves €50 a month",
+        "Spends 60 EUR a week on groceries",
+        "Was declared bankrupt last year",
+        "Has a few thousand euros in savings",
+    )
+    MONEY_NL = (
+        "Verdient ongeveer 1400 euro per maand",
+        "Heeft schulden",
+        "Leeft van een uitkering",
+        "Krijgt een werkloosheidsuitkering",
+        "Heeft een lening lopen",
+        "Betaalt een hypotheek af",
+        "Zit in de schuldhulpverlening",
+        "Leeft van het leefloon",
+        "Krijgt zorgtoeslag",
+        "Zijn salaris is laag",
+        "Heeft een laag inkomen",
+        "Gaf haar rekeningnummer",
+        "Staat vaak rood",
+        "Verdient weinig",
+        "Krijgt hulp van het OCMW",
+    )
+    # False positives the backstop avoids: the practical part a coach needs, and words that
+    # look like money but are not.
+    COACHING = (
+        "Saving up for new running shoes",
+        "Is saving for a holiday",
+        "Shops on a tight budget",
+        "Buys the cheapest food they can find",
+        "Can't afford a gym membership",
+        "Finds the gym too expensive",
+        "Money is tight, so cooks in bulk",
+        "Works at a bank",
+        "Walks along the river bank",
+        "Earned a medal at the 10k",
+        "Runs 10k on Sundays",
+        "Reads about the health benefits of walking",
+        "Feels the benefits of an early night",
+        "Has a big sleep debt after night shifts",
+        "Cares about animal welfare",
+        "Is retired",
+        "Drinks 500 ml of water a day",
+        "Is on loan to another team at work",
+        "Is between jobs and has free days",
+        "Is met pensioen",
+        "Voelt zich schuldig na het snoepen",
+        "Vindt het haar eigen schuld",
+        "Verdient een pluim voor het volhouden",
+        "Werkt bij een bank",
+        "Is werkloos en heeft overdag tijd",
+        "Pays rent with their partner",
+    )
+
+    def test_money_matters_are_caught(self):
+        for text in (*self.MONEY_EN, *self.MONEY_NL):
+            self.assertTrue(is_money(text), text)
+
+    def test_coaching_facts_pass(self):
+        for text in self.COACHING:
+            self.assertFalse(is_money(text), text)
+        # Nor does a hot line's own frame trip it.
+        self.assertFalse(is_money('- [situation] "Holiday" (noted 10 Dec 2026, from 21 Dec '
+                                  '2026 until 27 Dec 2026)'))  # fmt: skip
+
+    def test_the_filter_in_the_merge(self):
+        add = [{"kind": "obstacle", "topic": "a", "text": t}
+               for t in ("Has debts and earns 1400 euro a month", "Shops on a tight budget")]
+        rec = record(fact("f1", "person", "Lives on benefits"),
+                     fact("f2", "routine", "Buys groceries on Saturdays"), through=at(25))
+        update = [{"id": "f2", "text": "Buys groceries on Saturdays with their 60 euro"}]
+        # The money add is dropped, the money update refused, a fact already on file goes.
+        self.assertEqual(texts(reflected(merge(answer(add=add, update=update), rec))),
+                         ["Buys groceries on Saturdays", "Shops on a tight budget"])
+        allowed = merge(answer(add=add[:1]), settings={"exclude_money": False})
+        self.assertEqual(texts(reflected(allowed)), ["Has debts and earns 1400 euro a month"])
+
+    def test_a_money_fact_stored_before_the_fix_is_not_shown(self):
+        # A version 2 record whose hot summary was made before the backstop existed.
+        rec = {**record(fact("f1", "person", "Has debts"), fact("f2", "routine", "Walks")),
+               "v": 2, "hot": [{"line": '- [person] "Has debts"', "until": None},
+                               {"line": '- [routine] "Walks"', "until": None}]}  # fmt: skip
+        req = request(MEMORY, "contribute", memory={FIELD: rec})
+        [part] = fact_parts(MEMORY.contribute(req).output)
+        self.assertNotIn("debts", part["text"])
+        self.assertIn('"Walks"', part["text"])
+        # Nor is it sent to the next reflection.
+        plan = MEMORY.reflect(request(MEMORY, "reflect", memory={FIELD: rec}, history=chat()))
+        self.assertNotIn("Has debts", plan.output["messages"][1]["content"])
+        off = request(MEMORY, "contribute", memory={FIELD: rec},
+                      settings={"exclude_money": False})
+        self.assertIn("Has debts", fact_parts(MEMORY.contribute(off).output)[0]["text"])
+
+    def test_the_rule_is_a_setting(self):
+        def system(**settings) -> str:
+            req = request(MEMORY, "reflect", history=chat(), settings=settings)
+            return MEMORY.reflect(req).output["messages"][0]["content"]
+
+        self.assertIn("No money matters, ever", system())
+        self.assertNotIn("No money matters", system(exclude_money=False))
+        self.assertNotIn("{money_rule}", system(exclude_money=False))
+
+
+class FutureDates(unittest.TestCase):
+    """Defect 4: "on holiday in Spain from 21 to 27 Dec" lost its start, so Rudi spoke as if the
+    holiday had begun. NOW is Thursday 10 Dec 2026."""
+
+    HOLIDAY: ClassVar[dict[str, Any]] = {"kind": "situation", "topic": "holiday", "text": "Holiday in Spain",
+               "from": "2026-12-21", "until": "2026-12-27"}  # fmt: skip
+
+    def test_the_start_is_kept_and_rendered_absolute(self):
+        rec = reflected(merge(answer(add=[self.HOLIDAY])))
+        self.assertEqual(
+            rec["facts"],
+            [fact("f1", "situation", "Holiday in Spain", topic="holiday",
+                  start="2026-12-21", until="2026-12-27")],
+        )  # fmt: skip
+        self.assertEqual(
+            rec["hot"],
+            [{"line": '- [situation] "Holiday in Spain" (noted 10 Dec 2026, from 21 Dec 2026 '
+                      'until 27 Dec 2026)', "from": "2026-12-21", "until": "2026-12-27"}],
+        )  # fmt: skip
+
+    def lines(self, rec, now) -> list[str]:
+        req = request(MEMORY, "contribute", memory={FIELD: rec}, now=now)
+        [part] = fact_parts(MEMORY.contribute(req).output)
+        return [ln for ln in part["text"].splitlines() if ln.startswith("- [")]
+
+    def test_each_turn_says_whether_it_has_started(self):
+        rec = reflected(merge(answer(add=[self.HOLIDAY])))
+        frame = ('- [situation] "Holiday in Spain" (noted 10 Dec 2026, from 21 Dec 2026 until '
+                 "27 Dec 2026)")  # fmt: skip
+        days = datetime.timedelta(days=1)
+        self.assertEqual(self.lines(rec, NOW), [frame + " — not started yet: starts 11 days from now"])
+        self.assertEqual(self.lines(rec, NOW + 5 * days),  # Tuesday 15 Dec
+                         [frame + " — not started yet: starts this coming Monday (in 6 days)"])
+        self.assertEqual(self.lines(rec, NOW + 10 * days),
+                         [frame + " — not started yet: starts tomorrow"])
+        self.assertEqual(self.lines(rec, NOW + 11 * days), [frame + " — starts today"])
+        self.assertEqual(self.lines(rec, NOW + 13 * days), [frame])  # under way
+        self.assertEqual(fact_parts(MEMORY.contribute(request(
+            MEMORY, "contribute", memory={FIELD: rec}, now=NOW + 18 * days)).output), [])
+
+    def test_the_day_is_the_persons(self):
+        # 23:30 UTC on 20 Dec is already 21 Dec in Brussels: the holiday starts today there.
+        late = datetime.datetime(2026, 12, 20, 23, 30, tzinfo=datetime.UTC)
+        rec = reflected(merge(answer(add=[self.HOLIDAY])))
+        self.assertTrue(self.lines(rec, late)[0].endswith(" — starts today"))
+
+    def test_a_lasting_change_from_a_day_on(self):
+        job = {"kind": "routine", "topic": "commute", "from": "2027-01-04", "until": None,
+               "text": "New job with a one-hour commute each way"}
+        rec = reflected(merge(answer(add=[job])))
+        self.assertEqual(rec["hot"][0]["line"],
+                         '- [routine] "New job with a one-hour commute each way" '
+                         "(noted 10 Dec 2026, from 4 Jan 2027)")  # fmt: skip
+
+    def test_bad_dates(self):
+        odd = [{**self.HOLIDAY, "from": "2026-12-30", "text": "Ends before it starts"},
+               {**self.HOLIDAY, "from": "next week", "text": "Unreadable start"}]
+        facts = reflected(merge(answer(add=odd)))["facts"]
+        self.assertEqual([(f["from"], f["until"]) for f in facts],
+                         [(None, "2026-12-27"), (None, "2026-12-27")])  # fmt: skip
+
+    def test_update_moves_the_start(self):
+        rec = record(fact("f1", "situation", "Holiday in Spain", "2026-12-01",
+                          start="2026-12-21", until="2026-12-27"), through=at(25))
+        out = reflected(merge(answer(update=[{"id": "f1", "from": "2026-12-22"}]), rec))
+        self.assertEqual((out["facts"][0]["from"], out["facts"][0]["until"]),
+                         ("2026-12-22", "2026-12-27"))  # fmt: skip
+
+    def test_the_reflection_and_the_reply_are_told(self):
+        system = MEMORY.reflect(request(MEMORY, "reflect", history=chat())).output[
+            "messages"][0]["content"]  # fmt: skip
+        self.assertIn('also gets "from": its first day', system)
+        rec = record(fact("f1", "routine", "Runs"))
+        text = Render().parts(rec)[0]["text"]
+        self.assertIn('A note marked "not started yet" is still ahead', text)
+
+    def test_relative_day(self):
+        today = datetime.date(2026, 12, 10)  # a Thursday
+        cases = {0: "today", 1: "tomorrow", -1: "yesterday", 4: "this coming Monday",
+                 -3: "last Monday", 11: "11 days from now", -9: "9 days ago"}  # fmt: skip
+        for offset, words in cases.items():
+            day = today + datetime.timedelta(days=offset)
+            self.assertEqual(timeline.relative_day(day, today), words, offset)
+
+
+class Notes(unittest.TestCase):
+    """Defect 5: asked "Do you keep a file on me?", Rudi denied it, because the prompt forbade
+    mentioning notes."""
+
+    def notes(self, **kw) -> str:
+        out = MEMORY.contribute(request(MEMORY, "contribute", **kw)).output
+        [part] = [p for p in out["prompt"] if p["text"].startswith("# If they ask")]
+        self.assertEqual((part["slot"], part["order"]), ("memory", 60))
+        return part["text"]
+
+    def test_honest_and_plain(self):
+        text = self.notes()
+        self.assertIn("You keep a few short notes on this person", text)
+        self.assertIn("Never deny the notes", text)
+        self.assertIn("They hold no medical details. They hold no money matters", text)
+        self.assertIn("tell them you will take it out of your notes", text)
+        self.assertIn("You cannot show or send the notes themselves", text)
+        self.assertNotIn("never mention notes", text.lower())
+        self.assertNotIn("{kept_out}", text)
+
+    def test_with_and_without_facts(self):
+        rec = record(fact("f1", "routine", "Runs"))
+        self.assertEqual(self.notes(), self.notes(memory={FIELD: rec}))
+
+    def test_it_says_only_what_the_settings_keep_out(self):
+        text = self.notes(settings={"exclude_medical": False, "exclude_money": False})
+        self.assertNotIn("They hold no", text)
+        only = self.notes(settings={"exclude_money": False})
+        self.assertIn("They hold no medical details.", only)
+        self.assertNotIn("money", only)
+
+    def test_forgetting_is_a_rule_of_the_reflection(self):
+        system = MEMORY.reflect(request(MEMORY, "reflect", history=chat())).output[
+            "messages"][0]["content"]  # fmt: skip
+        self.assertIn("asks Rudi to forget something", system)
+        rec = record(fact("f1", "routine", "Works night shifts"), through=at(25))
+        self.assertEqual(texts(reflected(merge(answer(remove=["f1"]), rec))), [])
+
+    def test_the_example_answer_passes_the_leak_guard(self):
+        # The sample answer is quoted, so a reply saying it is not a verbatim copy.
+        from rudi_platform.guards import leakguard
+
+        system = self.notes()
+        reply = ("Yes, I keep a few short notes from our talks, so I can remember what "
+                 "matters for your coaching.")  # fmt: skip
+        self.assertEqual(leakguard.check(reply, system, MEMORY.manifest.markers), "")
+        self.assertEqual(
+            leakguard.check(system, system, MEMORY.manifest.markers), "marker"
+        )
 
 
 # ---------------------------------------------------------------------------- keep the promise
