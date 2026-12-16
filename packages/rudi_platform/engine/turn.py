@@ -9,7 +9,11 @@ and channel profiles. One turn, in order:
     inbound gates          on_inbound — a halt (e.g. the objection gate) ends the turn here
     opening                never spoken → `greet.first`; session concluded → `greet.again` and a
                            new session (no model call). On a channel that does not restart (a
-                           call), a concluded conversation is simply over.
+                           call), a concluded conversation is simply over. With the journey's
+                           greet.answer, a first message that asks something (asks_something)
+                           and carries no turn note is also answered by the start stage, after
+                           the greeting in one reply (TurnOutcome.answer); any failure there
+                           leaves the greeting alone.
     prompt                the active stage's skill and every non-stage skill contribute parts;
                            the channel adds its brief; render_system orders them. A contribute
                            may also cap the history the model sees ({"history_chars": n}: the
@@ -73,10 +77,11 @@ to say.
 
 from __future__ import annotations
 
+import copy
 import datetime
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from .. import timeline
@@ -104,6 +109,14 @@ REFLECT_BUDGET_S = 40.0  # a reflection's time budget when its reflector names n
 SKIPPED, UNCHANGED, UPDATED, FAILED = "skipped", "unchanged", "updated", "failed"
 # Least to most notable: with several reflectors, reflect() reports the most notable.
 REFLECTION_RANK = ("", SKIPPED, UNCHANGED, UPDATED, FAILED)
+# A first message asks something (journey greet.answer): a question mark, or this many words
+# ("Hoi" and "Hello Rudi!" get the greeting alone).
+ASK_WORDS = 8
+
+
+def asks_something(text: str) -> bool:
+    """Whether a first message holds more than a hello: a question, or a real sentence."""
+    return "?" in text or len(text.split()) >= ASK_WORDS
 # The repair (a reply written once more because it missed what a skill expected): the turn's
 # time when the channel names no budget (WhatsApp tolerates 10–15 s for a reply), and the least
 # of it that must be left for a second generation.
@@ -140,6 +153,9 @@ class TurnOutcome:
     repair: str = ""
     greeted: bool = False
     new_contact: bool = False
+    # A first greeting that also answered the first message (journey greet.answer): the
+    # answer as the person reads it, after the greeting in `reply`; "" for a greeting alone.
+    answer: str = ""
     halt: dict[str, Any] | None = None  # set when an inbound gate stopped the turn
     generation: Generation | None = None
     # The system prompt sent (for the arena and parity tests; never logged).
@@ -467,7 +483,16 @@ class _Turn:
                     return self._halted(state, vault, dict(halt), redacted)
 
         if state.is_new:
-            return self.greet(state, vault, first=True, redacted=redacted)
+            greeted = self.greet(state, vault, first=True, redacted=redacted)
+            # A turn note (an escalation) keeps the first reply to the greeting: the channel's
+            # own handling of that turn applies to a greeting, not to a model answer.
+            if (
+                self.journey.greet_answer
+                and not (self.context or {}).get("escalation")
+                and asks_something(self.masked)
+            ):
+                return self._greet_and_answer(greeted, vault, redacted)
+            return greeted
         if state.stage == CONCLUDED or state.stage not in self.journey.stages:
             if not self.profile.restart_after_conclusion:
                 return self._over(state, vault)
@@ -652,6 +677,30 @@ class _Turn:
             stage=new.stage,
             greeted=True,
             new_contact=first,
+        )
+
+    def _greet_and_answer(
+        self, greeted: TurnOutcome, vault: AliasVault, redacted: str
+    ) -> TurnOutcome:
+        """The greeting, then the start stage's answer to the first message, in one reply.
+        The answer's history follows the greeting (greeting, their message, the answer). Any
+        failure (the model, a blocked or empty reply) leaves the greeting alone, as before."""
+        state = copy.deepcopy(greeted.state)
+        try:
+            o = self._answer(state, vault, redacted, self._base(state))
+        except Exception:  # noqa: BLE001 - AllRateLimited, AIError, anything: greet only
+            return greeted
+        if o.leak_blocked or not o.reply_masked.strip() or o.halt:
+            return greeted
+        masked = f"{greeted.reply_masked}\n\n{o.reply_masked}"
+        return replace(
+            o,
+            reply=f"{greeted.reply}\n\n{o.reply}",
+            reply_masked=masked,
+            stage_before=greeted.stage_before,
+            greeted=True,
+            new_contact=True,
+            answer=o.reply,
         )
 
     def model_opening(

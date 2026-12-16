@@ -166,6 +166,18 @@ class Parse(unittest.TestCase):
         with self.assertRaises(JourneyError):
             j.stage("nowhere")
 
+    def test_greet_answer_defaults_on_and_is_checked(self):
+        self.assertTrue(parse_journey(JOURNEY).greet_answer)
+        off = {**JOURNEY, "greet": {**JOURNEY["greet"], "answer": False}}
+        j = parse_journey(off)
+        self.assertFalse(j.greet_answer)
+        self.assertFalse(j.for_channel("voice").greet_answer)
+        for bad, needle in (({"answer": "yes"}, "greet.answer must be true or false"),
+                            ({"anwser": True}, "unknown keys ['anwser']")):  # fmt: skip
+            with self.assertRaises(JourneyError) as caught:
+                parse_journey({**JOURNEY, "greet": {**JOURNEY["greet"], **bad}})
+            self.assertIn(needle, " | ".join(caught.exception.problems))
+
     def test_every_problem_is_reported(self):
         bad = {
             "format": "rudi-journey@2",

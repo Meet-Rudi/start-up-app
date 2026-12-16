@@ -53,15 +53,7 @@ lists (`edge/escalation.py`), which are conservative on purpose.
 **Later:** a model classifier behind the same `Detector` seam (detected_by "model"), measured
 against the eval sets in `evals/` before it may replace or add to the lists.
 
-## 5. The first message's question (live eval, 2026-12-16)
-
-**Today:** a person's very first message gets the fixed greeting only. "Ik vast tijdens de
-ramadan. Past mijn wandelplan nog?" was answered with the introduction, and the question was
-not answered until they asked again (what they said is still kept in memory).
-
-**Later:** the greeting followed by an answer to a real question in the same first message.
-
-## 6. The call-offer rate in the cockpit (live eval, 2026-12-16)
+## 5. The call-offer rate in the cockpit (live eval, 2026-12-16)
 
 **Today:** get-to-know no longer ends on its opening turn with nothing kept (the skill ignores
 that first `get_to_know_done` once, 2026-12-16). Whether the call was offered is visible per

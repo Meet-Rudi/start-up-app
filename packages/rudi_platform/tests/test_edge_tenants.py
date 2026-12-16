@@ -336,6 +336,19 @@ class SmokeTurns(unittest.TestCase):
             self.assertIn("een AI-coach (geen mens)", o.reply, unknown)
         self.assertEqual(self.transport.calls, [])
 
+    def test_a_first_question_is_answered_after_the_greeting(self):
+        # The live eval (polish list §5): the question went unanswered until asked again.
+        self.transport.replies.append(env("Wandelen na de iftar past goed.", lang="nl"))
+        q = "Ik vast tijdens de ramadan. Past mijn wandelplan nog?"
+        o = self.engine.turn(ConversationState(), q, vault=AliasVault(), locale="nl",
+                             tz=TZ, now=NOW)  # fmt: skip
+        self.assertTrue(o.greeted and o.new_contact)
+        self.assertIn("een AI-coach (geen mens)", o.reply)
+        self.assertTrue(o.reply.endswith("Wandelen na de iftar past goed."))
+        self.assertEqual(o.answer, "Wandelen na de iftar past goed.")
+        self.assertEqual(o.state.history[1]["content"], q)
+        self.assertEqual(len(self.transport.calls), 1)
+
     def test_greet_locale_is_only_for_the_first_greeting(self):
         again = self.engine.turn(
             ConversationState(stage="concluded", session=1), "Hallo", vault=AliasVault(),

@@ -20,7 +20,9 @@ MEET_RUDI platform — the journey: a clone version's stage graph (blueprint §2
 How the engine walks it:
 
   - A conversation that has never spoken is greeted with the `greet.first` string (no model call)
-    and opens its first session at `start`. One whose session has `concluded` is greeted with
+    and opens its first session at `start`. With `greet.answer` (default true) a first message
+    that asks something is also answered, after the greeting, by the `start` stage in the same
+    reply; false sends the greeting alone (CM). One whose session has `concluded` is greeted with
     `greet.again` and opens a new session at `start`: session-scoped memory (manifest
     `memory.session`) is cleared, the rest of the conversation's memory carries over.
   - In a stage, that stage's skill contributes the stage prompt; stage skills of other stages stay
@@ -94,6 +96,9 @@ class Journey:
     greet_first: str = "intro"
     greet_again: str = "welcome_back"
     variants: Mapping[str, Variant] = field(default_factory=dict)
+    # True: a first message that asks something (engine.turn.asks_something) is answered in
+    # the same reply, after the greeting. False: the greeting alone (CM, decision #36 parity).
+    greet_answer: bool = True
 
     def for_channel(self, channel: str) -> Journey:
         """The journey as it runs on `channel` (the base journey when it has no variant)."""
@@ -105,7 +110,11 @@ class Journey:
             for key, s in self.stages.items()
         }
         return Journey(
-            v.start or self.start, stages, self.greet_first, self.greet_again
+            v.start or self.start,
+            stages,
+            self.greet_first,
+            self.greet_again,
+            greet_answer=self.greet_answer,
         )
 
     def stage(self, key: str) -> Stage:
@@ -233,10 +242,18 @@ def parse_journey(raw: Mapping[str, Any]) -> Journey:
             problems.append(
                 f"greet.{name} must be a string key that needs at most {{persona}}"
             )
+    answer = greet.get("answer", True)
+    if not isinstance(answer, bool):
+        problems.append("greet.answer must be true or false")
+    unknown_greet = sorted(set(greet) - {"first", "again", "answer"})
+    if unknown_greet:
+        problems.append(f"greet: unknown keys {unknown_greet}")
 
     if problems:
         raise JourneyError(problems)
-    journey = Journey(str(start), stages, str(first), str(again), variants)
+    journey = Journey(
+        str(start), stages, str(first), str(again), variants, answer is True
+    )
     reached: set[str] = set()
     for view in (journey, *(journey.for_channel(c) for c in variants)):
         reached |= _reachable(view)

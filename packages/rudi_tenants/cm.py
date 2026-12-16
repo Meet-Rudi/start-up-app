@@ -130,7 +130,8 @@ COMPOSITION = {
 JOURNEY = {
     "format": "rudi-journey@1",
     "start": "learn",
-    "greet": {"first": "intro", "again": "welcome_back"},
+    # The greeting alone on a first message, as CM's live engine does (parity).
+    "greet": {"first": "intro", "again": "welcome_back", "answer": False},
     "stages": {
         "learn": {
             "skill": "learn-about-rudi",

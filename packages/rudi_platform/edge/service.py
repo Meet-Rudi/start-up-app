@@ -1069,7 +1069,12 @@ class EdgeService:
         record = self._record_escalation(rt, contact, detection, turn_id, now)
         told, reply = "Rudi's usual reply", o.reply
         if o.greeted and o.new_contact:
-            reply = self._first_message(rt, o.state, locale) or reply
+            # The tenant's first message in place of the clone's greeting; an answer to the
+            # first message (journey greet.answer) stays after it.
+            answer = getattr(o, "answer", "")
+            first = self._first_message(rt, o.state, locale)
+            if first:
+                reply = f"{first}\n\n{answer}" if answer else first
         if eating and reply and not o.greeted:
             reply = self._eating_gate(rt, o, state, reply, lang or locale, contact, guard, now)
             told = REPLY_THEN_LINE[escalation.EATING_RISK]
@@ -1246,11 +1251,12 @@ class EdgeService:
     @staticmethod
     def _first_message(rt: TenantRuntime, state: Any, locale: str) -> str:
         """The tenant's first message in `locale` ({org} filled in) in place of the clone's
-        first greeting, also in the model's copy of the conversation; "" when it has none."""
+        first greeting, also in the model's copy of the conversation (its first entry: an
+        answer to the first message follows it); "" when it has none."""
         text = first_message_for(rt.settings, locale)
         history = getattr(state, "history", None)
-        if text and history and isinstance(history[-1], dict):
-            history[-1]["content"] = text
+        if text and history and isinstance(history[0], dict):
+            history[0]["content"] = text
         return text
 
     def _fixed_reply(

@@ -131,6 +131,56 @@ class Engine(unittest.TestCase):
         self.assertEqual((o.state.stage, o.state.session), ("learn", 1))
         self.assertEqual(self.w.transport.calls, [])
 
+    # --- greet.answer: a first message that asks something is answered after the greeting
+    def answering(self):
+        journey = copy.deepcopy(cm.JOURNEY)
+        journey["greet"]["answer"] = True
+        return self.w.engine(self.w.new_version(journey=journey))
+
+    def first(self, engine, text, **kw):
+        return engine.turn(ConversationState(), text, vault=AliasVault(), locale="en",
+                           now=NOW, **kw)  # fmt: skip
+
+    def test_cm_greets_a_first_question_without_answering_it(self):
+        o = self.first(self.w.engine(), "I fast during Ramadan. Does my walking plan still fit?")
+        self.assertTrue(o.greeted and o.new_contact)
+        self.assertEqual(o.answer, "")
+        self.assertEqual(self.w.transport.calls, [])
+
+    def test_a_first_question_is_answered_after_the_greeting(self):
+        engine = self.answering()
+        self.w.transport.replies.append(env("Walking after iftar works well.",
+                                            want_to_try=False))  # fmt: skip
+        q = "I fast during Ramadan. Does my walking plan still fit?"
+        o = self.first(engine, q)
+        self.assertTrue(o.greeted and o.new_contact)
+        self.assertEqual(o.answer, "Walking after iftar works well.")
+        self.assertIn("I am Rudi", o.reply)
+        self.assertTrue(o.reply.endswith("\n\nWalking after iftar works well."))
+        self.assertEqual(o.stage_before, None)
+        self.assertEqual([e["role"] for e in o.state.history],
+                         ["assistant", "user", "assistant"])  # fmt: skip
+        self.assertIn("I am Rudi", o.state.history[0]["content"])
+        self.assertEqual(o.state.history[1]["content"], q)
+        self.assertEqual(len(self.w.transport.calls), 1)
+
+    def test_a_hello_or_a_turn_note_gets_the_greeting_alone(self):
+        engine = self.answering()
+        for text in ("Hoi", "Hello Rudi!"):
+            o = self.first(engine, text)
+            self.assertEqual((o.greeted, o.answer), (True, ""), text)
+        o = self.first(engine, "I barely eat anything, is that okay?",
+                       context={"escalation": "eating-risk"})  # fmt: skip
+        self.assertEqual((o.greeted, o.answer), (True, ""))
+        self.assertEqual(self.w.transport.calls, [])
+
+    def test_a_failed_answer_leaves_the_greeting(self):
+        engine = self.answering()
+        self.w.transport.replies.extend([RateLimitError("busy")] * 6)
+        o = self.first(engine, "Can you help me walk more after dinner?")
+        self.assertEqual((o.greeted, o.answer), (True, ""))
+        self.assertEqual([e["role"] for e in o.state.history], ["assistant"])
+
     def test_the_objection_gate_stops_before_the_model(self):
         state = in_stage("goal", clarifiers_used=1)
         o = self.w.engine().turn(state, "Wrong number, who is this?", vault=AliasVault(),
