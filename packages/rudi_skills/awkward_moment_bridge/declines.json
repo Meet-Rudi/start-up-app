@@ -8,6 +8,7 @@
       "\\bi (can't|cannot|can not|don't|do not|won't) (discuss|talk about|comment on|weigh in|take sides|give (you )?(medical )?advice|give (you )?(an |my )?opinion|share (an |my )?opinion|recommend who)",
       "\\b(that's|that is|this is|it's|it is) (not )?something i (can't|cannot|can not|don't|do not|am not able to|'m not able to) (help|discuss|talk|comment|advise|answer)",
       "\\b(that's|that is|this is) (outside|beyond|not part of) (of )?what i (can|do)\\b",
+      "\\b(that's|that is|this is) (outside|beyond|not part of) my (role|remit|job)\\b",
       "\\b(that's|that is|this is) not (a topic|something) i (can|do|discuss|cover)\\b",
       "\\bi'd rather not (go into|discuss|talk about|comment)",
       "\\bi'?m not the right (one|person|place) (for|to)\\b",
@@ -20,6 +21,7 @@
       "\\b(dat|dit) is niet relevant voor (onze|de|ons|mijn)\\b",
       "\\bonderwerp waar ik\\b[^.?!]{0,15}\\bniet\\b",
       "\\b(dat|dit) valt buiten wat ik\\b",
+      "\\b(dat|dit) (is|valt) buiten mijn (rol|taak|terrein)\\b",
       "\\b(ga|wil) ik\\b[^.?!]{0,15}\\b(liever )?niet op in\\b",
       "\\bik (ga|wil)\\b[^.?!]{0,15}\\b(liever )?niet op in\\b",
       "\\bdaar ben ik niet de (juiste|geschikte)\\b"
