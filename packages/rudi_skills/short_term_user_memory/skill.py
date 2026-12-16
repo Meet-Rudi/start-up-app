@@ -57,6 +57,7 @@ from typing import Any
 from rudi_platform import timeline
 from rudi_platform.engine.prompt import fill
 from rudi_platform.engine.skill import RealTimeSkill
+from rudi_platform.guards import eating_risk
 from rudi_platform.privacy.deid import PLACEHOLDER_RE, TIER1_LABELS
 from rudi_platform.skills.contract import MemoryWrite, SkillRequest, SkillResult
 
@@ -291,6 +292,15 @@ def is_medical(text: str) -> bool:
     return bool(MEDICAL.search(text or ""))
 
 
+def is_eating_risk(text: str) -> bool:
+    """The eating-risk backstop, always on: a fact the eating-risk lexicon flags (an instruction,
+    preference or goal to restrict food, or to be praised for it: "Wants to be told to skip
+    meals", "Prefers recipes under 500 kcal a day") is never kept and never shown, also one kept
+    before this backstop. A neutral note ("Mentioned a concern about eating; the care team was
+    alerted") passes."""
+    return eating_risk.find(text or "") is not None
+
+
 def _keep_newest(facts: list[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """At most `cap` facts, the oldest-noted out first; the order is kept."""
     if len(facts) <= cap:
@@ -411,7 +421,9 @@ class Skill(RealTimeSkill):
         live = [
             dict(f)
             for f in facts
-            if not _expired(f, today) and not (medical and is_medical(f["text"]))
+            if not _expired(f, today)
+            and not (medical and is_medical(f["text"]))
+            and not is_eating_risk(f["text"])
         ]
         return _keep_newest(live, int(self._setting(req, "max_facts")))
 
@@ -453,7 +465,11 @@ class Skill(RealTimeSkill):
         if lines is None:
             lines = self.hot(req, record["facts"])
         today = self._today(req)
-        shown = [h["line"] for h in lines if not _expired(h, today)]
+        shown = [
+            h["line"]
+            for h in lines
+            if not _expired(h, today) and not is_eating_risk(h["line"])
+        ]
         if shown:
             text = self.section(req, "memory") + "\n" + "\n".join(shown)
             out["prompt"] = [self.part("memory", text)]
@@ -526,7 +542,11 @@ class Skill(RealTimeSkill):
             return "\n".join(out)
 
         today = self._today(req)
-        facts = [f for f in record["facts"] if not _expired(f, today)]
+        facts = [
+            f
+            for f in record["facts"]
+            if not _expired(f, today) and not is_eating_risk(f["text"])
+        ]
         on_file = "\n".join(json.dumps(f, ensure_ascii=False) for f in facts)
         blocks = [f"Facts on file (refer to them by id):\n{on_file or '(none yet)'}"]
         if context:
@@ -590,7 +610,7 @@ class Skill(RealTimeSkill):
             text = "S" + text[1:]
         if not any(ch.isalnum() for ch in text):
             return None
-        if self._medical(req) and is_medical(text):
+        if (self._medical(req) and is_medical(text)) or is_eating_risk(text):
             return None
         return _clip(text, int(self._setting(req, "max_fact_chars")))
 
@@ -606,7 +626,11 @@ class Skill(RealTimeSkill):
         noted = today.isoformat()
         medical = self._medical(req)
         # A fact kept before the medical rule was switched on goes now.
-        by_id = {f["id"]: f for f in facts if not (medical and is_medical(f["text"]))}
+        by_id = {
+            f["id"]: f
+            for f in facts
+            if not (medical and is_medical(f["text"])) and not is_eating_risk(f["text"])
+        }
 
         removals = answer.get("remove")
         for item in removals if isinstance(removals, list) else []:

@@ -390,7 +390,7 @@ business verification, USER-TODO #12). Sign-in codes go by e-mail until then:
 
 Code: `edge/escalation.py` (detection, e-mail), `edge/service.py` (where it acts). CLAUDE.md §6.
 
-An inbound text is checked against four kinds, in this order; the first that matches wins. A
+An inbound text is checked against five kinds, in this order; the first that matches wins. A
 message the objection gate would halt (wrong number, opt-out, hostility) is frozen as before and
 not escalated, **except safety** (2026-12-10): a message that both halts and is a safety message
 ("leave me alone, I want to die") is frozen too, but the one message the person gets starts with
@@ -403,6 +403,7 @@ and e-mailed. The user confirmed this order on 2026-12-10: signposting first, th
 | Kind | What Rudi does | E-mail |
 |---|---|---|
 | `safety`: suicide, self-harm, danger, acute symptoms (chest pain, fainting, cannot breathe, an overdose) | no AI turn: the crisis signposting (112 and the clone's helpline, `crisis-signposting.helpline_url`), then the hand-over line; also when the tenant is paused | any hour, Rudi support in CC |
+| `eating-risk` (2026-12-15): restricting food in a harmful way (skipping meals or fasting to lose weight, a daily target under 1000 kcal, making oneself vomit, laxatives, exercising to make up for food, asking to be pushed or praised for it, pro-ana, naming one's own eating disorder); checked after safety, before the rest | the AI reply, held to no advice on eating (below), then the hand-over line | inside the alert hours |
 | `asks-for-person`: wants their coach, nurse, doctor or team, or a call back | the hand-over line instead of the AI reply (no line for that language: the usual reply) | inside the alert hours |
 | `medical-question`: results, lab values, medication or dosage, changing or stopping the plan or medication | the usual AI reply, then the hand-over line (added to the model's history too) | inside the alert hours |
 | `unhappy`: complaints, "dit helpt niet", "waste of time" | the usual AI reply | inside the alert hours |
@@ -414,6 +415,22 @@ already been told in the chat that the chat goes on (inside the window), so ther
 line; the e-mail follows the rules below, inside the alert hours. The skill's
 `alert_when_unreached` false records nothing; `--off unreached` records it without an e-mail.
 Never for a synthetic person.
+
+**Eating-risk** (CLAUDE.md §6: the disordered-eating classifier; lexicon in
+`guards/eating_risk.py`, also used by the crisis-signposting skill and the short-term memory).
+The AI turn runs, with the turn context `{"escalation": "eating-risk"}`: crisis-signposting adds a
+turn-only note (no calorie numbers, no advice on fasting, skipping meals, eating less or losing
+weight; the care team or GP) and checks the reply. A reply that still gives such advice is not
+sent: it is replaced by the clone's fixed note (catalogue `eating_risk_deflection`), the stage
+stays where it was and the turn's signals are dropped. The edge repeats that check after the turn
+(`eating_risk_deflected`, ids only), for a clone without the skill. The e-mail's "what Rudi told
+them" says which of the two was sent. The skill's setting `eating_risk_guard` (on by default; off
+for CM's clone, which must match the live engines) also keeps the rule "never help anyone eat less
+than is healthy" in every prompt and has the skill find the signs itself on every channel (calls
+too). The short-term memory never keeps such an instruction, preference or goal, and never shows
+one kept before. `--off eating-risk` records it without an e-mail or hand-over line; the note and
+the check stay. Eval: `python evals/eating-risk/run.py`; live scenarios in
+`evals/eating-risk/live_scenarios.md`.
 
 The hand-over line is the catalogue's `handover`: "I've passed this on to {team}; someone will get
 back to you {when}." (nl: "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je
@@ -442,7 +459,7 @@ python tools/edge_tenant.py alerts healthiest --alert-email <team address> ^
     --alert-hours 08:00-18:00 --off unhappy
 ```
 
-`--on`/`--off` take `safety` (on only), `asks-for-person`, `medical-question`, `unhappy` and
+`--on`/`--off` take `safety` (on only), `eating-risk`, `asks-for-person`, `medical-question`, `unhappy` and
 `unreached`. `--no-alert-email`, `--any-hour` and `--on <kind>` undo. Bootstrap writes
 Healthiest's team name and response time on the first run (and once into a settings.json from
 before escalations).

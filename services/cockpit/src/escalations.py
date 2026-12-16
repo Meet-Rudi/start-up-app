@@ -1,7 +1,7 @@
 """
 MEET_RUDI platform cockpit — a tenant's escalations (cockpit.md "Escalations"; edge.md §6).
 
-A tenant's Rudi records an escalation (safety, asks for a person, a medical question, unhappy) in
+A tenant's Rudi records an escalation (safety, an eating concern, asks for a person, a medical question, unhappy) in
 the person's own folder and in the tenant's index (rudi_platform.memory.escalation_index):
 tenants/{slug}/escalations/active.json holds every one not closed yet, and one entry per
 escalation keeps the history. The cockpit
@@ -109,7 +109,7 @@ class Escalations:
         out: dict[str, Any] = {
             **summary(active),
             "active": active,
-            "kinds": list(ALERT_KINDS),  # the four detected kinds and `unreached`
+            "kinds": list(ALERT_KINDS),  # the five detected kinds and `unreached`
             "history": None,
         }
         if history_page:

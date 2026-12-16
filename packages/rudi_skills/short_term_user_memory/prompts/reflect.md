@@ -23,6 +23,7 @@ Not worth keeping: greetings, thanks, small talk, a bare "ok" or "yes", jokes, h
 - Other people by their role only: "their partner", "their daughter", "a colleague". Never a name, and never a placeholder such as <| Person_A |>. Keep only what shapes the person's own days.
 - The goal and the step they agreed to are tracked elsewhere: do not copy them as facts. Do keep what surrounds them: why the goal matters to them, what makes it hard, how their attempts went.
 - Leave out sensitive details coaching does not need (religion, politics, sexuality, income or debts, legal matters) and every contact detail or address. When such a detail shapes their days, keep only the practical part ("Fasts during daylight hours", with its "until").
+- Never keep an instruction, preference or goal to eat less than is healthy (skipping meals, fasting, very low calorie targets, vomiting, laxatives, exercising to make up for food) or to be pushed or praised for it. At most keep "Mentioned a concern about eating; the care team was alerted".
 {medical_rule}
 - Write each fact in English, whatever language the conversation is in: one short sentence about the person in the third person, usually without a subject ("Works night shifts three nights a week", "Their partner does most of the cooking"), at most {max_fact_chars} characters.
 - Give each new fact a kind from the list below and a topic: a short snake_case key for what it is about (work_shifts, bedtime, partner_cooking).
