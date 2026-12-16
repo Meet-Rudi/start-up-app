@@ -110,6 +110,12 @@ SPECS: dict[str, StringSpec] = {
             "helpline, sent instead of an AI reply",
         ),
         StringSpec(
+            "eating_risk_deflection",
+            frozenset({"persona"}),
+            "A reply on a message that raised an eating concern (eating-risk) still held advice "
+            "on eating (calories, fasting, skipping meals, weight loss): sent instead of it",
+        ),
+        StringSpec(
             "handover",
             frozenset({"persona", "team", "when"}),
             "Edge: who follows up and when (tenant settings: escalation.team_name, "
@@ -163,6 +169,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_disclosure": "Just so you know: I'm {persona}, an AI assistant, not a person.",
         "call_stopped_ack": "Sorry for the disturbance. I'll stop here and won't call you again. Someone from our team will look into it. Goodbye.",
         "crisis_signpost": "I'm sorry, this sounds serious, and I'm an AI, not a person who can help with this. If you or someone else is in danger, or you have severe symptoms such as chest pain or trouble breathing, call 112 now. If you're struggling and want to talk to someone, help is there at any hour: {helpline}",
+        "eating_risk_deflection": "Thank you for telling me. How and how much you eat really matters, and this is something to talk through with your care team or your GP: they can help you with it properly. I'm still here for you, and for the steps we're working on together.",
         "handover": "I've passed this on to {team}; someone will get back to you {when}.",
         "get_to_know_time_refused": "Sorry, I can't call at that time. Could you pick one of the times I suggested?",
         "get_to_know_missed_1": "I just tried to call you but couldn't reach you. I'll try again at {time}. 📞",
@@ -187,6 +194,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_disclosure": "Damit du es weißt: Ich bin {persona}, ein KI-Assistent, kein Mensch.",
         "call_stopped_ack": "Entschuldige die Störung. Ich höre hier auf und rufe dich nicht mehr an. Jemand aus unserem Team kümmert sich darum. Auf Wiederhören.",
         "crisis_signpost": "Es tut mir leid, das klingt ernst, und ich bin eine KI, kein Mensch, der dir dabei helfen kann. Wenn du oder jemand anderes in Gefahr ist oder du starke Beschwerden wie Brustschmerzen oder Atemnot hast, ruf jetzt die 112 an. Wenn es dir schlecht geht und du mit jemandem reden möchtest, gibt es rund um die Uhr Hilfe: {helpline}",
+        "eating_risk_deflection": "Danke, dass du mir das erzählst. Wie und wie viel du isst, ist wirklich wichtig, und darüber sprichst du am besten mit deinem Behandlungsteam oder deiner Hausarztpraxis: Dort kann man dir dabei richtig helfen. Ich bin weiter für dich da, auch für die Schritte, an denen wir gemeinsam arbeiten.",
         "handover": "Ich habe das an {team} weitergegeben; jemand meldet sich {when} bei dir.",
         "get_to_know_time_refused": "Zu dieser Zeit kann ich leider nicht anrufen. Kannst du eine der Zeiten wählen, die ich vorgeschlagen habe?",
         "get_to_know_missed_1": "Ich habe gerade versucht, dich anzurufen, dich aber nicht erreicht. Ich versuche es um {time} Uhr noch einmal. 📞",
@@ -211,6 +219,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_disclosure": "Pour que tu le saches : je suis {persona}, un assistant IA, pas une personne.",
         "call_stopped_ack": "Désolé pour le dérangement. Je m'arrête ici et je ne t'appellerai plus. Quelqu'un de notre équipe va s'en occuper. Au revoir.",
         "crisis_signpost": "Je suis désolé, cela semble grave, et je suis une IA, pas une personne qui peut t'aider avec ça. Si toi ou quelqu'un d'autre êtes en danger, ou si tu as des symptômes graves comme une douleur à la poitrine ou du mal à respirer, appelle le 112 maintenant. Si tu traverses un moment difficile et veux parler à quelqu'un, de l'aide est disponible à toute heure : {helpline}",
+        "eating_risk_deflection": "Merci de me l'avoir confié. Ta façon de manger compte vraiment, et c'est quelque chose à aborder avec ton équipe soignante ou ton médecin traitant : ils peuvent t'aider comme il faut. Je reste là pour toi, et pour les étapes sur lesquelles on travaille ensemble.",
         "handover": "J'ai transmis cela à {team} ; quelqu'un te recontactera {when}.",
         "get_to_know_time_refused": "Désolé, je ne peux pas appeler à cette heure-là. Peux-tu choisir l'un des horaires que je t'ai proposés ?",
         "get_to_know_missed_1": "J'ai essayé de t'appeler à l'instant, sans réussir à te joindre. Je réessaie à {time}. 📞",
@@ -235,6 +244,7 @@ PLATFORM_STRINGS: dict[str, dict[str, str]] = {
         "call_disclosure": "Even voor de duidelijkheid: ik ben {persona}, een AI-assistent, geen mens.",
         "call_stopped_ack": "Sorry voor de storing. Ik stop hier en bel je niet meer. Een collega kijkt het na. Dag!",
         "crisis_signpost": "Het spijt me, dit klinkt ernstig, en ik ben een AI, geen mens die je hiermee kan helpen. Ben jij of iemand anders in gevaar, of heb je ernstige klachten zoals pijn op de borst of moeite met ademen? Bel dan nu 112. Zit je het moeilijk en wil je met iemand praten? Er is op elk uur hulp: {helpline}",
+        "eating_risk_deflection": "Dank je dat je dit met me deelt. Hoe en hoeveel je eet is echt belangrijk, en dit bespreek je het best met je zorgteam of je huisarts: zij kunnen je hier goed bij helpen. Ik blijf er voor je, ook voor de stappen waar we samen aan werken.",
         "handover": "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je op.",
         "get_to_know_time_refused": "Op dat tijdstip kan ik helaas niet bellen. Kun je een van de tijden kiezen die ik voorstelde?",
         "get_to_know_missed_1": "Ik probeerde je net te bellen, maar kreeg je niet te pakken. Ik probeer het opnieuw om {time}. 📞",

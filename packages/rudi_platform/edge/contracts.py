@@ -35,8 +35,14 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 PERSON_FIRST, RUDI_FIRST = "person_first", "rudi_first"
 FIRST_CONTACTS = (PERSON_FIRST, RUDI_FIRST)
 # What an inbound message can escalate to the tenant's team (edge/escalation.py), in the order
-# they are checked: safety before everything.
-ESCALATION_KINDS = ("safety", "asks-for-person", "medical-question", "unhappy")
+# they are checked: safety before everything, then an eating concern (guards/eating_risk.py).
+ESCALATION_KINDS = (
+    "safety",
+    "eating-risk",
+    "asks-for-person",
+    "medical-question",
+    "unhappy",
+)
 # What the edge itself puts in front of the team, beside what a message escalates: a booked
 # get-to-know call that did not reach the person after its tries (edge/get_to_know.py).
 UNREACHED = "unreached"

@@ -32,6 +32,9 @@ One inbound message, after routing and the tenant runtime (runtime.py):
     escalations (escalation.py)    after admission, once the objection gate has had its say:
       safety                       no AI turn: crisis signposting + the hand-over line (also
                                    while the tenant is paused: safety is never paused)
+      eating-risk                  the AI turn with a turn note (context {"escalation":
+                                   "eating-risk"}); a reply still holding advice on eating is
+                                   replaced by the fixed deflection; then the hand-over line
       asks-for-person              the hand-over line instead of the AI reply
       medical-question             the AI reply with the hand-over line appended
       unhappy                      the AI reply; an alert only
@@ -83,6 +86,7 @@ from rudi_skills.awkward_moment_bridge import skill as awkward
 
 from .. import naming, timeline
 from ..gateway import AllRateLimited
+from ..guards import eating_risk
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
 from ..journey import CONCLUDED
 from ..memory.state import from_flat, to_flat
@@ -190,6 +194,21 @@ HANDOFF = gtk.HANDOFF  # the voice contact's extra key a get-to-know call's answ
 # Who raised an `unreached` escalation: the edge itself, recorded as "operator" (the column
 # allows lexicon, model or operator; db/migrations/0003).
 UNREACHED_DETECTOR = "operator"
+# Escalations whose AI reply runs and gets the hand-over line appended, and what the alert
+# e-mail says Rudi told them before that line.
+REPLY_THEN_LINE = {
+    escalation.MEDICAL_QUESTION: (
+        "Rudi's usual reply (results, medication and the plan are for the care team)"
+    ),
+    escalation.EATING_RISK: (
+        "Rudi's reply, held to no advice on eating (calories, fasting, skipping meals and "
+        "weight loss are for the care team)"
+    ),
+}
+DEFLECTED_TOLD = (
+    "the fixed note that this is something to talk about with their care team or GP (Rudi's "
+    "reply still held advice on eating and was not sent)"
+)
 
 log = logging.getLogger(__name__)
 Clock = Callable[[], datetime.datetime]
@@ -983,6 +1002,10 @@ class EdgeService:
         extra: dict[str, Any] = {}
         if greet_locale and accepts(rt.engine.turn, "greet_locale"):
             extra["greet_locale"] = greet_locale
+        # An eating concern: the turn note and the reply gate (crisis-signposting) apply.
+        eating = detection is not None and detection.kind == escalation.EATING_RISK
+        if eating and accepts(rt.engine.turn, "context"):
+            extra["context"] = {"escalation": escalation.EATING_RISK}
         # The get-to-know call's times, when it may be offered now (contract C2).
         offered = self._offer_call(job, rt, contact, state, now)
         try:
@@ -1047,17 +1070,19 @@ class EdgeService:
         told, reply = "Rudi's usual reply", o.reply
         if o.greeted and o.new_contact:
             reply = self._first_message(rt, o.state, locale) or reply
-        if record is not None and record.kind == escalation.MEDICAL_QUESTION and reply:
+        if eating and reply and not o.greeted:
+            reply = self._eating_gate(rt, o, state, reply, lang or locale, contact, guard, now)
+            told = REPLY_THEN_LINE[escalation.EATING_RISK]
+            if "eating_risk" in guard or o.leak_reason == escalation.EATING_RISK:
+                told = DEFLECTED_TOLD
+        if record is not None and record.kind in REPLY_THEN_LINE and reply:
             line = self._handover_line(
                 rt, record.kind, lang or locale, contact.persona_key
             )
             if line:
                 reply = f"{reply}\n\n{line}"
                 _append_to_last_reply(o.state, line)
-                told = (
-                    "Rudi's usual reply (results, medication and the plan are for the "
-                    f"care team), then: {line}"
-                )
+                told = f"{told if eating else REPLY_THEN_LINE[record.kind]}, then: {line}"
         # A time booked or turned down for the get-to-know call (contract C3).
         refused = self._call_signals(job, rt, contact, o, offered, now)
         if refused:
@@ -1074,7 +1099,8 @@ class EdgeService:
             contact,
             self._out_message(contact, reply, now, turn_id, sent, author="clone"),
         )
-        outcome = "blocked" if o.leak_blocked else ("replied" if reply else "skipped")
+        blocked = o.leak_blocked or "eating_risk" in guard
+        outcome = "blocked" if blocked else ("replied" if reply else "skipped")
         rt.records.add_turn(
             contact,
             self._turn_record(
@@ -1368,6 +1394,38 @@ class EdgeService:
         if not e.is_on(kind) or not team or not when:
             return ""
         return rt.text("handover", locale, persona_key, team=team, when=when)
+
+    def _eating_gate(
+        self,
+        rt: TenantRuntime,
+        o: Any,
+        before: Any,
+        reply: str,
+        locale: str,
+        contact: Contact,
+        guard: dict[str, Any],
+        now: datetime.datetime,
+    ) -> str:
+        """The edge's own reply gate on an eating-risk turn (CLAUDE.md §6.4), after the
+        engine's (crisis-signposting.on_reply), so a clone composed without that skill is held
+        to it too: a reply that still holds advice-like content is not sent. The clone's
+        `eating_risk_deflection` replaces it, and the turn counts as blocked: the conversation
+        stays where it was (stage, memory, no promise) with this exchange in its history, the
+        deflection as Rudi's line. Labels only in the log."""
+        if eating_risk.advice_like(reply) is None:
+            return reply
+        fixed = rt.text("eating_risk_deflection", locale, contact.persona_key)
+        stamp = timeline.stamp(now)
+        kept = before.copy()
+        kept.history = [
+            *kept.history,
+            {"role": "user", "content": o.masked_inbound, "at": stamp},
+            {"role": "assistant", "content": fixed, "at": stamp},
+        ]
+        o.state, o.stage, o.signals, o.reply_masked = kept, o.stage_before, {}, fixed
+        guard["eating_risk"] = "deflected"
+        log_event(log, "eating_risk_deflected", tenant=rt.slug, user=contact.user_id)
+        return fixed
 
     def _safety(
         self,

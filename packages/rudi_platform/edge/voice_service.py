@@ -126,6 +126,7 @@ from .runtime import (
     connect_database,
 )
 from .service import (
+    REPLY_THEN_LINE,
     SIMULATED_HANDLE,
     SIMULATED_PREFIXES,
     accepts,
@@ -1967,7 +1968,15 @@ class VoiceService:
             now=now,
             persona_key=voice.persona_key,
             end_user=call.user_id,
-            context=self._context(brief, vault, engine, elapsed),
+            context={
+                **self._context(brief, vault, engine, elapsed),
+                # As on WhatsApp: crisis-signposting holds this turn to no advice on eating.
+                **(
+                    {"escalation": escalation.EATING_RISK}
+                    if detection is not None and detection.kind == escalation.EATING_RISK
+                    else {}
+                ),
+            },
         )
         filler, error = "", None
         o: Any = None
@@ -2024,15 +2033,13 @@ class VoiceService:
                 spoken = trimmed
                 _drop_reintroduction_from_last_reply(o.state, persona)
                 guard["reintroduction"] = "dropped"
-        if record is not None and record.kind == escalation.MEDICAL_QUESTION and spoken:
+        handover_kinds = (escalation.MEDICAL_QUESTION, escalation.EATING_RISK)
+        if record is not None and record.kind in handover_kinds and spoken:
             line = self._handover_line(rt, record.kind, language, voice.persona_key)
             if line:
                 spoken = f"{spoken} {line}"
                 _append_to_last_reply(o.state, line)
-                told = (
-                    "Rudi's usual reply on the call (results, medication and the plan are for "
-                    f"the care team), then: {line}"
-                )
+                told = f"{REPLY_THEN_LINE[record.kind]} on the call, then: {line}"
         if seq == 1 and spoken and not opening_disclosed and not mentions_ai(spoken):
             disclosure = rt.text("call_disclosure", language, voice.persona_key)
             spoken = f"{disclosure} {spoken}"

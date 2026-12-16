@@ -1,10 +1,10 @@
 {
   "format": "rudi-skill@1",
   "slug": "crisis-signposting",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "kind": "real_time",
   "name": "Crisis signposting",
-  "summary": "On self-harm or crisis signals, stops coaching and shares a helpline.",
+  "summary": "On self-harm or crisis signals, stops coaching and shares a helpline. Never helps anyone restrict food; on a message that raises an eating concern, holds back eating advice and points to the care team.",
   "channels": [
     "whatsapp",
     "voice",
@@ -15,10 +15,23 @@
     "telegram"
   ],
   "hooks": [
-    "contribute"
+    "contribute",
+    "on_reply"
   ],
   "prompt_sections": {
     "rule": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "eating_rule": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "eating_note": {
       "overridable": false,
       "locales": [
         "*"
@@ -29,6 +42,11 @@
     "helpline_url": {
       "type": "str",
       "default": "https://findahelpline.com",
+      "overridable": true
+    },
+    "eating_risk_guard": {
+      "type": "bool",
+      "default": true,
       "overridable": true
     }
   }

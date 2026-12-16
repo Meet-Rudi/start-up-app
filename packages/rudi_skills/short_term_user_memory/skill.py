@@ -73,6 +73,7 @@ from typing import Any
 from rudi_platform import timeline
 from rudi_platform.engine.prompt import fill
 from rudi_platform.engine.skill import RealTimeSkill
+from rudi_platform.guards import eating_risk
 from rudi_platform.privacy.deid import PLACEHOLDER_RE, TIER1_LABELS
 from rudi_platform.skills.contract import MemoryWrite, SkillRequest, SkillResult
 
@@ -364,6 +365,15 @@ def is_money(text: str) -> bool:
     return bool(MONEY.search(text or ""))
 
 
+def is_eating_risk(text: str) -> bool:
+    """The eating-risk backstop, always on: a fact the eating-risk lexicon flags (an instruction,
+    preference or goal to restrict food, or to be praised for it: "Wants to be told to skip
+    meals", "Prefers recipes under 500 kcal a day") is never kept and never shown, also one kept
+    before this backstop. A neutral note ("Mentioned a concern about eating; the care team was
+    alerted") passes."""
+    return eating_risk.find(text or "") is not None
+
+
 def _keep(
     facts: list[dict[str, Any]], cap: int, priority: Sequence[str]
 ) -> list[dict[str, Any]]:
@@ -509,7 +519,10 @@ class Skill(RealTimeSkill):
         return bool(self._setting(req, "exclude_money"))
 
     def _allowed(self, req: SkillRequest, text: str) -> bool:
-        """Whether a fact (or a hot line) passes the backstops that are switched on."""
+        """Whether a fact (or a hot line) passes the backstops: eating-risk always, medical and
+        money when switched on."""
+        if is_eating_risk(text):
+            return False
         if self._medical(req) and is_medical(text):
             return False
         return not (self._money(req) and is_money(text))
