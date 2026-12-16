@@ -25,7 +25,8 @@ voices), and both must say yes before a call is offered. Two records carry it:
          "booked_at", "updated_at", "handled": [attempt names the WhatsApp edge followed up]}
 
 `call_options` (contract C2): quarter-hour starts at least 15 minutes from now, inside the
-tenant's call window and days, each leaving room for the whole call. Starts whose call ends
+tenant's call window, on a day that is both a call day (voice.json `days`) and one of the
+tenant's outreach days (settings `cadence.days`), each leaving room for the whole call. Starts whose call ends
 before the 24-hour window closes (last inbound + 24 h − 15 min) come first; when none do, the
 next call days' starts with within_window false. Ranges list the first and last start of each
 run (both included); `suggest` holds up to three starts spread over them. Times are local to the
@@ -186,18 +187,20 @@ def starts(
     tz: str,
     minutes: int,
     *,
-    days: int = HORIZON_DAYS,
+    horizon: int = HORIZON_DAYS,
+    days: Sequence[str] | None = None,
 ) -> list[datetime.datetime]:
-    """Every quarter-hour start at or after `after` (aware), on the tenant's call days, inside
-    the call window with room for a whole call of `minutes`; local times, oldest first."""
+    """Every quarter-hour start at or after `after` (aware), on the tenant's call days (and,
+    given, its outreach `days`: settings cadence.days), inside the call window with room for a
+    whole call of `minutes`; local times, oldest first."""
     zone = timeline.zone(tz)
     length = minutes
     first = _ceil_quarter(after.astimezone(zone))
     opens, closes = minutes_of(vs.window[0]), minutes_of(vs.window[1])
     out: list[datetime.datetime] = []
-    for offset in range(days):
+    for offset in range(horizon):
         day = first.date() + datetime.timedelta(days=offset)
-        if DAYS[day.weekday()] not in vs.days:
+        if not call_day(day, vs, days):
             continue
         minute = opens + (-opens) % QUARTER
         while minute + length <= closes:
@@ -208,6 +211,15 @@ def starts(
                 out.append(at)
             minute += QUARTER
     return out
+
+
+def call_day(
+    day: datetime.date, vs: VoiceSettings, days: Sequence[str] | None = None
+) -> bool:
+    """A day a get-to-know call may happen: a call day of voice.json and, given, one of the
+    tenant's outreach days (cadence.days)."""
+    name = DAYS[day.weekday()]
+    return name in vs.days and (days is None or name in days)
 
 
 def _runs(chosen: Sequence[datetime.datetime]) -> list[tuple[datetime.datetime, datetime.datetime]]:
@@ -246,12 +258,14 @@ def call_options(
     policy: CallPolicy,
     tz: str,
     last_inbound: datetime.datetime | None,
+    *,
+    days: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """The times a get-to-know call may be booked for (contract C2), or None when the call
     window has no start at all in the next two weeks. With prefer_within_window off, the next
     call days' starts are offered as they come (within_window: all of them fit the window)."""
     length = datetime.timedelta(minutes=policy.call_minutes)
-    every = starts(now + LEAD, vs, tz, policy.call_minutes)
+    every = starts(now + LEAD, vs, tz, policy.call_minutes, days=days)
     if not every:
         return None
     deadline = (last_inbound or now) + WINDOW - WINDOW_MARGIN
@@ -325,13 +339,15 @@ def retry_at(
     policy: CallPolicy,
     tz: str,
     now: datetime.datetime,
+    *,
+    days: Sequence[str] | None = None,
 ) -> datetime.datetime | None:
     """The next try after `failed`: retry_after_minutes after it was placed (never before now),
     if that is still inside the call window, else the next allowed start. None when the window
     has no start in the next two weeks."""
     placed = timeline.parse(failed.created_at) or now
     after = max(placed + datetime.timedelta(minutes=policy.retry_after_minutes), now)
-    found = starts(after, vs, tz, policy.call_minutes)
+    found = starts(after, vs, tz, policy.call_minutes, days=days)
     return found[0] if found else None
 
 
@@ -395,7 +411,7 @@ def decide(
         return CallDecision(False, "not_yet", kind=GET_TO_KNOW)
     tz = whatsapp.timezone or settings.timezone
     local = local_time(now, tz)
-    if DAYS[local.weekday()] not in v.days or not may_start(
+    if not call_day(local.date(), v, settings.cadence.days) or not may_start(
         local, v, policy.call_minutes
     ):
         return CallDecision(False, "outside_window", kind=GET_TO_KNOW)
@@ -416,6 +432,8 @@ def after_try(
     policy: CallPolicy,
     tz: str,
     now: datetime.datetime,
+    *,
+    days: Sequence[str] | None = None,
 ) -> dict[str, Any] | None:
     """The booking once `attempt` (one of its tries) is over, or None when it is not this
     booking's current try (already moved on). Connected: done. Otherwise the next try, or
@@ -427,7 +445,7 @@ def after_try(
         out["status"] = DONE
         return out
     tries = int(booking.get("tries") or 0)
-    nxt = retry_at(attempt, vs, policy, tz, now) if tries < policy.call_tries else None
+    nxt = retry_at(attempt, vs, policy, tz, now, days=days) if tries < policy.call_tries else None
     if nxt is None:
         out["status"] = UNREACHED
         return out
@@ -515,6 +533,7 @@ __all__ = [
     "CallPolicy",
     "after_try",
     "booking_of",
+    "call_day",
     "call_event",
     "call_of",
     "call_options",
