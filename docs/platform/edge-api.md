@@ -143,6 +143,8 @@ issuer** for synthetic tenants only:
 First run, 2026-12-16: canned greeting 200 in 2.5 s (cold start), a duplicate `client_ref` 200
 `duplicate` in 0.1 s, the web folder and memory.json written as §3 says. One model turn took
 20.9 s; its timings were not logged (fixed: api_service logs under `rudi_platform.edge`).
+Second run (layer 31): the model turns took 6.1–8.9 s in the turn (`latency_ms`,
+ovh-gpt-oss-120b at the default effort), 6.5–9.6 s at the client; the hot memory read 10–23 ms.
 
 ## 7. Deployment
 
@@ -162,8 +164,8 @@ Code: `packages/rudi_platform/edge/api_auth.py` (the token), `api_store.py` (the
   web nothing is sent unasked (no check-ins in v1). The turn needs to know its channel has no
   follow-up (a channel capability for the prompts), or the web needs its follow-up. A prompt
   change, so it goes through the evals.
-- The model turn's latency on the web (20.9 s on the first run, against 2–5 s on WhatsApp):
-  measure with the web_inbound timings before changing anything.
+- The model turn's latency on the web: 6–9 s on the second run, against 2–5 s on WhatsApp for
+  Healthiest. Nothing is changed until the user decides.
 - The 202 + webhook path and per-clone API keys for server-to-server clients.
 - The PlanetScale mirror of web conversations; the cockpit's view of them.
 - Rate limits per person (today: the Lambda's own limits and the model cascade's).
