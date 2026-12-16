@@ -1,0 +1,95 @@
+{
+  "format": "rudi-bridge-phrases@1",
+  "phrases": {
+    "bridge": {
+      "en": [
+        "Shall we leave that there and talk about something else?",
+        "Shall we set that aside and move on to something else?",
+        "How about we leave that one and talk about something else?",
+        "Shall we put that to one side and pick another topic?",
+        "Would it be okay to leave that there and talk about something else?",
+        "Shall we let that one rest and talk about something else?",
+        "Maybe we leave that be for now and talk about something else?",
+        "Shall we park that and turn to something else?",
+        "Shall we move on from that and talk about something else?",
+        "Can we leave that there and talk about something else for a bit?",
+        "Shall we leave that topic and carry on with something else?",
+        "Is it all right if we leave that and talk about something else?"
+      ],
+      "nl": [
+        "Zullen we dat even laten rusten en over iets anders praten?",
+        "Zullen we dat laten voor wat het is en het over iets anders hebben?",
+        "Wat denk je, laten we dat even liggen en praten we over iets anders?",
+        "Zullen we dat even parkeren en naar iets anders gaan?",
+        "Is het goed als we dat laten rusten en over iets anders praten?",
+        "Zullen we dat even opzijzetten en het over iets anders hebben?",
+        "Laten we dat misschien even laten en over iets anders praten?",
+        "Zullen we dat onderwerp even loslaten en verdergaan met iets anders?",
+        "Mag ik voorstellen dat we dat even laten en over iets anders praten?",
+        "Zullen we het daar even bij laten en over iets anders praten?",
+        "Zullen we dat even achter ons laten en over iets anders praten?",
+        "Vind je het goed als we het even over iets anders hebben?"
+      ]
+    },
+    "closing_call": {
+      "en": [
+        "I'll let you sleep on it. I'm here for you on WhatsApp, any time you like. Take care.",
+        "Let's leave it here so you can think it over. You can reach me on WhatsApp whenever you want. Bye for now.",
+        "I'll give you some time to reflect. Just send me a WhatsApp message whenever you like; I'm here for you. Take care.",
+        "Maybe it's good to sleep on it. I'm always there for you on WhatsApp. Speak soon.",
+        "I'll let you mull it over. Write to me on WhatsApp any time; I'm here for you. Goodbye for now.",
+        "Let's give it some rest for now. You can message me on WhatsApp whenever you're ready. Take care.",
+        "I'll leave you to think about it. I'm here on WhatsApp whenever you need me. Bye for now.",
+        "Perhaps some time to think will help. You can reach me on WhatsApp any time. Take care.",
+        "I'll let you reflect on it for now. Send me a message on WhatsApp whenever it suits you. Speak soon.",
+        "Let's pause here so you can think it through. I'm on WhatsApp for you any time. Take care.",
+        "I'll give you room to think it over. You can always reach me on WhatsApp. Goodbye for now.",
+        "Let's leave it there for today. I'm here for you on WhatsApp whenever you want to talk. Take care."
+      ],
+      "nl": [
+        "Ik laat je er even over nadenken. Je kan me altijd bereiken via WhatsApp. Tot later!",
+        "Laten we het hier even laten, dan kan je er rustig over nadenken. Stuur me gerust een WhatsApp-bericht wanneer je wil. Tot ziens.",
+        "Misschien is het goed om er een nachtje over te slapen. Ik ben er voor je op WhatsApp, wanneer je maar wil. Dag!",
+        "Ik geef je even de tijd om erover na te denken. Je kan me altijd een berichtje sturen op WhatsApp. Tot later.",
+        "Laat het gerust even bezinken. Ik ben er voor je via WhatsApp, wanneer je maar wil. Hou je goed.",
+        "Ik laat je er rustig over nadenken. Via WhatsApp kan je me altijd bereiken. Tot snel.",
+        "Laten we het hier even bij laten. Je kan me altijd schrijven op WhatsApp; ik ben er voor je. Dag!",
+        "Slaap er gerust een nachtje over. Ik ben er voor je op WhatsApp, wanneer het jou past. Tot ziens.",
+        "Ik geef je even wat ruimte om na te denken. Stuur me een WhatsApp-bericht wanneer je wil. Hou je goed.",
+        "Laten we hier even pauzeren, dan kan je er rustig over nadenken. Je vindt me altijd op WhatsApp. Tot later.",
+        "Ik laat het even bij jou. Je kan me altijd bereiken via WhatsApp. Tot snel!",
+        "Neem gerust je tijd om erover na te denken. Ik ben er voor je op WhatsApp. Dag, tot later."
+      ]
+    },
+    "closing_chat": {
+      "en": [
+        "No rush at all. Let it rest for now; I'm here whenever you want to talk.",
+        "Take all the time you need to think it over. I'm right here whenever you'd like to pick things up.",
+        "Maybe it helps to sleep on it. Just write to me whenever you're ready; I'm here for you.",
+        "No pressure. Whenever you feel like talking again, just send me a message.",
+        "Let it settle for a while. I'm here for you whenever you want to continue.",
+        "Feel free to think it over in your own time. A message is all it takes, whenever you like.",
+        "We can leave it there for now. I'm here whenever you want to talk again.",
+        "Take your time. Whenever you're ready, just drop me a message; I'm here for you.",
+        "It's fine to let it rest for a bit. Write to me any time; I'll be here.",
+        "No hurry. When it suits you, just send me a message and we'll go on from there.",
+        "Give it some time if you need to. I'm here for you whenever you'd like to talk.",
+        "Let's leave it for now. You can message me any time; I'm always glad to hear from you."
+      ],
+      "nl": [
+        "Geen haast. Laat het gerust even rusten; ik ben er wanneer je wil praten.",
+        "Neem gerust de tijd om erover na te denken. Ik ben er wanneer je verder wil.",
+        "Misschien helpt het om er een nachtje over te slapen. Stuur me een berichtje wanneer je er klaar voor bent; ik ben er voor je.",
+        "Geen druk. Wanneer je weer wil praten, stuur me gewoon een berichtje.",
+        "Laat het gerust even bezinken. Ik ben er voor je wanneer je verder wil.",
+        "Denk er rustig over na, op je eigen tempo. Een berichtje volstaat, wanneer je maar wil.",
+        "We laten het hier even bij. Ik ben er wanneer je weer wil praten.",
+        "Neem je tijd. Wanneer je er klaar voor bent, stuur me gewoon een bericht; ik ben er voor je.",
+        "Het is helemaal oké om het even te laten rusten. Schrijf me wanneer je wil; ik ben er.",
+        "Geen haast. Stuur me een berichtje wanneer het jou past, dan gaan we van daar verder.",
+        "Geef het gerust wat tijd. Ik ben er voor je wanneer je wil praten.",
+        "Laten we het hier even laten. Je kan me altijd een berichtje sturen; ik hoor graag van je."
+      ]
+    }
+  }
+}

@@ -39,6 +39,12 @@ One call, as CM's (services/call/src/ws.py) with the tenant's clone:
               escalated whose reply is not ready filler_after_ms after the utterance arrived
               gets a short phrase first (never twice in a call, not on consecutive turns), and a
               long reply goes out sentence by sentence. Without the skill: one frame, as before.
+      bridge  with the clone's awkward-moment-bridge skill: a medical question or a reply the
+              model declined (signal "refused") that does not end the call gets a catalogued
+              bridge line after the reply (and the hand-over line), its own last frame. The
+              relay invocation that said it then watches the silence (polling the call's
+              progress); unanswered after Rudi's words and call_silence_s: a catalogued
+              closing line, hang up (end reason bridge-silence). Never on a crisis turn
       timing  every opening and turn reports its steps to Rudi's first word (TurnReport.timing,
               and the call_opened / call_turn log lines): route, load, detect, model, gateway,
               phrase, first text, post, save
@@ -240,6 +246,21 @@ WARM_QUERY = "warm"
 WARM_TIMEOUT_S = 3.0
 # The late-reply phrases said on one call (call progress "fillers_used"), so none repeats.
 MAX_FILLERS_KEPT = 40
+# The awkward-moment bridge (rudi_skills.awkward_moment_bridge) on a call: the bridge lines said
+# on one call (call progress "bridge_lines"), so none repeats; the silence after a bridge is
+# watched by the relay invocation that said it, polling the call's progress every
+# BRIDGE_POLL_S; Rudi's own words are reckoned to take BRIDGE_WORDS_PER_S (about 160 a minute,
+# at most BRIDGE_SPEECH_MAX_S) before the silence starts. The whole invocation stays inside
+# RELAY_BUDGET_S from the frame's arrival: API Gateway's WebSocket integration gives up at 29 s
+# (and then writes an error frame to the socket), so a wait that does not fit is not begun.
+MAX_BRIDGE_LINES_KEPT = 20
+BRIDGE_POLL_S = 0.5
+BRIDGE_WORDS_PER_S = 2.7
+BRIDGE_SPEECH_MAX_S = 20.0
+RELAY_BUDGET_S = 27.0
+# The end reason of a call closed after a bridge went unanswered.
+BRIDGE_END = "bridge-silence"
+BRIDGE_PENDING, BRIDGE_CLOSING = "pending", "closing"
 # One opening's or turn's steps (_Timing): ms, numbers only.
 TIMING_FIELDS = (
     "route_ms",  # relay(): the route and the socket's link lookups (relay path only)
@@ -416,6 +437,60 @@ def _pacing(rt: TenantRuntime) -> PacingPlan | None:
                   error=type(e).__name__)  # fmt: skip
         return None
     return (pacing_skill, settings) if getattr(settings, "present", False) else None
+
+
+# The awkward-moment-bridge skill's module, and the clone's settings of it.
+BridgePlan = tuple[ModuleType, Any]
+
+
+def _bridge(rt: TenantRuntime) -> BridgePlan | None:
+    """The awkward-moment-bridge skill (rudi_skills.awkward_moment_bridge) with the clone's
+    settings of it, or None when the clone does not compose it: then a declined or awkward turn
+    is spoken as before (no bridge line, no closing)."""
+    try:
+        from rudi_skills.awkward_moment_bridge import skill as bridge_skill
+    except ImportError:
+        return None
+    try:
+        settings = bridge_skill.bridge_of(rt.clone)
+    except Exception as e:  # noqa: BLE001 - settings it cannot read: no bridge
+        log_event(log, "call_bridge_unreadable", level=logging.WARNING, tenant=rt.slug,
+                  error=type(e).__name__)  # fmt: skip
+        return None
+    return (bridge_skill, settings) if getattr(settings, "present", False) else None
+
+
+def _speech_s(*texts: str) -> float:
+    """About how long Twilio takes to say `texts` (BRIDGE_WORDS_PER_S, at most
+    BRIDGE_SPEECH_MAX_S), in seconds."""
+    words = sum(len(t.split()) for t in texts if t)
+    return round(min(words / BRIDGE_WORDS_PER_S, BRIDGE_SPEECH_MAX_S), 1)
+
+
+def _bridge_lines(progress: Mapping[str, Any]) -> list[str]:
+    """The bridge lines said on this call (call progress "bridge_lines")."""
+    return [x for x in progress.get("bridge_lines") or [] if isinstance(x, str)]
+
+
+def _pending_bridge(
+    contact: Contact | None, name: str, turn: int | None = None
+) -> dict[str, Any] | None:
+    """The call's bridge still waiting for an answer (call progress "bridge": said on turn
+    `turn`, no turn since), or None: the call is over, they spoke, or it is being closed."""
+    progress = (contact.extra.get("call") if contact is not None else None) or {}
+    pending = progress.get("bridge")
+    if progress.get("attempt") != name or not isinstance(pending, Mapping):
+        return None
+    said_on = pending.get("turn")
+    if (
+        pending.get("state") != BRIDGE_PENDING
+        or not isinstance(said_on, int)
+        or isinstance(said_on, bool)
+        or progress.get("turns") != said_on
+        or (turn is not None and said_on != turn)
+    ):
+        return None
+    return dict(pending)
 
 
 def _with_params(endpoint: Any, extra: Mapping[str, Any] | None) -> Any:
@@ -665,7 +740,7 @@ class TurnReport:
     """What one opening or turn came to (simulate_call returns these). `spoken` is never
     logged."""
 
-    kind: str  # opening | turn | voicemail | dropped
+    kind: str  # opening | turn | closing | voicemail | dropped
     # replied | blocked | failed | halted | escalated | handover | ended
     outcome: str = ""
     spoken: str = ""
@@ -680,6 +755,10 @@ class TurnReport:
     timing: dict[str, int | None] = field(default_factory=dict)
     # The late-reply phrase said before the reply ("" none). simulate_call shows it; never logged.
     filler: str = ""
+    # The awkward-moment bridge said after the reply ("" none), its own last frame; a
+    # "closing" report's `spoken` is the closing line said when the bridge went unanswered.
+    # simulate_call shows them; never logged.
+    bridge: str = ""
 
 
 @dataclass
@@ -1819,6 +1898,14 @@ class VoiceService:
         if progress.get("opening") != "done":
             log_event(log, "prompt_before_opening", tenant=rt.slug, user=call.user_id)
             return timing.report(TurnReport("dropped"))
+        bridge_said = progress.get("bridge")
+        if isinstance(bridge_said, Mapping):
+            if bridge_said.get("state") == BRIDGE_CLOSING:
+                return timing.report(TurnReport("dropped"))  # the call is being closed
+            # They answered a bridge: the relay invocation that said it stops waiting now,
+            # not when this turn is saved (the model may take longer than the silence).
+            voice = self._bridge_answered(call, "prompt") or voice
+            progress = voice.extra.get("call") or {}
         now = self.clock()
         config = dict(progress.get("config") or {})
         language = str(config.get("language") or rt.settings.default_locale)
@@ -1958,12 +2045,20 @@ class VoiceService:
         ending = "engine-ended" if (o.ended or farewell) else ""
         if not spoken and not ending:
             spoken = rt.text("call_lost_thread", language, voice.persona_key)
+        # A declined or awkward turn the call goes on from: a bridge line after the reply.
+        bridge_line = (
+            ""
+            if ending or not o.reply
+            else self._bridge_line(rt, progress, kind, o.signals, language)
+        )
+        if bridge_line:
+            _append_to_last_reply(o.state, bridge_line)
         if filler:
             # Said before the reply: the model's own copy of it starts with the phrase too.
             _prepend_to_last_reply(o.state, filler)
         sent, frames = False, 0
         if spoken:
-            sent, frames = self._speak(call, spoken, pacing)
+            sent, frames = self._speak(call, spoken, pacing, tail=bridge_line)
         elif filler:
             # The phrase left the talk cycle open and nothing follows: close it, then hang up.
             call.relay.send(call.connection_id, say("", last=True))
@@ -1978,9 +2073,15 @@ class VoiceService:
             stamp = timeline.stamp(now)
             said.append({"role": "user", "content": o.masked_inbound, "at": stamp})
             if o.reply_masked:
-                said.append(
-                    {"role": "assistant", "content": o.reply_masked, "at": stamp}
-                )
+                content = " ".join(p for p in (o.reply_masked, bridge_line) if p)
+                said.append({"role": "assistant", "content": content, "at": stamp})
+        # Said: the silence after it is watched (relay(): _bridge_silence).
+        bridge_pending = (
+            {"turn": seq, "at": iso(now), "state": BRIDGE_PENDING,
+             "speech_s": _speech_s(spoken, bridge_line)}
+            if bridge_line and sent
+            else None
+        )  # fmt: skip
 
         def after(contact: Contact) -> None:
             progress = dict(contact.extra.get("call") or {})
@@ -1992,6 +2093,12 @@ class VoiceService:
                 progress["said"] = gathered[-memory_jobs.MAX_ENTRIES :]
             if filler:
                 _remember_filler(progress, filler, seq)
+            progress.pop("bridge", None)
+            if bridge_line:
+                lines = [*_bridge_lines(progress), bridge_line]
+                progress["bridge_lines"] = lines[-MAX_BRIDGE_LINES_KEPT:]
+            if bridge_pending is not None:
+                progress["bridge"] = dict(bridge_pending)
             contact.extra["call"] = progress
             contact.state = to_flat(o.state, schema)
             contact.vault = o.vault.to_dict()
@@ -2007,7 +2114,8 @@ class VoiceService:
         records.add_message(
             voice, self._message(voice, "in", "end_user", heard, now, turn_id, True)
         )
-        told_text = " ".join(p for p in (filler, spoken) if p)  # what the person heard
+        # What the person heard.
+        told_text = " ".join(p for p in (filler, spoken, bridge_line) if p)
         if told_text:
             records.add_message(
                 voice,
@@ -2035,6 +2143,7 @@ class VoiceService:
         log_event(log, "call_turn", tenant=rt.slug, user=call.user_id, seq=seq, model=model,
                   ms=latency, stage=o.stage, outcome=outcome, ending=ending or None,
                   escalation=record.kind if record else None,
+                  bridge=True if bridge_line else None,
                   conn=connection_hash(call.connection_id)[:12], **timing.fields(),
                   **{f"guard_{k}": v for k, v in guard.items()})  # fmt: skip
         if ending:
@@ -2042,7 +2151,7 @@ class VoiceService:
         self._alert_escalation(rt, voice, record, told, now)
         return timing.report(
             TurnReport("turn", outcome, spoken, o.stage or "", model, latency,
-                       bool(ending), ending, kind, filler=filler)
+                       bool(ending), ending, kind, filler=filler, bridge=bridge_line)
         )  # fmt: skip
 
     @staticmethod
@@ -2105,12 +2214,13 @@ class VoiceService:
         return phrase if sent else ""
 
     def _speak(
-        self, call: _Call, text: str, pacing: PacingPlan | None
+        self, call: _Call, text: str, pacing: PacingPlan | None, *, tail: str = ""
     ) -> tuple[bool, int]:
         """Say a reply: one frame; with the clone's call-pacing (sentence_chunks), a reply
         longer than max_words sentence by sentence (the skill's chunks), so Twilio starts on
-        the first while the rest follow. Only the last frame closes the talk cycle. Stops at a
-        frame the socket refused (they hung up). Returns (first frame sent, frames sent)."""
+        the first while the rest follow. `tail` (the awkward-moment bridge) goes after it as a
+        frame of its own. Only the last frame closes the talk cycle. Stops at a frame the
+        socket refused (they hung up). Returns (first frame sent, frames sent)."""
         parts = [text]
         if pacing is not None and getattr(pacing[1], "sentence_chunks", False):
             try:
@@ -2120,6 +2230,8 @@ class VoiceService:
                 log_event(log, "call_chunks_failed", level=logging.WARNING,
                           tenant=call.rt.slug, error=type(e).__name__)  # fmt: skip
                 parts = [text]
+        if tail:
+            parts = [*parts, tail]
         first = False
         for n, part in enumerate(parts, start=1):
             sent = call.relay.send(call.connection_id, say(part, last=n == len(parts)))
@@ -2128,6 +2240,155 @@ class VoiceService:
             if not sent:
                 return first, n
         return first, len(parts)
+
+    # ----------------------------------------------------------- the awkward-moment bridge
+    @staticmethod
+    def _bridge_line(
+        rt: TenantRuntime,
+        progress: Mapping[str, Any],
+        kind: str,
+        signals: Mapping[str, Any] | None,
+        language: str,
+    ) -> str:
+        """The bridge line for this turn: the clone composes awkward-moment-bridge and the
+        turn's escalation kind or the model's `refused` signal triggers it (never a crisis: the
+        skill's triggered). A line from the skill's catalogue, none said before on this call;
+        "" when no bridge. Never raises."""
+        plan = _bridge(rt)
+        if plan is None:
+            return ""
+        bridge_skill, settings = plan
+        try:
+            if not bridge_skill.triggered(settings, kind or None, signals):
+                return ""
+            used = _bridge_lines(progress)
+            picked = bridge_skill.pick(bridge_skill.BRIDGE, language, used)
+            return str(picked or "").strip()
+        except Exception as e:  # noqa: BLE001 - no bridge rather than no turn
+            log_event(log, "call_bridge_failed", level=logging.WARNING, tenant=rt.slug,
+                      error=type(e).__name__)  # fmt: skip
+            return ""
+
+    def _bridge_answered(self, call: _Call, via: str) -> Contact | None:
+        """They spoke (a prompt, or an interrupt) while a bridge waited for an answer: the
+        bridge is no longer pending, so the invocation watching the silence stops. Returns
+        the contact when it changed, else None (nothing was pending)."""
+
+        def answered(contact: Contact) -> bool | None:
+            progress = dict(contact.extra.get("call") or {})
+            pending = progress.get("bridge")
+            if (
+                progress.get("attempt") != call.name
+                or not isinstance(pending, Mapping)
+                or pending.get("state") != BRIDGE_PENDING
+            ):
+                return False
+            progress.pop("bridge", None)
+            contact.extra["call"] = progress
+            return None
+
+        changed = call.records.update_contact(call.user_id, answered)
+        if changed is not None:
+            log_event(log, "bridge_answered", tenant=call.rt.slug, user=call.user_id,
+                      via=_label(via))  # fmt: skip
+        return changed
+
+    def _bridge_silence(
+        self, call: _Call, *, recv: float | None = None
+    ) -> TurnReport | None:
+        """After a bridge (relay(), in the invocation that said it): wait for the person.
+        Rudi's own words first (_speech_s, reckoned when the turn was saved), then the clone's
+        call_silence_s; every BRIDGE_POLL_S the call's progress is read again, and the wait
+        ends as soon as they spoke (a prompt or an interrupt, handled by another invocation,
+        clears the pending bridge), a newer turn ran or the call ended. Silence all the way:
+        the closing (_bridge_close). A wait that would not end inside RELAY_BUDGET_S of the
+        frame's arrival (`recv`, monotonic) is not begun: the call goes on as without the
+        skill. Meanwhile a second relay container is woken (the warmer), as this one is busy
+        when their answer comes. Never raises."""
+        rt = call.rt
+        try:
+            plan = _bridge(rt)
+            pending = _pending_bridge(call.records.get_contact(call.user_id), call.name)
+            if plan is None or pending is None:
+                return None
+            turn = int(pending["turn"])
+            target = float(pending.get("speech_s") or 0) + int(plan[1].call_silence_s)
+            started = self.monotonic()
+            if recv is not None and target > RELAY_BUDGET_S - (started - recv):
+                log_event(log, "bridge_wait_cut", tenant=rt.slug, user=call.user_id,
+                          turn=turn, wait_s=round(target, 1),
+                          left_s=round(RELAY_BUDGET_S - (started - recv), 1))  # fmt: skip
+                return None
+            if self.warmer is not None:
+                try:
+                    self.warmer(rt.slug)
+                except Exception as e:  # noqa: BLE001 - a cold answer, not a lost call
+                    log_event(log, "bridge_warm_failed", level=logging.INFO,
+                              tenant=rt.slug, error=type(e).__name__)  # fmt: skip
+            waited = max(self.monotonic() - started, 0.0)
+            while waited < target:
+                step = min(BRIDGE_POLL_S, target - waited)
+                self.sleep(step)
+                waited += step
+                if _pending_bridge(call.records.get_contact(call.user_id), call.name,
+                                   turn) is None:  # fmt: skip
+                    return None
+            return self._bridge_close(call, turn)
+        except Exception as e:  # noqa: BLE001 - the call goes on; they can still answer
+            log_event(log, "bridge_wait_failed", level=logging.ERROR, tenant=rt.slug,
+                      user=call.user_id, error=type(e).__name__)  # fmt: skip
+            return None
+
+    def _bridge_close(self, call: _Call, turn: int | None = None) -> TurnReport | None:
+        """The bridge went unanswered: a closing line from the skill's catalogue (the person
+        can sleep on it; Rudi is there for them on WhatsApp, any time), then hang up and end
+        the call (BRIDGE_END). Claimed on the call's progress first, so a prompt arriving at
+        the same moment is dropped rather than answered over the goodbye. None when no bridge
+        is pending (they spoke, the call ended, or `turn` is no longer the last) or the
+        catalogue has no closing line in the call's language."""
+        rt, records = call.rt, call.records
+        plan = _bridge(rt)
+        voice = records.get_contact(call.user_id)
+        pending = _pending_bridge(voice, call.name, turn)
+        if plan is None or voice is None or pending is None:
+            return None
+        said_on = int(pending["turn"])
+        progress = voice.extra.get("call") or {}
+        config = progress.get("config") or {}
+        language = str(config.get("language") or rt.settings.default_locale)
+        bridge_skill = plan[0]
+        used = _bridge_lines(progress)
+        picked = bridge_skill.pick(bridge_skill.CLOSING_CALL, language, used)
+        line = str(picked or "").strip()
+        if not line:
+            log_event(log, "bridge_no_closing", level=logging.WARNING, tenant=rt.slug,
+                      user=call.user_id)  # fmt: skip
+            return None
+
+        def claim(contact: Contact) -> bool | None:
+            if _pending_bridge(contact, call.name, said_on) is None:
+                return False
+            progress = dict(contact.extra.get("call") or {})
+            progress["bridge"] = {**progress["bridge"], "state": BRIDGE_CLOSING}
+            contact.extra["call"] = progress
+            return None
+
+        voice = records.update_contact(call.user_id, claim)
+        if voice is None:
+            return None  # they spoke just now
+        now = self.clock()
+        try:
+            sent = call.relay.send(call.connection_id, say(line, last=True))
+            call.relay.send(call.connection_id, hang_up(BRIDGE_END))
+            records.add_message(
+                voice, self._message(voice, "out", "clone", line, now, None, bool(sent))
+            )
+            log_event(log, "bridge_closing", tenant=rt.slug, user=call.user_id,
+                      turn=said_on, sent=bool(sent))  # fmt: skip
+        finally:
+            self._finish(call, BRIDGE_END)
+        return TurnReport("closing", "ended", line, voice.stage or "", ended=True,
+                          end_reason=BRIDGE_END)  # fmt: skip
 
     def _failed_turn(
         self,
@@ -2770,14 +3031,20 @@ class VoiceService:
                 log_event(log, "relay_unlinked", kind=kind)
                 return _ok()
             if kind == "prompt":
-                self._prompt(call, str(message.get("voicePrompt") or ""), recv=recv,
-                             recv_at_ms=recv_at_ms, route_ms=self._ms(recv))  # fmt: skip
+                report = self._prompt(call, str(message.get("voicePrompt") or ""),
+                                      recv=recv, recv_at_ms=recv_at_ms,
+                                      route_ms=self._ms(recv))  # fmt: skip
+                if report.bridge:
+                    # This invocation watches the silence after the bridge (never raises).
+                    self._bridge_silence(call, recv=recv)
             elif kind == "error":
                 log_event(log, "relay_twilio_error", level=logging.WARNING,
                           tenant=call.rt.slug, user=call.user_id)  # fmt: skip
             elif kind == "interrupt":
                 log_event(log, "relay_interrupt", tenant=call.rt.slug, user=call.user_id,
                           after_ms=message.get("durationUntilInterruptMs"))  # fmt: skip
+                # Speaking over the bridge answers it: no closing.
+                self._bridge_answered(call, "interrupt")
             return _ok()
         except Exception as e:  # noqa: BLE001 - never drop a live call silently
             log_event(log, "relay_failed", level=logging.ERROR, kind=kind,
@@ -3206,6 +3473,13 @@ class VoiceService:
         for text in texts:
             if reports[-1].ended:
                 break
+            if not str(text or "").strip():
+                # Silence after Rudi's last line: after a bridge, the closing at once (a live
+                # call waits call_silence_s first); anywhere else, the next text.
+                closing = self._bridge_close(call)
+                if closing is not None:
+                    reports.append(closing)
+                continue
             reports.append(self._prompt(call, str(text)))
         if not reports[-1].ended:
             self._finish(call, "simulation-end")

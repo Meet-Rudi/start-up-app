@@ -541,6 +541,36 @@ delete them with the folder and takes the person out of active.json (a write, wh
 role may make); the data janitor's erasure does the same, and its delete succeeds
 ([janitor.md](janitor.md) §3).
 
+### The awkward-moment bridge
+
+Code: `rudi_skills/awkward_moment_bridge` (catalogue, settings, `triggered`, `pick`),
+`edge/bridge.py` (the contact's record, `verdict`), `edge/service.py` (where it acts). A clone
+without the skill (CM) runs exactly as before; Healthiest composes it with its defaults.
+
+- **The bridge.** On an in-window reply turn whose escalation kind is one of the skill's
+  `triggers` (medical-question by default) or whose model signals carry `"refused": true`, the
+  edge adds a `bridge` line from `phrases.json` ("Shall we leave that there and talk about
+  something else?") as the reply's last paragraph, after any hand-over line. It is stored as part
+  of Rudi's message, in the record and in the model's history. Never on a safety turn (those never
+  reach a turn), a halted or frozen conversation, a turn that concludes the session, a greeting or
+  a reply the leak gate blocked. The engine keeps every signal of the model's envelope, so
+  `refused` reaches the edge as `TurnOutcome.signals`.
+- **The record.** `contact.extra["bridge"] = {"at", "used", "closing_after"}`: the lines used
+  (`pick` repeats none until all were used, then never the last one) and when the closing is due
+  (`chat_closing_after_minutes`, 180, after the bridge; None when `chat_closing` is off). Any
+  message from the person clears `closing_after` (log `bridge_answered`).
+- **The closing.** The scheduler (every :00 and :30) enqueues a `bridge_closing` job in the
+  person's FIFO group when a closing is due and the local time is inside the check-in hours
+  (`cadence.hours`), or when it must be dropped; a closing to send goes alone, the check-in waits
+  for the next run. The job re-checks with the clone's settings and sends a `closing_chat` line as
+  free-form text only when `chat_closing` is on, the contact is active, neither the person nor
+  Rudi has written since the bridge and the 24-hour window is still open; it is added to the
+  model's history and the record cleared. Otherwise it drops the closing, never a template. Logs
+  (opaque only): `bridge_added` (trigger), `bridge_closing_enqueued`, `bridge_closing_sent`,
+  `bridge_closing_dropped` (reason: not_active, off, answered, rudi_wrote, window_closed,
+  no_line, send_failed). Calls close after `call_silence_s` of silence
+  ([edge-voice.md](edge-voice.md)).
+
 ## 7. Module ownership (parallel build)
 
 | Area | Files |

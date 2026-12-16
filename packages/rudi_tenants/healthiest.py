@@ -48,6 +48,12 @@ memory field changes. On a call:
   - The Call-pacing pack (skill `call-pacing`): replies of at most 25 words, and a short
     neutral phrase ("Oké.", "Even kijken.") when a reply is not ready 1500 ms after their words
     reached the edge, so the caller is never left in silence (the edge speaks it).
+  - The Awkward-moment bridge pack (skill `awkward-moment-bridge`, WhatsApp and calls, its
+    default settings): after Rudi declines a medical question or anything else (the model's
+    `refused` signal), the edge adds a catalogued line ("Zullen we dat even laten rusten en over
+    iets anders praten?"); with no answer, a catalogued closing after 8 s of silence on a call,
+    and after three hours on WhatsApp (inside the 24-hour window and the check-in hours only).
+    Never on a crisis turn.
 
 The registry is in memory until PlanetScale holds it: `seed()` builds the clone into a store at
 every start, with the ids of the tenant's TenantIdentity, so the edge serves the same ids each time.
@@ -87,6 +93,7 @@ from rudi_platform.registry import (
 from rudi_platform.skills.manifest import SkillManifest
 from rudi_platform.skills.packs import (
     BASELINE_SKILLS,
+    BRIDGE_SKILLS,
     CALL_PACING_SKILLS,
     COACHING_SKILLS,
     CONVERSATION_SKILLS,
@@ -228,7 +235,13 @@ PROMPT_OVERRIDES: dict[str, dict[str, dict[str, Any]]] = {
 
 
 def _skills() -> list[dict[str, Any]]:
-    slugs = [*BASELINE_SKILLS, *CONVERSATION_SKILLS, *COACHING_SKILLS, *MEMORY_SKILLS]
+    slugs = [
+        *BASELINE_SKILLS,
+        *CONVERSATION_SKILLS,
+        *COACHING_SKILLS,
+        *MEMORY_SKILLS,
+        *BRIDGE_SKILLS,  # its default settings
+    ]
     if "voice" in CHANNELS:
         slugs += [*VOICE_CALL_SKILLS, *CALL_PACING_SKILLS]
     out: list[dict[str, Any]] = []

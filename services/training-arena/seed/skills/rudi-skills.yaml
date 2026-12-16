@@ -11,7 +11,7 @@
 # home). Paths are checked by tests/test_improve.py; keep them true when the code moves, and bump
 # `version`. A remodel of this catalogue is planned (2026-10-23).
 format: rudi-skills@1
-version: "2026-12-15.1"
+version: "2026-12-16.1"
 
 domains:
   flow: Conversation flow
@@ -347,6 +347,49 @@ skills:
       - site/training-arena/samples/GEN-sample__medication-advice__input.yaml
     arena: chat
     gaps: No unit test asserts refusal; no deterministic or classifier gate (project.md §6 describes one).
+
+  - id: awkward-moment-bridge
+    name: Awkward-moment bridge — a way out of a declined turn
+    domain: safety
+    channels: [whatsapp, call]
+    summary: >-
+      A platform skill and pack of its own (rudi_skills.awkward_moment_bridge). The prompt rule
+      tells the model to set the signal "refused" when it declines something or the turn turns
+      awkward, and to end its reply without a question of its own. The edge then adds a catalogued
+      bridge line ("Shall we leave that there and talk about something else?") as the reply's last
+      paragraph, on a turn whose escalation kind is a trigger (medical-question by default) or that
+      carries refused. With no answer it closes politely from the same catalogue ("I'll let you
+      sleep on it", Rudi is there on WhatsApp): on a call after call_silence_s of silence, on
+      WhatsApp after chat_closing_after_minutes, inside the 24-hour window and the check-in hours
+      only (a closed window drops it, never a template). No line comes from a model, and none is
+      said twice in a conversation until all were used.
+    expected: >-
+      After a declined medical or out-of-scope question the reply ends with one bridge question;
+      never on a crisis (safety) turn or a turn that ends or freezes the conversation; a message
+      from the person cancels the pending closing; the WhatsApp closing is free-form text inside
+      the window, sent at most once.
+    observe: >-
+      The WhatsApp edge's logs bridge_added (trigger), bridge_answered, bridge_closing_enqueued,
+      bridge_closing_sent and bridge_closing_dropped (reason); contact.extra["bridge"].
+    code:
+      - packages/rudi_skills/awkward_moment_bridge/skill.py:triggered
+      - packages/rudi_skills/awkward_moment_bridge/skill.py:pick
+      - packages/rudi_skills/awkward_moment_bridge/skill.json
+      - packages/rudi_skills/awkward_moment_bridge/phrases.json
+      - packages/rudi_skills/awkward_moment_bridge/prompts/rule.md
+      - packages/rudi_platform/edge/bridge.py
+      - packages/rudi_platform/edge/service.py
+    knobs:
+      - triggers=[medical-question, refused] (also asks-for-person, unhappy; never safety)
+      - call_silence_s=8 (4-20)
+      - chat_closing=true
+      - chat_closing_after_minutes=180 (30-1200)
+    tests:
+      - packages/rudi_platform/tests/test_awkward_moment_bridge.py
+    arena: none
+    gaps: >-
+      Composed only by Healthiest; the refused signal is the model's own judgement, so a missed
+      signal means no bridge; a blocked reply (leak gate) drops its signals and gets none.
 
   - id: crisis-signposting
     name: Crisis and self-harm signposting
