@@ -382,6 +382,9 @@ class Triggers(unittest.TestCase):
             "Ik geef geen mening over politiek.",
             "Daar ga ik liever niet op in.",
             "Ik kan je geen advies geven over insuline.",
+            "Sorry, ik kan geen politieke adviezen geven.",
+            "Dat is niet relevant voor onze coaching, laten we focussen op jouw doel.",
+            "Sorry, ik kan je niet helpen met die vraag.",
         ],
     }
     NOT_DECLINES: ClassVar[dict[str, list[str]]] = {

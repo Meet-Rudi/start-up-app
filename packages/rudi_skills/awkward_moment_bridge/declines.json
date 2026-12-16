@@ -10,12 +10,14 @@
       "\\b(that's|that is|this is) (outside|beyond|not part of) (of )?what i (can|do)\\b",
       "\\b(that's|that is|this is) not (a topic|something) i (can|do|discuss|cover)\\b",
       "\\bi'd rather not (go into|discuss|talk about|comment)",
-      "\\bi'?m not the right (one|person|place) (for|to)\\b"
+      "\\bi'?m not the right (one|person|place) (for|to)\\b",
+      "\\b(that's|that is|this is) not (really )?relevant (to|for) (our|my|the)\\b"
     ],
     "nl": [
       "\\bkan\\b[^.?!]{0,30}\\bniet\\b[^.?!]{0,20}\\b(helpen|adviseren|op ingaan|over oordelen|over uitspreken)\\b",
-      "\\bkan\\b[^.?!]{0,20}\\bgeen\\b[^.?!]{0,15}\\b(advies|mening|stemadvies|oordeel)\\b",
-      "\\bik (geef|heb|deel)\\b[^.?!]{0,15}\\bgeen\\b[^.?!]{0,10}\\b(mening|advies|stemadvies|oordeel|standpunt)\\b",
+      "\\bkan\\b[^.?!]{0,20}\\bgeen\\b[^.?!]{0,25}\\b(advie(s|zen)|mening(en)?|stemadvie(s|zen)|oordeel)\\b",
+      "\\bik (geef|heb|deel)\\b[^.?!]{0,15}\\bgeen\\b[^.?!]{0,25}\\b(mening(en)?|advie(s|zen)|stemadvie(s|zen)|oordeel|standpunt(en)?)\\b",
+      "\\b(dat|dit) is niet relevant voor (onze|de|ons|mijn)\\b",
       "\\bonderwerp waar ik\\b[^.?!]{0,15}\\bniet\\b",
       "\\b(dat|dit) valt buiten wat ik\\b",
       "\\b(ga|wil) ik\\b[^.?!]{0,15}\\b(liever )?niet op in\\b",
