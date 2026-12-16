@@ -1,7 +1,7 @@
 {
   "format": "rudi-skill@1",
   "slug": "short-term-user-memory",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "kind": "real_time",
   "name": "Short-term user memory",
   "summary": "Keeps a hot summary of what matters about the person in every reply's prompt, with the newest conversation capped by characters; a background step updates the long-term fact sheet after each chat message or call.",
@@ -31,6 +31,30 @@
       ]
     },
     "medical": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "money": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "notes": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "notes_medical": {
+      "overridable": false,
+      "locales": [
+        "*"
+      ]
+    },
+    "notes_money": {
       "overridable": false,
       "locales": [
         "*"
@@ -82,7 +106,26 @@
       ],
       "overridable": true
     },
+    "priority": {
+      "type": "str_list",
+      "default": [
+        "person",
+        "routine",
+        "motivation",
+        "obstacle",
+        "preference",
+        "situation",
+        "progress",
+        "intent"
+      ],
+      "overridable": true
+    },
     "exclude_medical": {
+      "type": "bool",
+      "default": true,
+      "overridable": true
+    },
+    "exclude_money": {
       "type": "bool",
       "default": true,
       "overridable": true
@@ -115,7 +158,8 @@
     }
   },
   "markers": [
-    "# what you know about them"
+    "# what you know about them",
+    "# if they ask about your notes"
   ],
   "data_classes": [
     "personal",

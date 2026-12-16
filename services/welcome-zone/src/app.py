@@ -14,6 +14,13 @@ One public Function URL, no sign-in:
                                                 "Finish later": keep the unsent answers
     POST /draft   {"slug", "email"}             the unsent answers back, to carry on
 
+    The tenant console's Testing page (welcome-zone.md "Testing page"; tester_console.py):
+    POST /console/code         {"slug", "email", "lang"}   a code e-mailed to the request address
+    POST /console/start        {"slug", "email", "code", "number", "locale"}
+                                                Rudi writes first to that number (the edge
+                                                admin's start_test)
+    POST /console/escalations  {"slug", "email", "code"}   the open and acknowledged escalations
+
 The line-up is voices.json, beside this file. A sample is a recorded call, stored in the EU data
 bucket under platform/voices/samples/{voice_key}.wav (an object of no tenant, conventions §2) by
 services/welcome-zone/record_voice_samples.py. Only keys in voices.json are ever looked up.
@@ -29,6 +36,13 @@ tenants/{slug}/onboarding/submissions/{YYYYMMDDTHHMMSSZ}_{onb_…}.json, without
 without anything that looks like a card number; then the cockpit moves the tenant to Onboarded
 and mails the team ({"onboarding_complete": {"slug", "email", "submission", "submitted_at"}}).
 
+The Testing page: a code is minted only when the address opens the zone (has_access), mailed
+from MAIL_FROM through SES and stored as a hash only (tester_console.py); every request for one
+gets the same answer in at least CODE_ANSWER_MIN_S, whether or not a mail went. With the code the
+page asks the edge admin (EDGE_ADMIN_FUNCTION, action start_test) to let Rudi write first, and
+reads the tenant's escalations/active.json. Too many wrong codes lock the tenant's codes for an
+hour. Numbers are never logged nor answered, only masked.
+
 CORS (preflight and the Allow-Origin header) is the Function URL's, set in template.yaml. Logs
 carry the event, a voice key or a checked slug, ids and the outcome only: never headers,
 addresses, answers or bodies (CLAUDE.md §5).
@@ -37,21 +51,44 @@ addresses, answers or bodies (CLAUDE.md §5).
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
 import re
+import time
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
 from typing import Any
 
 import boto3
-from rudi_platform.ids import Cat, new_id
+import tester_console as tc
+from rudi_platform.edge.outreach import mask_number
+from rudi_platform.edge.settings import settings_key
+from rudi_platform.edge.testers import check_number
+from rudi_platform.ids import Cat, is_id, new_id
+from rudi_platform.memory.escalation_index import EscalationIndex
+from rudi_platform.memory.tenant_s3 import (
+    CONTACT_FILE,
+    CONVERSATIONS,
+    is_missing,
+    is_precondition_failed,
+)
 from rudi_platform.naming import TENANT_SLUG_RE, platform_s3_key, tenant_s3_key
 
 SERVICE = "welcome-zone"
 BUCKET = os.environ["DATA_BUCKET"]
 RELEASE = os.environ.get("RELEASE", "")
 COCKPIT_FUNCTION = os.environ.get("COCKPIT_FUNCTION", "meetrudi-internal-prod-cockpit")
+EDGE_ADMIN_FUNCTION = os.environ.get(
+    "EDGE_ADMIN_FUNCTION", "meetrudi-tenant-prod-pool-edge-whatsapp-admin"
+)
+MAIL_FROM = os.environ.get("MAIL_FROM", "support@meetrudi.eu")
+MAIL_FROM_NAME = os.environ.get("MAIL_FROM_NAME", "Rudi")
+# The Testing page, linked from the code e-mail: "…/onboarding/{slug}/testing/".
+TESTING_PAGE_URL = os.environ.get("TESTING_PAGE_URL", "")
+# Every /console/code answer takes at least this long, so a mailed code and a refusal look alike.
+CODE_ANSWER_MIN_S = 1.5
 VOICES_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices.json")
 PUBLIC_FIELDS = ("voice_key", "locale", "display_name", "character_note", "is_default")
 # A Function URL answers with at most 6 MB, and base64 adds a third: refuse a larger sample
@@ -137,6 +174,11 @@ def _error_code(exc: Exception) -> str:
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+# Replaced in tests, so the minimum answer time of /console/code costs nothing there.
+_sleep: Callable[[float], None] = time.sleep
+_monotonic: Callable[[], float] = time.monotonic
 
 
 class BadRequest(Exception):
@@ -583,6 +625,328 @@ def load_draft(event: dict[str, Any]) -> dict[str, Any]:
     )
 
 
+# ------------------------------------------------------------------------- the Testing page
+class EdgeUnavailable(Exception):
+    """The edge admin could not be asked, or its answer could not be read."""
+
+
+_edge_lambda: Any = None
+_ses: Any = None
+CAS_TRIES = 6
+START_OUTCOMES = ("sent", "failed", "refused")
+
+
+def _edge_admin_invoke(payload: dict[str, Any]) -> Any:
+    """Ask the edge admin, synchronously; start_test sends one WhatsApp message (seconds)."""
+    global _edge_lambda
+    if _edge_lambda is None:
+        from botocore.config import Config  # in Lambda's runtime; tests never get here
+
+        _edge_lambda = boto3.client(
+            "lambda",
+            config=Config(
+                connect_timeout=5,
+                read_timeout=30,
+                # One attempt: a retried start could write to the tester twice.
+                retries={"total_max_attempts": 1, "mode": "standard"},
+            ),
+        )
+    response = _edge_lambda.invoke(
+        FunctionName=EDGE_ADMIN_FUNCTION,
+        InvocationType="RequestResponse",
+        Payload=json.dumps(payload).encode("utf-8"),
+    )
+    if response.get("FunctionError"):
+        raise EdgeUnavailable("function_error")
+    return json.loads(response["Payload"].read() or b"null")
+
+
+# Replaced in tests: takes the edge admin's event, returns its answer.
+edge_invoke: Callable[[dict[str, Any]], Any] = _edge_admin_invoke
+
+
+def _ses_send(to_address: str, subject: str, body: str) -> None:
+    global _ses
+    if _ses is None:
+        _ses = boto3.client("ses")
+    _ses.send_email(
+        Source=f"{MAIL_FROM_NAME} <{MAIL_FROM}>",
+        Destination={"ToAddresses": [to_address]},
+        Message={
+            "Subject": {"Data": subject, "Charset": "UTF-8"},
+            "Body": {"Text": {"Data": body, "Charset": "UTF-8"}},
+        },
+    )
+
+
+# Replaced in tests: (to, subject, text).
+send_mail: Callable[[str, str, str], None] = _ses_send
+
+
+def _get_json(key: str) -> tuple[dict[str, Any] | None, str | None]:
+    """The JSON object at `key` and its ETag; (None, None) when there is none."""
+    try:
+        obj = _s3.get_object(Bucket=BUCKET, Key=key)
+    except Exception as e:
+        if is_missing(e):
+            return None, None
+        raise
+    data = json.loads(obj["Body"].read() or b"null")
+    return (data if isinstance(data, dict) else None), obj.get("ETag")
+
+
+def _put_json(key: str, data: dict[str, Any], **condition: str) -> None:
+    _s3.put_object(
+        Bucket=BUCKET,
+        Key=key,
+        ContentType="application/json",
+        Body=json.dumps(data, ensure_ascii=False).encode("utf-8"),
+        **condition,
+    )
+
+
+def _change_json(
+    key: str, change: Callable[[dict[str, Any]], dict[str, Any] | None]
+) -> None:
+    """Read the small object at `key`, let `change` make the new one (None: leave it) and write
+    it If-Match the ETag read (If-None-Match when new); again when another request won."""
+    for _ in range(CAS_TRIES):
+        data, etag = _get_json(key)
+        new = change(dict(data or {}))
+        if new is None:
+            return
+        if etag:
+            condition = {"IfMatch": etag}
+        else:
+            condition = {} if data is not None else {"IfNoneMatch": "*"}
+        try:
+            _put_json(key, new, **condition)
+        except Exception as e:
+            if is_precondition_failed(e):
+                continue
+            raise
+        return
+    raise RuntimeError("contended")
+
+
+def _take_code_mail(slug: str, now: datetime) -> bool:
+    """One of the tenant's CODE_MAILS_PER_HOUR code e-mails, if one is left."""
+    taken = False
+
+    def change(data: dict[str, Any]) -> dict[str, Any] | None:
+        nonlocal taken
+        mails = tc.recent(data.get("mails"), now, tc.HOUR)
+        taken = len(mails) < tc.CODE_MAILS_PER_HOUR
+        return {"mails": [*mails, tc.stamp(now)]} if taken else None
+
+    _change_json(tc.limit_key(slug, "code-mails"), change)
+    return taken
+
+
+def _mail_code(slug: str, email: str, lang: str) -> None:
+    """Mint, store (hashed) and mail a code. Failures are logged, never answered: the answer of
+    /console/code must not tell whether this address opens the zone."""
+    now = _now()
+    try:
+        if not _take_code_mail(slug, now):
+            _log("console_code.limited", slug=slug)
+            return
+        code = tc.new_code()
+        record = tc.code_record(slug, code, email, now)
+        _put_json(tc.code_key(slug, record["code_hash"]), record, IfNoneMatch="*")
+        subject, body = tc.code_mail(lang, code, tc.page_url(TESTING_PAGE_URL, slug))
+        send_mail(email, subject, body)
+    except Exception as e:  # noqa: BLE001
+        _log("console_code.failed", slug=slug, code=_error_code(e) or type(e).__name__)
+        return
+    _log("console_code.mailed", slug=slug)
+
+
+def console_code(event: dict[str, Any]) -> dict[str, Any]:
+    """A code for the Testing page, e-mailed to the address the clone was requested with. Every
+    address gets the same answer, in at least CODE_ANSWER_MIN_S."""
+    started = _monotonic()
+    payload = _payload(event)
+    slug, email = _who(payload)
+    lang = payload.get("lang") if payload.get("lang") in tc.LANGS else "en"
+    try:
+        allowed = has_access(slug, email)
+    except CockpitUnavailable as e:  # whatever the address: tells nothing about it
+        _log("console_code.unavailable", slug=slug, code=str(e))
+        return _json(502, UNAVAILABLE)
+    if allowed:
+        _mail_code(slug, email, str(lang))
+    else:
+        _log("console_code.refused", slug=slug)
+    _sleep(max(0.0, CODE_ANSWER_MIN_S - (_monotonic() - started)))
+    return _json(200, {"ok": True})
+
+
+def _code_opens(
+    record: dict[str, Any] | None, slug: str, code: str, email: str, now: datetime
+) -> bool:
+    found = record or {}
+    expected = tc.code_hash(slug, code) if code else "-"
+    # Both compared in constant time, both always: neither tells which one failed.
+    same_code = hmac.compare_digest(str(found.get("code_hash") or ""), expected)
+    same_email = hmac.compare_digest(
+        str(found.get("email_hash") or ""), tc.email_hash(email)
+    )
+    expires = tc.parse_time(found.get("expires_at"))
+    return bool(record) and same_code and same_email and bool(expires and now < expires)
+
+
+def _note_wrong_code(slug: str, now: datetime) -> None:
+    def change(data: dict[str, Any]) -> dict[str, Any]:
+        wrong = [*tc.recent(data.get("wrong"), now, tc.HOUR), tc.stamp(now)]
+        if len(wrong) >= tc.WRONG_CODES_PER_HOUR:
+            return {"wrong": [], "locked_until": tc.stamp(now + tc.LOCKOUT)}
+        return {"wrong": wrong, "locked_until": str(data.get("locked_until") or "")}
+
+    _change_json(tc.limit_key(slug, "wrong-codes"), change)
+
+
+def _code_refusal(
+    slug: str, email: str, raw_code: Any, route: str
+) -> dict[str, Any] | None:
+    """None when the code opens the Testing page for this address; else the answer: locked (too
+    many wrong codes this hour), bad_code, or unavailable."""
+    now = _now()
+    try:
+        state, _ = _get_json(tc.limit_key(slug, "wrong-codes"))
+        locked = tc.parse_time((state or {}).get("locked_until"))
+        if locked and now < locked:
+            _log(f"{route}.locked", slug=slug)
+            return _json(429, {"ok": False, "error": "locked"})
+        code = tc.clean_code(raw_code)
+        record = None
+        if code:
+            record, _ = _get_json(tc.code_key(slug, tc.code_hash(slug, code)))
+        if _code_opens(record, slug, code, email, now):
+            return None
+        _note_wrong_code(slug, now)
+    except Exception as e:  # noqa: BLE001
+        _log(f"{route}.unavailable", slug=slug, stage="code",
+             code=_error_code(e) or type(e).__name__)  # fmt: skip
+        return _json(502, UNAVAILABLE)
+    _log(f"{route}.bad_code", slug=slug)
+    return _json(403, {"ok": False, "error": "bad_code"})
+
+
+def console_start(event: dict[str, Any]) -> dict[str, Any]:
+    """Rudi writes first to one number (the edge admin's start_test). Answers the outcome
+    (sent | failed | refused), its error kind and the person's usr_ id: never the number."""
+    payload = _payload(event)
+    slug, email = _who(payload)
+    raw_code, number = payload.get("code"), payload.get("number")
+    locale = payload.get("locale")
+    if not isinstance(raw_code, str) or not isinstance(number, str):
+        raise BadRequest()
+    if locale not in tc.LANGS:
+        raise BadRequest()
+    refusal = _code_refusal(slug, email, raw_code, "console_start")
+    if refusal is not None:
+        return refusal
+    e164, problem = check_number(number)
+    if problem:
+        _log("console_start.refused", slug=slug, error=problem)
+        return _json(200, {"ok": False, "outcome": "refused", "error": problem,
+                           "user_id": ""})  # fmt: skip
+    event_out = {"action": "start_test", "tenant": slug, "number": e164,
+                 "locale": locale, "by": tc.by_of(email)}  # fmt: skip
+    try:
+        answer = edge_invoke(event_out)
+    except Exception as e:  # noqa: BLE001 - any failure to ask is "unavailable"
+        code = _error_code(e) or type(e).__name__
+        _log("console_start.unavailable", slug=slug, code=code)
+        return _json(502, UNAVAILABLE)
+    answer = answer if isinstance(answer, dict) else {}
+    outcome = answer.get("outcome")
+    # An admin error (a tenant the edge does not serve, say) is not an outcome.
+    if outcome not in START_OUTCOMES:
+        code = tc.kind_of(answer.get("error"))
+        _log("console_start.unavailable", slug=slug, code=code)
+        return _json(502, UNAVAILABLE)
+    user_id = str(answer.get("user_id") or "")
+    user_id = user_id if is_id(user_id, Cat.USER) else ""
+    error = tc.kind_of(answer.get("error")) if answer.get("error") else ""
+    _log(f"console_start.{outcome}", slug=slug, user=user_id, error=error)
+    return _json(200, {"ok": outcome == "sent", "outcome": outcome, "error": error,
+                       "user_id": user_id})  # fmt: skip
+
+
+def _contact_of(slug: str, user_id: str, channel: str) -> dict[str, Any] | None:
+    """The handle and the tester marker of a person, from their WhatsApp contact (their call
+    contact for someone known by calls only). Nothing else is kept."""
+    found, _ = _get_json(tenant_s3_key(slug, CONVERSATIONS, user_id, CONTACT_FILE))
+    if found is None and channel == "voice":
+        voice = tenant_s3_key(slug, CONVERSATIONS, user_id, "voice", CONTACT_FILE)
+        found, _ = _get_json(voice)
+    if found is None:
+        return None
+    return {"handle": found.get("handle"), "tester": found.get("tester")}
+
+
+def _contacts_of(slug: str, entries: list[dict[str, Any]]) -> dict[str, Any]:
+    wanted = sorted(
+        {(str(e.get("user_id") or ""), str(e.get("channel") or "")) for e in entries}
+    )
+    wanted = [w for w in wanted if is_id(w[0], Cat.USER)]
+
+    def read(item: tuple[str, str]) -> tuple[str, dict[str, Any] | None, bool]:
+        try:
+            return item[0], _contact_of(slug, *item), True
+        except Exception:  # noqa: BLE001 - one unreadable contact: shown without a number
+            return item[0], None, False
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(read, wanted))
+    failed = sum(1 for _, _, read_ok in results if not read_ok)
+    if failed:
+        _log("console_escalations.contacts_unreadable", slug=slug, count=failed)
+    return {user_id: data for user_id, data, _ in results if data is not None}
+
+
+def console_escalations(event: dict[str, Any]) -> dict[str, Any]:
+    """The tenant's escalations not closed yet (open or acknowledged), newest first, as the
+    Testing page lists them: read-only. Synthetic (simulate's) conversations are left out."""
+    payload = _payload(event)
+    slug, email = _who(payload)
+    raw_code = payload.get("code")
+    if not isinstance(raw_code, str):
+        raise BadRequest()
+    refusal = _code_refusal(slug, email, raw_code, "console_escalations")
+    if refusal is not None:
+        return refusal
+    try:
+        settings = _get_json(settings_key(slug))[0] or {}
+        active = EscalationIndex(_s3, BUCKET, slug).active()
+        entries = [e for e in active if e.get("synthetic") is not True]
+        shown = entries[: tc.MAX_ESCALATIONS]
+        contacts = _contacts_of(slug, shown)
+    except Exception as e:  # noqa: BLE001
+        _log("console_escalations.read_failed", slug=slug,
+             code=_error_code(e) or type(e).__name__)  # fmt: skip
+        return _json(502, {"ok": False, "error": "storage_error"})
+    tz = tc.zone(settings.get("timezone"))
+    view = tc.escalation_view
+    items = [
+        view(e, contacts.get(str(e.get("user_id"))), tz, mask_number) for e in shown
+    ]
+    _log("console_escalations.read", slug=slug, total=len(entries), shown=len(items))
+    return _json(
+        200,
+        {
+            "ok": True,
+            "timezone": tz.key,
+            "alert_to": tc.mask_email(settings.get("alert_email")),
+            "total": len(entries),
+            "shown": len(items),
+            "escalations": items,
+        },
+    )
+
+
 # ----------------------------------------------------------------------------------- handler
 def _method(event: dict[str, Any]) -> str:
     http = (event.get("requestContext") or {}).get("http") or {}
@@ -605,6 +969,9 @@ ROUTES: dict[str, tuple[str, Callable[[dict[str, Any]], dict[str, Any]]]] = {
     "/submit": ("POST", submit),
     "/save": ("POST", save),
     "/draft": ("POST", load_draft),
+    "/console/code": ("POST", console_code),
+    "/console/start": ("POST", console_start),
+    "/console/escalations": ("POST", console_escalations),
 }
 
 

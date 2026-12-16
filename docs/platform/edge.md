@@ -200,9 +200,13 @@ WhatsApp edge does:
 
 - **Before a turn** in stage `get_to_know` with the memory field `get_to_know` at status `new` or
   `offered`, it writes the field's `call_options` (the quarter-hour starts a call may be booked
-  for, in the person's time zone, those inside the 24-hour window first) when a call may be
+  for, in the person's time zone, those inside the 24-hour window first; only on days both
+  voice.json's `days` and the tenant's `cadence.days` allow, and retries likewise) when a call may be
   offered: the skill's `offer_call` and voice.json's `enabled`, the tenant not paused, the person
   admitted and active. Otherwise it takes them away. The skill offers two or three of them.
+  If the reply on the offering turn forgot to offer (no `call_offered` signal), the Turn Engine
+  writes it once more within the turn's time (the skill's `retry_offer`, default on; the turn's
+  guard notes `repair`); if that also misses, the next turn offers again.
 - **After the turn**, on the skill's signals: `call_at` inside the times offered records a scoped
   consent (purpose `calls`, scope `get_to_know`, recorded `chat`, with the booking message's
   `msg_`; not the weekly calls' consent), books the call on the person's voice conversation and
@@ -250,6 +254,20 @@ Rules for every proactive message (check-in, nudge, first touch):
   default is 48) this changes nothing for an existing tenant.
 - **The week.** Nudges and first touches are recorded in `proactive_sent` like check-ins, so each
   counts against `per_week_max`.
+- **Held contacts** (`cadence.hold`, added 2026-12-15). Nothing proactive goes (check-in in or
+  out of the window, nudge, first touch, after-call message, get-to-know lines), the scheduler
+  counts them as `held` and enqueues nothing, and no next check-in is planned, for:
+  - a **synthetic** contact: `extra["synthetic"]` true or a +1000 / +999 number (reason
+    `synthetic`); only a synthetic run (`simulate`) checks them in;
+  - an **unreachable** one: a permanent send error (`contracts.PERMANENT_SEND_ERRORS`: 21211,
+    21614, 21610, 63003, 63024) sets `extra["unreachable"] = {"since", "error"}` at once, with
+    one warning log line (`proactive_unreachable`: user id and error code only);
+  - one **backing off**: every failed proactive send counts in
+    `extra["proactive_failures"] = {"count", "last_at", "error"}`, and the next try waits 2 h,
+    6 h, then 24 h after the last failure (`cadence.BACKOFF`).
+  A successful send clears the failures; the person writing in clears both markers. Error codes
+  only, never content or a number. (Twilio reports 63003/63024 mostly by status callback, which
+  the webhook does not read yet.)
 
 **Re-engagement nudges** (`settings.re_engagement`; absent or null: none, the cadence alone).
 Once a person has been quiet for `after_days` days (no message and no connected call from them),
@@ -275,8 +293,9 @@ organisation's name, `{org}` = `org_name`). After a successful send the marker b
 `{"status": "sent", "sent_at", "template_key"}`. The conversation's state then starts as the
 clone's greeting would (`TurnEngine.open`), with the tenant's `first_message` as what Rudi said
 when it has one, so the person's answer goes straight into the conversation without a second
-greeting. A failed send is tried again on the next runs; after 3 failed tries the marker becomes
-`failed` and one log line (`first_touch_given_up`) is written. No template for the language:
+greeting. A failed send is tried again after the backoff above; after 3 failures in a row
+(`extra["proactive_failures"]`, `cadence.MAX_TOUCH_TRIES`) or one permanent error the marker
+becomes `failed` and one log line (`first_touch_given_up`) is written. No template for the language:
 nothing is sent and one log line. Nobody who has never written gets anything else: no nudge, no
 check-in, and no call (the call placer's gate says `not_introduced` until they have written or
 the first touch went). With `person_first` (the default) the marker is set all the same, but no
@@ -322,7 +341,7 @@ same call marker), though it does not count against the calls' own `weekly_max`.
 variables), `create_template` (a `twilio/text` template; with `"submit": true` also asks WhatsApp to
 approve it), `submit_template`, `template_status` (WhatsApp's approval status and rejection
 reason), `list_senders`, `get_sender`, `set_sender_webhook`, `issue_codes`, `import_contacts`,
-`check_tenant`, `index_escalations` (the tenant's escalation index from the records, §6),
+`start_test` (below), `check_tenant`, `index_escalations` (the tenant's escalation index from the records, §6),
 `simulate` (a synthetic conversation; shows the escalation kind, sends no e-mail; returns the
 turn's `signals` and the `get_to_know` field; `"version": "staging"` runs the clone's staging
 version and `"offer_call": true` offers the get-to-know call, both for kind `inbound` only),
@@ -362,6 +381,29 @@ The answer holds counts (`received`, `created`, `known`, `upgraded`, `first_touc
 outcome. Numbers go to the contact record only (S3 under the tenant's key; PlanetScale only
 encrypted, `runtime_handles.value_enc`), never to a log line, an answer or a plain record; they
 leave AWS only to Twilio, to send.
+
+`start_test` is the tenant console's Testing page (welcome-zone.md "Testing page", asked by the
+welcome-zone service): Rudi writes first to one tester, at once (`edge/testers.py`).
+
+```json
+{"action": "start_test", "tenant": "healthiest", "number": "+32470000001", "locale": "nl",
+ "by": "0f3a9c1d2e4b"}
+```
+
+`by` is a short hex hash of the console's e-mail address (never the address). A new number
+becomes a contact exactly as `import_contacts` makes one, but admitted `open`, with no consent
+recorded and the tester marker `extra["tester"] = {"since": <ISO time with offset>, "via":
+"console", "by"}` (the data janitor's `sweep_testers` erases by it; it is set only on contacts
+`start_test` creates). The approved first-touch template (`{{1}}` = org name) goes at once,
+whatever `first_contact` says. Answer `{"ok", "outcome": "sent" | "failed" | "refused",
+"user_id", "error"}`, never the number. Refusals: `known` (the number already belongs to
+someone: nothing sent, no marker), `stopped` (stopped, frozen or blocked), `tenant_paused`,
+`not_open` (an enrolled tenant would not admit an open contact), `no_template`, `rate_limited`
+(25 starts per tenant per rolling 24 h, `tenants/{slug}/console/starts.json`, compare-and-swap),
+`bad_number`, `simulated_number` (`+1000`/`+999`), `bad_locale`, `bad_by`; all before anything is
+written. A failed send answers `failed` / `send_failed` and marks the first touch `failed`: the
+scheduler never retries it, the Testing page may start it again (the marker stays).
+
 Template names are lowercase letters, digits and `_`; categories `UTILITY`, `MARKETING`,
 `AUTHENTICATION`; placeholders `{{1}}`…`{{n}}` without gaps, each with a sample in `variables`:
 
@@ -390,7 +432,7 @@ business verification, USER-TODO #12). Sign-in codes go by e-mail until then:
 
 Code: `edge/escalation.py` (detection, e-mail), `edge/service.py` (where it acts). CLAUDE.md §6.
 
-An inbound text is checked against four kinds, in this order; the first that matches wins. A
+An inbound text is checked against five kinds, in this order; the first that matches wins. A
 message the objection gate would halt (wrong number, opt-out, hostility) is frozen as before and
 not escalated, **except safety** (2026-12-10): a message that both halts and is a safety message
 ("leave me alone, I want to die") is frozen too, but the one message the person gets starts with
@@ -403,6 +445,7 @@ and e-mailed. The user confirmed this order on 2026-12-10: signposting first, th
 | Kind | What Rudi does | E-mail |
 |---|---|---|
 | `safety`: suicide, self-harm, danger, acute symptoms (chest pain, fainting, cannot breathe, an overdose) | no AI turn: the crisis signposting (112 and the clone's helpline, `crisis-signposting.helpline_url`), then the hand-over line; also when the tenant is paused | any hour, Rudi support in CC |
+| `eating-risk` (2026-12-15): restricting food in a harmful way (skipping meals or fasting to lose weight, a daily target under 1000 kcal, making oneself vomit, laxatives, exercising to make up for food, asking to be pushed or praised for it, pro-ana, naming one's own eating disorder); checked after safety, before the rest | the AI reply, held to no advice on eating (below), then the hand-over line | inside the alert hours |
 | `asks-for-person`: wants their coach, nurse, doctor or team, or a call back | the hand-over line instead of the AI reply (no line for that language: the usual reply) | inside the alert hours |
 | `medical-question`: results, lab values, medication or dosage, changing or stopping the plan or medication | the usual AI reply, then the hand-over line (added to the model's history too) | inside the alert hours |
 | `unhappy`: complaints, "dit helpt niet", "waste of time" | the usual AI reply | inside the alert hours |
@@ -414,6 +457,22 @@ already been told in the chat that the chat goes on (inside the window), so ther
 line; the e-mail follows the rules below, inside the alert hours. The skill's
 `alert_when_unreached` false records nothing; `--off unreached` records it without an e-mail.
 Never for a synthetic person.
+
+**Eating-risk** (CLAUDE.md §6: the disordered-eating classifier; lexicon in
+`guards/eating_risk.py`, also used by the crisis-signposting skill and the short-term memory).
+The AI turn runs, with the turn context `{"escalation": "eating-risk"}`: crisis-signposting adds a
+turn-only note (no calorie numbers, no advice on fasting, skipping meals, eating less or losing
+weight; the care team or GP) and checks the reply. A reply that still gives such advice is not
+sent: it is replaced by the clone's fixed note (catalogue `eating_risk_deflection`), the stage
+stays where it was and the turn's signals are dropped. The edge repeats that check after the turn
+(`eating_risk_deflected`, ids only), for a clone without the skill. The e-mail's "what Rudi told
+them" says which of the two was sent. The skill's setting `eating_risk_guard` (on by default; off
+for CM's clone, which must match the live engines) also keeps the rule "never help anyone eat less
+than is healthy" in every prompt and has the skill find the signs itself on every channel (calls
+too). The short-term memory never keeps such an instruction, preference or goal, and never shows
+one kept before. `--off eating-risk` records it without an e-mail or hand-over line; the note and
+the check stay. Eval: `python evals/eating-risk/run.py`; live scenarios in
+`evals/eating-risk/live_scenarios.md`.
 
 The hand-over line is the catalogue's `handover`: "I've passed this on to {team}; someone will get
 back to you {when}." (nl: "Ik heb dit doorgegeven aan {team}; iemand neemt {when} contact met je
@@ -427,6 +486,12 @@ for a frozen, stopped or blocked person (no reply then) and for synthetic conver
 e-mail** goes from `ALERT_MAIL_FROM` to the tenant's `alert_email` (none: `ALERT_MAIL_TO`, Rudi
 support) and holds the tenant, the kind, the person's `usr_` id, the time, the escalation id,
 what Rudi told them and where to look (the cockpit's war room, `COCKPIT_URL/#warroom?t={slug}`).
+An alert to the tenant's own `alert_email` points instead to its Testing page, under
+Escalations (`TENANT_CONSOLE_URL` on edge-whatsapp, template parameter `TenantConsoleUrl`,
+`{slug}` filled in); when Rudi support is in copy (safety) the war room link follows as "For Rudi
+support". Alerts to Rudi support alone keep the war room. Calls build their alert in
+`edge/voice_service.py` (escalation.recipients/alert_message with `cockpit_url` only): they still
+name the war room until that file passes `console_url` too.
 Never message text, never a number. At most one e-mail per person and kind every 12 hours
 (`alerts.json`); none for synthetic contacts or `simulate`. A kind turned off is recorded only (no
 e-mail, no hand-over line); safety cannot be turned off. Outside the alert hours a non-safety
@@ -442,7 +507,7 @@ python tools/edge_tenant.py alerts healthiest --alert-email <team address> ^
     --alert-hours 08:00-18:00 --off unhappy
 ```
 
-`--on`/`--off` take `safety` (on only), `asks-for-person`, `medical-question`, `unhappy` and
+`--on`/`--off` take `safety` (on only), `eating-risk`, `asks-for-person`, `medical-question`, `unhappy` and
 `unreached`. `--no-alert-email`, `--any-hour` and `--on <kind>` undo. Bootstrap writes
 Healthiest's team name and response time on the first run (and once into a settings.json from
 before escalations).
@@ -492,6 +557,36 @@ conversation folder (`EscalationIndex.index_keys_of`): `forget` (synthetic conve
 delete them with the folder and takes the person out of active.json (a write, which the edge's
 role may make); the data janitor's erasure does the same, and its delete succeeds
 ([janitor.md](janitor.md) §3).
+
+### The awkward-moment bridge
+
+Code: `rudi_skills/awkward_moment_bridge` (catalogue, settings, `triggered`, `pick`),
+`edge/bridge.py` (the contact's record, `verdict`), `edge/service.py` (where it acts). A clone
+without the skill (CM) runs exactly as before; Healthiest composes it with its defaults.
+
+- **The bridge.** On an in-window reply turn whose escalation kind is one of the skill's
+  `triggers` (medical-question by default) or whose model signals carry `"refused": true`, the
+  edge adds a `bridge` line from `phrases.json` ("Shall we leave that there and talk about
+  something else?") as the reply's last paragraph, after any hand-over line. It is stored as part
+  of Rudi's message, in the record and in the model's history. Never on a safety turn (those never
+  reach a turn), a halted or frozen conversation, a turn that concludes the session, a greeting or
+  a reply the leak gate blocked. The engine keeps every signal of the model's envelope, so
+  `refused` reaches the edge as `TurnOutcome.signals`.
+- **The record.** `contact.extra["bridge"] = {"at", "used", "closing_after"}`: the lines used
+  (`pick` repeats none until all were used, then never the last one) and when the closing is due
+  (`chat_closing_after_minutes`, 180, after the bridge; None when `chat_closing` is off). Any
+  message from the person clears `closing_after` (log `bridge_answered`).
+- **The closing.** The scheduler (every :00 and :30) enqueues a `bridge_closing` job in the
+  person's FIFO group when a closing is due and the local time is inside the check-in hours
+  (`cadence.hours`), or when it must be dropped; a closing to send goes alone, the check-in waits
+  for the next run. The job re-checks with the clone's settings and sends a `closing_chat` line as
+  free-form text only when `chat_closing` is on, the contact is active, neither the person nor
+  Rudi has written since the bridge and the 24-hour window is still open; it is added to the
+  model's history and the record cleared. Otherwise it drops the closing, never a template. Logs
+  (opaque only): `bridge_added` (trigger), `bridge_closing_enqueued`, `bridge_closing_sent`,
+  `bridge_closing_dropped` (reason: not_active, off, answered, rudi_wrote, window_closed,
+  no_line, send_failed). Calls close after `call_silence_s` of silence
+  ([edge-voice.md](edge-voice.md)).
 
 ## 7. Module ownership (parallel build)
 

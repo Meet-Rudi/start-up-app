@@ -9,7 +9,7 @@ the second turn on.
 
 `mentions_ai` tells whether a text says Rudi is an AI, in any of the catalogue's languages: the
 check a tenant's first message must pass (edge/settings.py; the same pattern as the call opening's
-check in edge/voice_service.py).
+check in edge/voice_service.py, which is to import this one).
 
 Standard library only.
 """
@@ -19,9 +19,14 @@ from __future__ import annotations
 import re
 from collections.abc import Iterable
 
+# The one AI-mention check (edge/voice_service.py had a copy with the same words; it imports
+# this one). Everything that copy matched, plus: "A.I." and "K.I." before a space or the end
+# (the copy's trailing \b never matched after the last dot), and Flemish "artificiële
+# intelligentie" (with or without the diaeresis).
 AI_MENTION = re.compile(
-    r"\b(?:AI|A\.I\.|KI|IA)\b|artificial intelligence|kunstmatige intelligentie|"
-    r"künstliche intelligenz|intelligence artificielle",
+    r"\b(?:AI|KI|IA)\b|(?<!\w)(?:A\.I\.?|K\.I\.?)(?!\w)|artificial intelligence|"
+    r"kunstmatige intelligentie|artifici[eë]le intelligentie|künstliche intelligenz|"
+    r"intelligence artificielle",
     re.IGNORECASE,
 )
 

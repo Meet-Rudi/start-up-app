@@ -27,6 +27,7 @@ from rudi_platform.edge import get_to_know as gtk
 from rudi_platform.edge.contracts import (
     ALERT_KINDS,
     UNREACHED,
+    Cadence,
     ConsentRecord,
     Contact,
     EscalationSettings,
@@ -253,6 +254,19 @@ class Options(unittest.TestCase):
         for junk in ("tomorrow", "", None, 5):
             self.assertIsNone(gtk.parse_call_at(junk, TZ))
 
+    def test_only_on_days_that_are_call_days_and_the_tenants_outreach_days(self):
+        # Wednesday 11:00; calls Monday to Friday, but the tenant reaches out on Thursday only.
+        out = gtk.call_options(NOW, ON, POLICY, TZ, NOW, days=("thu",))
+        self.assertEqual({r["from"][:10] for r in out["ranges"]}, {"2026-12-10"})
+        self.assertTrue(all(s.startswith("2026-12-10") for s in out["suggest"]))
+        self.assertFalse(gtk.offered(gtk.parse_call_at("2026-12-09T14:00+01:00", TZ), out))
+        self.assertTrue(gtk.offered(gtk.parse_call_at("2026-12-10T09:00+01:00", TZ), out))
+        # A day the tenant allows but voice.json does not (Saturday) is never offered.
+        out = gtk.call_options(NOW, ON, POLICY, TZ, NOW, days=("sat", "mon"))
+        self.assertEqual(out["ranges"][0]["from"][:10], "2026-12-14")  # Monday
+        # No day in common: nothing to offer.
+        self.assertIsNone(gtk.call_options(NOW, ON, POLICY, TZ, NOW, days=("sat", "sun")))
+
 
 # ------------------------------------------------------------------------------- the booking
 def contact(channel: str = "whatsapp", **changes: Any) -> Contact:
@@ -389,6 +403,19 @@ class Booking(unittest.TestCase):
         calling = booked(at, status="calling", tries=1, attempt=first.name)
         later = gtk.after_try(calling, first, ON, POLICY, TZ, at)
         self.assertEqual(later["local_at"], "2026-12-10T09:00+01:00")
+
+    def test_no_call_or_retry_on_a_day_the_tenant_does_not_reach_out(self):
+        at = local("14:00").astimezone(UTC)  # Wednesday
+        self.settings = dataclasses.replace(
+            self.settings, cadence=Cadence(days=("mon", "tue", "thu", "fri"))
+        )
+        self.assertEqual(self.decide(at, booked(at)).reason, "outside_window")
+        late = local("19:45").astimezone(UTC)
+        first = attempt(late, outcome="no-answer")
+        calling = booked(late, status="calling", tries=1, attempt=first.name)
+        days = ("mon", "tue", "fri")  # Thursday is no outreach day: Friday 09:00
+        later = gtk.after_try(calling, first, ON, POLICY, TZ, late, days=days)
+        self.assertEqual(later["local_at"], "2026-12-11T09:00+01:00")
 
     def test_connected_is_done(self):
         at = local("14:00").astimezone(UTC)

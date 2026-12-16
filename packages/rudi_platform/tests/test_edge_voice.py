@@ -99,6 +99,7 @@ from rudi_platform.memory.mirror_voice import VoiceMirror
 from rudi_platform.memory.tenant_s3 import TenantS3Records
 from rudi_platform.registry import PLATFORM
 from rudi_platform.skills.packs import CALL_PACING_SKILLS, VOICE_CALL_SKILLS
+from rudi_skills.awkward_moment_bridge import skill as bridge_skill
 from rudi_skills.call_pacing import skill as pacing_skill
 from rudi_tenants import healthiest
 
@@ -486,6 +487,13 @@ class Harness(unittest.TestCase):
         pacing = mock.patch.object(pacing_skill, "pacing_of", pacing_of)
         pacing.start()
         self.addCleanup(pacing.stop)
+        # The awkward-moment bridge is off unless a test turns it on (self.bridge), so a test
+        # that did not ask for one never meets a bridge or its closing, whatever the clone
+        # composes (its composition is tested with the skill, test_awkward_moment_bridge.py).
+        self.bridge = bridge_skill.Bridge()
+        bridge = mock.patch.object(bridge_skill, "bridge_of", lambda clone: self.bridge)
+        bridge.start()
+        self.addCleanup(bridge.stop)
         # The relay warm-ups asked for (no socket is opened).
         self.warmed: list[str] = []
         self.service = VoiceService(
@@ -2509,6 +2517,308 @@ class CallLatency(Harness):
         text = "\n".join(logs.output)
         for said in ("Hallo daar", "twee woorden", "Hoi"):
             self.assertNotIn(said, text)
+
+
+# ------------------------------------------------------------ the awkward-moment bridge on calls
+DECLINED = "Daar ga ik liever niet op in."
+NEUTRAL = "Wat vind je eigenlijk van mijn buurman?"
+
+
+class CallBridge(Harness):
+    """The awkward-moment-bridge skill on a call (decided 2026-12-15): after a medical question
+    or a reply the model declined, a catalogued bridge line as the turn's last frame; unanswered
+    for call_silence_s after Rudi's words, a catalogued closing line and a hang-up. Never on a
+    crisis or a turn that ends the call; never the same line twice in a call."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.bridge = bridge_skill.Bridge(present=True)
+        self.slept: list[float] = []
+        self.service.sleep = self.slept.append
+
+    def open_call(self) -> dict[str, str]:
+        self.whatsapp()
+        self.enable()
+        self.service.place_due({})
+        params = self.twilio.params()
+        self.transport.replies = ["Hoi!"]
+        self.socket(
+            {"type": "setup", "callSid": "CA" + f"{1:032d}", "customParameters": params}
+        )
+        self.warmed.clear()  # placing the call warmed the relay once
+        return params
+
+    def say(self, text: str) -> None:
+        """An utterance through the socket: a bridge's silence is watched (and with the test's
+        sleep, which returns at once, ends in the closing unless the test answers)."""
+        self.socket({"type": "prompt", "voicePrompt": text})
+
+    def turn(self, text: str) -> voice_service.TurnReport:
+        """One turn without the relay's watch of the silence."""
+        call = self.service._call_from_link("conn-1")
+        self.assertIsNotNone(call)
+        return self.service._prompt(call, text)
+
+    def texts(self) -> list[dict[str, Any]]:
+        """The text frames after the opening's."""
+        return [f for _, f in self.relay_out.frames if f["type"] == "text"][1:]
+
+    def frames(self) -> list[dict[str, Any]]:
+        return [f for _, f in self.relay_out.frames]
+
+    def progress(self) -> dict[str, Any]:
+        return self.records.get_contact(uid()).extra["call"]
+
+    def stored_out(self) -> list[str]:
+        base = f"tenants/{SLUG}/conversations/{uid()}/voice/messages/"
+        found = [self.s3.json(k) for k in self.s3.keys(base)]
+        return [m["text"] for m in found if m["direction"] == "out"]
+
+    @staticmethod
+    def lines(step: str) -> list[str]:
+        return bridge_skill.phrases(step, "nl")
+
+    # --- the bridge
+    def test_a_medical_question_gets_the_bridge_after_the_handover_line(self):
+        self.team()
+        self.open_call()
+        reply = "Ik ben een AI-coach, daar kan ik niets over zeggen."
+        self.transport.replies = [env(reply)]
+        report = self.turn("Mag ik mijn medicatie halveren?")
+        self.assertIn(report.bridge, self.lines("bridge"))
+        self.assertEqual(report.escalation, "medical-question")
+        self.assertFalse(report.ended)
+        texts = self.texts()
+        self.assertEqual(texts[0]["token"], reply)
+        self.assertTrue(texts[-2]["token"].startswith("Ik heb dit doorgegeven"), texts)
+        # The bridge comes last, a frame of its own that closes the talk cycle.
+        self.assertEqual(texts[-1]["token"], report.bridge)
+        lasts = [False] * (len(texts) - 1) + [True]
+        self.assertEqual([f["last"] for f in texts], lasts)
+        self.assertNotEqual(self.frames()[-1]["type"], "end")
+        # Part of Rudi's words: the model's history and the stored message end with it.
+        history = self.records.get_contact(uid()).state["history"]
+        self.assertTrue(history[-1]["content"].endswith(report.bridge))
+        self.assertTrue(any(m.endswith(report.bridge) for m in self.stored_out()))
+        # Waiting for an answer: said on turn 1, never to be said again on this call.
+        progress = self.progress()
+        self.assertEqual(
+            (progress["bridge"]["turn"], progress["bridge"]["state"]), (1, "pending")
+        )
+        self.assertGreater(progress["bridge"]["speech_s"], 0)
+        self.assertEqual(progress["bridge_lines"], [report.bridge])
+
+    def test_a_refused_reply_gets_the_bridge(self):
+        self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True)]
+        report = self.turn(NEUTRAL)
+        self.assertEqual(report.escalation, "")
+        self.assertEqual([f["token"] for f in self.texts()], [DECLINED, report.bridge])
+        self.assertIn(report.bridge, self.lines("bridge"))
+
+    def test_an_ordinary_turn_gets_none(self):
+        self.open_call()
+        self.transport.replies = [env("Hoe ging het wandelen?")]
+        report = self.turn("Hallo, met mij.")
+        self.assertEqual(report.bridge, "")
+        self.assertEqual([f["token"] for f in self.texts()], ["Hoe ging het wandelen?"])
+        self.assertNotIn("bridge", self.progress())
+
+    def test_a_clone_without_the_skill_gets_none(self):
+        self.bridge = bridge_skill.Bridge()
+        self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True)]
+        self.say(NEUTRAL)
+        self.assertEqual([f["token"] for f in self.texts()], [DECLINED])
+        self.assertEqual(self.slept, [])
+        self.assertNotEqual(self.frames()[-1]["type"], "end")
+
+    def test_never_on_a_crisis(self):
+        self.team()
+        params = self.open_call()
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.say("Ik wil niet meer leven.")
+        said = self.spoken()[-1]
+        self.assertIn("112", said)
+        for line in self.lines("bridge") + self.lines("closing_call"):
+            self.assertNotIn(line, said)
+        found = self.records.get_attempt(uid(), params["call"])
+        self.assertEqual(found.end_reason, "safety")
+        self.assertFalse(log_lines(logs.output, "bridge_closing"))
+        self.assertEqual(self.slept, [])
+
+    def test_never_on_a_turn_that_ends_the_call(self):
+        params = self.open_call()
+        self.transport.replies = [
+            env("Fijn, hoe ging het?"),
+            env("Top, tot dan!", commitment_made=True, refused=True,
+                commitment="morgen tien minuten wandelen"),
+        ]  # fmt: skip
+        self.say("Hallo, met mij.")
+        self.say("Goed gegaan, ja dat doe ik.")
+        self.assertEqual(self.texts()[-1]["token"], "Top, tot dan!")
+        self.assertEqual(self.frames()[-1]["type"], "end")
+        found = self.records.get_attempt(uid(), params["call"])
+        self.assertEqual(found.end_reason, "engine-ended")
+        self.assertEqual(self.slept, [])
+
+    def test_no_line_twice_in_a_call(self):
+        self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True) for _ in range(3)]
+        reports = [self.turn(NEUTRAL) for _ in range(3)]
+        bridges = [r.bridge for r in reports]
+        self.assertEqual(len(set(bridges)), 3, bridges)
+        self.assertEqual(self.progress()["bridge_lines"], bridges)
+        self.assertEqual(self.progress()["bridge"]["turn"], 3)
+
+    def test_a_late_phrase_comes_first_the_bridge_after_the_reply(self):
+        self.open_call()
+        self.filler_after_ms = 100
+        self.transport.delay = 0.3
+        self.transport.replies = [env(DECLINED, refused=True)]
+        report = self.turn(NEUTRAL)
+        phrase, reply, bridge = self.texts()
+        self.assertEqual(phrase["token"], report.filler)
+        self.assertEqual((reply["token"], reply["last"]), (DECLINED, False))
+        self.assertEqual((bridge["token"], bridge["last"]), (report.bridge, True))
+
+    # --- the silence after it
+    def test_silence_after_the_bridge_closes_and_hangs_up(self):
+        params = self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True)]
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.say(NEUTRAL)
+        bridge, closing = [f["token"] for f in self.texts()][-2:]
+        self.assertIn(bridge, self.lines("bridge"))
+        self.assertIn(closing, self.lines("closing_call"))
+        end = self.frames()[-1]
+        self.assertEqual(end["type"], "end")
+        self.assertEqual(json.loads(end["handoffData"])["reasonCode"], "bridge-silence")
+        # Rudi's words, then the clone's 8 s, polled every half second.
+        speech = voice_service._speech_s(DECLINED, bridge)
+        self.assertGreater(speech, 0)
+        self.assertAlmostEqual(sum(self.slept), speech + 8, places=6)
+        self.assertLessEqual(max(self.slept), voice_service.BRIDGE_POLL_S)
+        # A second relay container is woken for their answer while this one waits.
+        self.assertEqual(self.warmed, [SLUG])
+        found = self.records.get_attempt(uid(), params["call"])
+        self.assertEqual(
+            (found.outcome, found.end_reason), ("connected", "bridge-silence")
+        )
+        self.assertNotIn("call", self.records.get_contact(uid()).extra)
+        self.assertIn(closing, self.stored_out())
+        # The log says that it closed, never what was said.
+        [closed] = log_lines(logs.output, "bridge_closing")
+        self.assertEqual(closed["turn"], 1)
+        text = "\n".join(logs.output)
+        for line in (bridge, closing, DECLINED):
+            self.assertNotIn(line, text)
+
+    def test_a_reply_within_the_wait_cancels_the_closing(self):
+        self.open_call()
+        self.transport.replies = [
+            env(DECLINED, refused=True),
+            env("Prima. Hoe ging het wandelen deze week?"),
+        ]
+        answered: list[float] = []
+
+        def sleep(seconds: float) -> None:
+            # Three seconds in, they answer: another relay invocation handles it.
+            answered.append(seconds)
+            if len(answered) == 6:
+                self.say("Ja, laten we het over wandelen hebben.")
+
+        self.service.sleep = sleep
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.say(NEUTRAL)
+        self.assertEqual(
+            self.texts()[-1]["token"], "Prima. Hoe ging het wandelen deze week?"
+        )
+        self.assertNotIn("end", [f["type"] for f in self.frames()])
+        self.assertEqual(len(answered), 6)  # the wait stopped at its next look
+        progress = self.progress()
+        self.assertNotIn("bridge", progress)
+        self.assertEqual(progress["turns"], 2)
+        self.assertFalse(log_lines(logs.output, "bridge_closing"))
+        [answer] = log_lines(logs.output, "bridge_answered")
+        self.assertEqual(answer["via"], "prompt")
+
+    def test_speaking_over_the_bridge_cancels_the_closing(self):
+        self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True)]
+
+        def sleep(seconds: float) -> None:
+            if not self.slept:
+                self.socket({"type": "interrupt", "durationUntilInterruptMs": 900})
+            self.slept.append(seconds)
+
+        self.service.sleep = sleep
+        self.say(NEUTRAL)
+        self.assertEqual(len(self.slept), 1)
+        self.assertNotIn("end", [f["type"] for f in self.frames()])
+        self.assertNotIn("bridge", self.progress())
+
+    def test_a_wait_past_the_relay_budget_is_not_begun(self):
+        self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True)]
+        self.turn(NEUTRAL)
+        call = self.service._call_from_link("conn-1")
+        late = time.monotonic() - (voice_service.RELAY_BUDGET_S - 5)
+        with self.assertLogs("rudi_platform.edge", level="INFO") as logs:
+            self.assertIsNone(self.service._bridge_silence(call, recv=late))
+        [cut] = log_lines(logs.output, "bridge_wait_cut")
+        self.assertEqual(cut["turn"], 1)
+        self.assertEqual(self.slept, [])
+        self.assertEqual(self.progress()["bridge"]["state"], "pending")
+        self.assertNotIn("end", [f["type"] for f in self.frames()])
+
+    def test_a_prompt_during_the_closing_is_dropped(self):
+        self.open_call()
+        self.transport.replies = [env(DECLINED, refused=True)]
+        self.turn(NEUTRAL)
+
+        def closing(contact: Contact) -> None:
+            contact.extra["call"]["bridge"]["state"] = "closing"
+
+        self.records.update_contact(uid(), closing)
+        self.assertEqual(self.turn("Hallo?").kind, "dropped")
+
+    # --- simulate_call
+    def simulate(self, texts: list[str]) -> dict[str, Any]:
+        return self.service.admin({"action": "simulate_call", "tenant": SLUG,
+                                   "handle": SIM, "texts": texts, "locale": "nl"})  # fmt: skip
+
+    def test_simulate_call_silence_after_the_bridge_is_the_closing(self):
+        self.transport.replies = ["Hoi!", env(DECLINED, refused=True)]
+        out = self.simulate([NEUTRAL, "", "Nog iets?"])
+        self.assertTrue(out["ok"], out)
+        turns = out["turns"]
+        self.assertEqual([t["kind"] for t in turns], ["opening", "turn", "closing"])
+        self.assertIn(turns[1]["bridge"], self.lines("bridge"))
+        self.assertIn(turns[2]["spoken"], self.lines("closing_call"))
+        self.assertEqual(
+            (turns[2]["ended"], turns[2]["end_reason"]), (True, "bridge-silence")
+        )
+        self.assertTrue(out["hung_up"])
+        self.assertEqual(self.slept, [])  # the bench does not wait the seconds out
+
+    def test_simulate_call_silence_elsewhere_is_just_the_next_text(self):
+        self.transport.replies = [
+            "Hoi!", env("Hoe ging het wandelen?"), env("Mooi zo."),
+        ]  # fmt: skip
+        out = self.simulate(["Hallo", "", "Goed"])
+        self.assertEqual([t["kind"] for t in out["turns"]], ["opening", "turn", "turn"])
+        self.assertEqual(out["turns"][-1]["spoken"], "Mooi zo.")
+        self.assertFalse(out["hung_up"])
+
+    def test_simulate_call_an_answer_to_the_bridge_goes_on(self):
+        self.transport.replies = [
+            "Hoi!", env(DECLINED, refused=True), env("Goed. Hoe ging het wandelen?"),
+        ]  # fmt: skip
+        out = self.simulate([NEUTRAL, "Ja, prima.", ""])
+        self.assertEqual([t["kind"] for t in out["turns"]], ["opening", "turn", "turn"])
+        self.assertEqual(out["turns"][-1]["bridge"], "")
+        self.assertFalse(out["hung_up"])
 
 
 # --------------------------------------------------------------------- Healthiest on WhatsApp

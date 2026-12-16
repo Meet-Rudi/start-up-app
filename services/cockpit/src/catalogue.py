@@ -61,6 +61,7 @@ SKILL_CATEGORY = {
     "scope-and-tone-boundaries": "safety",
     "goal-scope-rejection": "safety",
     "objection-gate": "safety",
+    "awkward-moment-bridge": "safety",
     "confidentiality-injection-resistance": "privacy",
     "prompt-leak-guard": "privacy",
     "ai-identity-disclosure": "privacy",

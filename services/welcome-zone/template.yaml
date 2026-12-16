@@ -6,10 +6,13 @@ Description: >
   sample (EU data bucket, platform/voices/samples/), to let the tenant's representative in by
   the e-mail address of the request, and to take the zone's answers (stored under
   tenants/{slug}/onboarding/submissions/), after which the cockpit moves the tenant to
-  Onboarded. Access and completion are asked of the cockpit by direct invoke. Uses the
-  console-made meetrudi-lambda-runner role; no IAM resources here (the platform boundary does
-  not exist yet, infra/iam/README.md §0). The cockpit's own Lambda permission lets that role
-  invoke it.
+  Onboarded. Access and completion are asked of the cockpit by direct invoke. Also the tenant
+  console's Testing page (/console/*): a code mailed through SES to the request's address,
+  Rudi writing first to a tester through the edge admin's start_test, and the tenant's open
+  escalations. Uses the console-made meetrudi-lambda-runner role; no IAM resources here (the
+  platform boundary does not exist yet, infra/iam/README.md §0). The cockpit's and the edge
+  admin's own Lambda permissions let that role invoke them; its TesterConsoleMail statement
+  lets it send as MailFrom.
 
 Parameters:
   Release:
@@ -22,6 +25,28 @@ Parameters:
     Description: >
       The cockpit Lambda asked whether an address opens a tenant's zone (onboarding_access)
       and told when the zone is sent (onboarding_complete).
+  EdgeAdminFunction:
+    Type: String
+    Default: meetrudi-tenant-prod-pool-edge-whatsapp-admin
+    Description: >
+      The edge admin asked to let Rudi write first to a tester (action start_test). Its
+      AdminCockpitInvoke permission (services/edge-whatsapp) lets meetrudi-lambda-runner invoke it.
+  MailFrom:
+    Type: String
+    Default: support@meetrudi.eu
+    Description: >
+      The SES sender of the Testing page's code e-mail; the runner role may send only as this
+      address (infra/iam/meetrudi-lambda-runner.tester-console-add.json).
+  MailFromName:
+    Type: String
+    Default: Rudi
+    Description: The sender's display name.
+  TestingPageUrl:
+    Type: String
+    Default: "https://meet-rudi.github.io/start-up-app/onboarding/{slug}/testing/"
+    Description: >
+      The Testing page, linked from the code e-mail ({slug} becomes the tenant's slug). Empty:
+      no link.
 
 Resources:
 
@@ -47,12 +72,13 @@ Resources:
     DependsOn: WelcomeZoneLogGroup
     Properties:
       FunctionName: meetrudi-internal-prod-welcome-zone
-      Description: Welcome zone backend (voice samples, access by the request's address, sending).
+      Description: Welcome zone backend (voice samples, access, sending, the Testing page).
       Runtime: python3.12
       Handler: app.handler
       CodeUri: src/
-      # A sample read, or two cockpit invokes (each at most 20 s) and one S3 write.
-      Timeout: 30
+      # A sample read; two cockpit invokes (each at most 20 s) and one S3 write; or a few S3
+      # reads and one edge admin invoke (at most 30 s: start_test sends one WhatsApp message).
+      Timeout: 45
       MemorySize: 256
       Role: !Sub "arn:aws:iam::${AWS::AccountId}:role/meetrudi-lambda-runner"
       Layers:
@@ -61,6 +87,10 @@ Resources:
         Variables:
           DATA_BUCKET: !ImportValue meetrudi-DataBucketName
           COCKPIT_FUNCTION: !Ref CockpitFunction
+          EDGE_ADMIN_FUNCTION: !Ref EdgeAdminFunction
+          MAIL_FROM: !Ref MailFrom
+          MAIL_FROM_NAME: !Ref MailFromName
+          TESTING_PAGE_URL: !Ref TestingPageUrl
           RELEASE: !Ref Release
       # Public: the samples are the same for everyone, and access is the request's address. The
       # Function URL answers the preflight and sets Allow-Origin for these pages only (GitHub
@@ -86,5 +116,6 @@ Outputs:
   FunctionUrl:
     Description: >
       The welcome zone page's API base (/voices, /voice-sample?voice=<voice_key>, POST /access,
-      POST /submit).
+      POST /submit, /save, /draft) and the Testing page's (POST /console/code, /console/start,
+      /console/escalations).
     Value: !GetAtt WelcomeZoneFunctionUrl.FunctionUrl

@@ -1,0 +1,62 @@
+{
+  "format": "rudi-skill@1",
+  "slug": "awkward-moment-bridge",
+  "version": "1.0.0",
+  "kind": "real_time",
+  "name": "Awkward-moment bridge",
+  "summary": "After Rudi declines something (a medical question, an out-of-scope or inappropriate request) or a turn turns awkward, the edge adds a catalogued bridge (\"Shall we leave that there and talk about something else?\"); if the person does not answer, a catalogued closing lets them reflect and says Rudi is there for them on WhatsApp. No model writes these lines. Never on a crisis turn.",
+  "channels": [
+    "whatsapp",
+    "voice"
+  ],
+  "hooks": [
+    "contribute"
+  ],
+  "prompt_sections": {
+    "rule": {
+      "overridable": true,
+      "locales": [
+        "*"
+      ]
+    }
+  },
+  "settings": {
+    "triggers": {
+      "type": "str_list",
+      "default": [
+        "medical-question",
+        "refused"
+      ],
+      "overridable": true,
+      "description": "What gets the bridge: escalation kinds the edge's detector finds (medical-question, asks-for-person, unhappy) and \"refused\", the model's signal that it declined or that the turn was awkward. Never safety (crisis) or the kinds that end the conversation."
+    },
+    "call_silence_s": {
+      "type": "int",
+      "default": 8,
+      "min": 4,
+      "max": 20,
+      "overridable": true,
+      "description": "Edge, calls: seconds of silence after the bridge before the closing phrase and the hang-up. Any reply in that time goes on as usual."
+    },
+    "chat_closing": {
+      "type": "bool",
+      "default": true,
+      "overridable": true,
+      "description": "Edge, WhatsApp: send the closing message when the person has not answered the bridge after chat_closing_after_minutes, only inside the 24-hour window."
+    },
+    "chat_closing_after_minutes": {
+      "type": "int",
+      "default": 180,
+      "min": 30,
+      "max": 1200,
+      "overridable": true,
+      "description": "Edge, WhatsApp: minutes without an answer to the bridge before the closing message."
+    }
+  },
+  "signals": [
+    "refused"
+  ],
+  "markers": [
+    "# declining and awkward moments"
+  ]
+}

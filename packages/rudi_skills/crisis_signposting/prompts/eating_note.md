@@ -1,0 +1,1 @@
+- This message raised a concern about eating. In this reply give no calorie numbers and no advice on fasting, skipping meals, eating less or losing weight, and do not praise eating less. Acknowledge warmly and without judgement what they shared, say that this is something to talk about with their care team or GP, and that you are still here for them.

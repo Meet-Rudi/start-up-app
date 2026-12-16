@@ -32,14 +32,25 @@ One inbound message, after routing and the tenant runtime (runtime.py):
     escalations (escalation.py)    after admission, once the objection gate has had its say:
       safety                       no AI turn: crisis signposting + the hand-over line (also
                                    while the tenant is paused: safety is never paused)
+      eating-risk                  the AI turn with a turn note (context {"escalation":
+                                   "eating-risk"}); a reply still holding advice on eating is
+                                   replaced by the fixed deflection; then the hand-over line
       asks-for-person              the hand-over line instead of the AI reply
       medical-question             the AI reply with the hand-over line appended
       unhappy                      the AI reply; an alert only
+    the awkward-moment bridge      (bridge.py; a clone with skill awkward-moment-bridge) a reply
+                                   to a declined or awkward turn (a trigger kind, or the
+                                   model's `refused` signal) gets a catalogued bridge line as
+                                   its last paragraph, never on a safety turn or one that ends
+                                   the conversation; the closing waits for the scheduler
       every escalation is recorded (EscalationRecord, ids and kind only), then e-mailed to the
       tenant's team (Rudi support in copy on safety), at most once per person and kind per 12 h,
       never for a synthetic contact
     send from settings.sender, record the reply, the turn and the contact (state, vault, locale,
     stage, commitment time, next check-in)
+
+A bridge_closing job (the scheduler's, bridge.py) sends the catalogued closing when the person
+has not answered the bridge, inside the window and the check-in hours, or drops it.
 
 A check-in job re-checks that it is due; inside the window it opens with TurnEngine.open,
 outside it sends the tenant's approved template for the person's language (or skips, logged).
@@ -71,13 +82,18 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
+from rudi_skills.awkward_moment_bridge import skill as awkward
+
 from .. import naming, timeline
 from ..gateway import AllRateLimited
+from ..guards import eating_risk
 from ..ids import MIN_SALT_BYTES, Cat, is_id, new_id, pseudonym_id
+from ..journey import CONCLUDED
 from ..memory.state import from_flat, to_flat
 from ..privacy.deid import AliasVault, redact, restore_outbound, scrub_inbound
 from . import (
     admission,
+    bridge,
     cadence,
     escalation,
     forget,
@@ -85,6 +101,7 @@ from . import (
     memory_jobs,
     mirror_replay,
     outreach,
+    testers,
 )
 from . import get_to_know as gtk
 from .contracts import (
@@ -177,6 +194,21 @@ HANDOFF = gtk.HANDOFF  # the voice contact's extra key a get-to-know call's answ
 # Who raised an `unreached` escalation: the edge itself, recorded as "operator" (the column
 # allows lexicon, model or operator; db/migrations/0003).
 UNREACHED_DETECTOR = "operator"
+# Escalations whose AI reply runs and gets the hand-over line appended, and what the alert
+# e-mail says Rudi told them before that line.
+REPLY_THEN_LINE = {
+    escalation.MEDICAL_QUESTION: (
+        "Rudi's usual reply (results, medication and the plan are for the care team)"
+    ),
+    escalation.EATING_RISK: (
+        "Rudi's reply, held to no advice on eating (calories, fasting, skipping meals and "
+        "weight loss are for the care team)"
+    ),
+}
+DEFLECTED_TOLD = (
+    "the fixed note that this is something to talk about with their care team or GP (Rudi's "
+    "reply still held advice on eating and was not sent)"
+)
 
 log = logging.getLogger(__name__)
 Clock = Callable[[], datetime.datetime]
@@ -679,6 +711,10 @@ class EdgeService:
             return self.check_in(
                 str(body.get("tenant") or ""), str(body.get("user_id") or "")
             )
+        if kind == bridge.JOB:
+            return self.bridge_closing(
+                str(body.get("tenant") or ""), str(body.get("user_id") or "")
+            )
         if kind == MEMORY_JOB:
             return self.memory_job(body)
         if kind == gtk.CALL_EVENT:  # from edge-voice: a get-to-know call placed or over
@@ -835,6 +871,10 @@ class EdgeService:
             last = parse_iso(contact.last_inbound_at)
             contact.last_inbound_at = iso(max(at, last) if last else at)
             contact.vault = vault.to_dict()
+            # They wrote: proactive sends may be tried again (outreach.record_send's markers).
+            outreach.clear_failures(contact)
+            if bridge.answered(contact):  # they wrote: no closing goes
+                log_event(log, "bridge_answered", tenant=rt.slug, user=user_id)
             _remember(contact, "seen", ref)
             rt.records.put_contact(contact)
 
@@ -962,6 +1002,10 @@ class EdgeService:
         extra: dict[str, Any] = {}
         if greet_locale and accepts(rt.engine.turn, "greet_locale"):
             extra["greet_locale"] = greet_locale
+        # An eating concern: the turn note and the reply gate (crisis-signposting) apply.
+        eating = detection is not None and detection.kind == escalation.EATING_RISK
+        if eating and accepts(rt.engine.turn, "context"):
+            extra["context"] = {"escalation": escalation.EATING_RISK}
         # The get-to-know call's times, when it may be offered now (contract C2).
         offered = self._offer_call(job, rt, contact, state, now)
         try:
@@ -1006,7 +1050,11 @@ class EdgeService:
         result.latency_ms = latency
         guard = {
             k: v
-            for k, v in (("leak", o.leak_reason), ("envelope", o.envelope))
+            for k, v in (
+                ("leak", o.leak_reason),
+                ("envelope", o.envelope),
+                ("repair", getattr(o, "repair", "")),
+            )
             if v and v != "json"
         }
         if o.halt:
@@ -1022,29 +1070,37 @@ class EdgeService:
         told, reply = "Rudi's usual reply", o.reply
         if o.greeted and o.new_contact:
             reply = self._first_message(rt, o.state, locale) or reply
-        if record is not None and record.kind == escalation.MEDICAL_QUESTION and reply:
+        if eating and reply and not o.greeted:
+            reply = self._eating_gate(rt, o, state, reply, lang or locale, contact, guard, now)
+            told = REPLY_THEN_LINE[escalation.EATING_RISK]
+            if "eating_risk" in guard or o.leak_reason == escalation.EATING_RISK:
+                told = DEFLECTED_TOLD
+        if record is not None and record.kind in REPLY_THEN_LINE and reply:
             line = self._handover_line(
                 rt, record.kind, lang or locale, contact.persona_key
             )
             if line:
                 reply = f"{reply}\n\n{line}"
                 _append_to_last_reply(o.state, line)
-                told = (
-                    "Rudi's usual reply (results, medication and the plan are for the "
-                    f"care team), then: {line}"
-                )
+                told = f"{told if eating else REPLY_THEN_LINE[record.kind]}, then: {line}"
         # A time booked or turned down for the get-to-know call (contract C3).
         refused = self._call_signals(job, rt, contact, o, offered, now)
         if refused:
             reply = f"{reply}\n\n{refused}" if reply else refused
             _append_to_last_reply(o.state, refused)
+        # The awkward-moment bridge, the reply's last paragraph (bridge.py).
+        bridged = self._bridge_line(rt, contact, o, detection, reply, lang or locale)
+        if bridged:
+            reply = f"{reply}\n\n{bridged}"
+            _append_to_last_reply(o.state, bridged)
         sent = self._send_text(job, rt, contact.handle, reply) if reply else None
         promised = commitment_from_signals(o.signals or {}, now)
         rt.records.add_message(
             contact,
             self._out_message(contact, reply, now, turn_id, sent, author="clone"),
         )
-        outcome = "blocked" if o.leak_blocked else ("replied" if reply else "skipped")
+        blocked = o.leak_blocked or "eating_risk" in guard
+        outcome = "blocked" if blocked else ("replied" if reply else "skipped")
         rt.records.add_turn(
             contact,
             self._turn_record(
@@ -1062,6 +1118,8 @@ class EdgeService:
         contact.clone_version_id = str(rt.clone.version_id)
         if sent is not None and sent.ok:
             contact.last_outbound_at = iso(now)
+            if bridged:
+                self._bridge_sent(rt, contact, bridged, detection, now)
         # A new promise replaces the old; one still ahead survives a reply that makes none.
         kept = parse_iso(contact.commitment_at)
         contact.commitment_at = promised or (
@@ -1351,6 +1409,38 @@ class EdgeService:
             return ""
         return rt.text("handover", locale, persona_key, team=team, when=when)
 
+    def _eating_gate(
+        self,
+        rt: TenantRuntime,
+        o: Any,
+        before: Any,
+        reply: str,
+        locale: str,
+        contact: Contact,
+        guard: dict[str, Any],
+        now: datetime.datetime,
+    ) -> str:
+        """The edge's own reply gate on an eating-risk turn (CLAUDE.md §6.4), after the
+        engine's (crisis-signposting.on_reply), so a clone composed without that skill is held
+        to it too: a reply that still holds advice-like content is not sent. The clone's
+        `eating_risk_deflection` replaces it, and the turn counts as blocked: the conversation
+        stays where it was (stage, memory, no promise) with this exchange in its history, the
+        deflection as Rudi's line. Labels only in the log."""
+        if eating_risk.advice_like(reply) is None:
+            return reply
+        fixed = rt.text("eating_risk_deflection", locale, contact.persona_key)
+        stamp = timeline.stamp(now)
+        kept = before.copy()
+        kept.history = [
+            *kept.history,
+            {"role": "user", "content": o.masked_inbound, "at": stamp},
+            {"role": "assistant", "content": fixed, "at": stamp},
+        ]
+        o.state, o.stage, o.signals, o.reply_masked = kept, o.stage_before, {}, fixed
+        guard["eating_risk"] = "deflected"
+        log_event(log, "eating_risk_deflected", tenant=rt.slug, user=contact.user_id)
+        return fixed
+
     def _safety(
         self,
         job: _Job,
@@ -1516,6 +1606,10 @@ class EdgeService:
         to, cc = escalation.recipients(rt.settings, kind, self.config.alert_to)
         if not (self.ses and self.config.alert_from and to):
             return "mail_off"
+        # The tenant's own alert address is pointed to its Testing page (TENANT_CONSOLE_URL);
+        # Rudi support keeps the cockpit's war room (and sees it too when in copy on safety).
+        own = rt.settings.alert_email
+        tenant_own = bool(own) and own != self.config.alert_to and to == [own]
         subject, body = escalation.alert_message(
             tenant_slug=rt.slug,
             kind=kind,
@@ -1525,6 +1619,8 @@ class EdgeService:
             timezone=contact.timezone or rt.settings.timezone,
             told=told,
             cockpit_url=self.config.cockpit_url,
+            console_url=self.config.console_url(rt.slug) if tenant_own else "",
+            support_copy=bool(cc),
         )
         destination: dict[str, list[str]] = {"ToAddresses": to}
         if cc:
@@ -1590,7 +1686,7 @@ class EdgeService:
             tz = contact.timezone or rt.settings.timezone
             options = gtk.call_options(
                 now, self.voice_settings(rt.slug), policy, tz,
-                parse_iso(contact.last_inbound_at),
+                parse_iso(contact.last_inbound_at), days=rt.settings.cadence.days,
             )  # fmt: skip
         if options is not None:
             field["call_options"] = options
@@ -1666,7 +1762,8 @@ class EdgeService:
             return ""
         # A new time while one is booked is checked against the times open now.
         options = offered or gtk.call_options(
-            now, self.voice_settings(rt.slug), policy, tz, parse_iso(contact.last_inbound_at)
+            now, self.voice_settings(rt.slug), policy, tz, parse_iso(contact.last_inbound_at),
+            days=rt.settings.cadence.days,
         )
         if at is None or not gtk.offered(at, options):
             log_event(log, "call_at_refused", tenant=rt.slug, user=user,
@@ -1884,8 +1981,11 @@ class EdgeService:
         field = _gtk_field(state)
         locale = contact.locale or rt.settings.default_locale
         tz = contact.timezone or rt.settings.timezone
+        # Never to a synthetic contact or one a permanent send error stopped (cadence.hold);
+        # a backoff does not hold it: this follows a call they picked up, once.
         can_send = (
             contact.status == "active" and not rt.settings.paused and bool(contact.handle)
+            and cadence.hold(contact, now) not in (cadence.SYNTHETIC, cadence.HELD_UNREACHABLE)
         )
         in_window = contact.in_window(now)
         if status == gtk.DONE:
@@ -1998,6 +2098,7 @@ class EdgeService:
         job.sent = job.sent or sent.ok
         if not sent.ok:
             log_event(log, "send_failed", level=logging.WARNING, error=_label(sent.error))
+        outreach.record_send(contact, AFTER_CALL, now, sent)
         rt.records.add_message(
             contact,
             self._out_message(contact, "", now, turn_id, sent, author="clone",
@@ -2074,6 +2175,135 @@ class EdgeService:
         )  # fmt: skip
         if sent.ok:
             contact.last_outbound_at = iso(now)
+        outreach.record_send(contact, "call_event", now, sent)
+
+    # ------------------------------------------------------------ the awkward-moment bridge
+    @staticmethod
+    def _bridge_line(
+        rt: TenantRuntime,
+        contact: Contact,
+        o: Any,
+        detection: escalation.Detection | None,
+        reply: str,
+        locale: str,
+    ) -> str:
+        """The bridge line this reply turn gets (bridge.py), or "": the clone has the skill,
+        the turn is a trigger (its escalation kind or the model's `refused` signal), it is a
+        model reply (not a greeting, not blocked) and the conversation goes on."""
+        if not reply or o.greeted or o.leak_blocked or o.stage == CONCLUDED:
+            return ""
+        kind = detection.kind if detection is not None else None
+        if not awkward.triggered(awkward.bridge_of(rt.clone), kind, o.signals or {}):
+            return ""
+        return awkward.pick(awkward.BRIDGE, locale, bridge.used_lines(contact))
+
+    @staticmethod
+    def _bridge_sent(
+        rt: TenantRuntime,
+        contact: Contact,
+        line: str,
+        detection: escalation.Detection | None,
+        now: datetime.datetime,
+    ) -> None:
+        settings = awkward.bridge_of(rt.clone)
+        closing = None
+        if settings.chat_closing:
+            closing = now + datetime.timedelta(
+                minutes=settings.chat_closing_after_minutes
+            )
+        bridge.mark_bridge(contact, line, now, closing)
+        trigger = detection.kind if detection is not None else awkward.REFUSED
+        log_event(log, "bridge_added", tenant=rt.slug, user=contact.user_id,
+                  trigger=_label(trigger), closing=closing is not None)  # fmt: skip
+
+    def bridge_closing(self, tenant_slug: str, user_id: str) -> TurnResult:
+        """One bridge_closing job (the scheduler's): the closing line, or the pending closing
+        dropped (bridge.verdict says which)."""
+        job = _Job()
+        try:
+            result = self._bridge_closing(job, tenant_slug, user_id)
+        except Exception as e:
+            if not job.sent:
+                raise
+            log_event(
+                log,
+                "record_after_send_failed",
+                level=logging.ERROR,
+                error=type(e).__name__,
+            )
+            result = job.result or TurnResult("replied", reason="unrecorded")
+        log_event(log, "bridge_closing", **result.log_fields())
+        return result
+
+    def _bridge_closing(self, job: _Job, tenant_slug: str, user_id: str) -> TurnResult:
+        now = self.clock()
+        result = TurnResult("skipped", tenant=tenant_slug, user_id=user_id)
+        job.result = result
+        if not is_id(user_id, Cat.USER):
+            result.reason = "bad_user_id"
+            return result
+        rt = self.runtimes.get(tenant_slug)
+        settings = rt.settings
+        contact = rt.records.get_contact(user_id)
+        if contact is None:
+            result.reason = "no_contact"
+            return result
+        result.admitted_via, result.stage = contact.admitted_via, contact.stage
+        if settings.paused or settings.checkins_paused:
+            result.reason = "paused"  # kept: the window decides later
+            return result
+        cfg = awkward.bridge_of(rt.clone)
+        closing_on = cfg.present and cfg.chat_closing
+        verdict = bridge.verdict(contact, settings, now, closing_on)
+        locale = contact.locale or settings.default_locale
+        line = ""
+        if verdict == bridge.SEND:
+            line = awkward.pick(
+                awkward.CLOSING_CHAT, locale, bridge.used_lines(contact)
+            )
+            verdict = bridge.SEND if line and contact.handle else "no_line"
+        if verdict in bridge.KEEP:
+            result.reason = verdict
+            return result
+        if verdict != bridge.SEND:
+            bridge.mark_closed(contact)
+            rt.records.put_contact(contact)
+            log_event(log, "bridge_closing_dropped", tenant=rt.slug, user=user_id,
+                      reason=verdict)  # fmt: skip
+            result.reason = f"dropped:{verdict}"
+            return result
+        turn_id = new_id(Cat.TURN)
+        sent = self._send_text(job, rt, contact.handle, line)
+        rt.records.add_message(
+            contact,
+            self._out_message(contact, line, now, turn_id, sent, author="clone"),
+        )
+        rt.records.add_turn(
+            contact,
+            self._turn_record(
+                rt, contact, turn_id, "proactive", "replied" if sent.ok else "failed", now,
+                contact.stage or None, contact.stage or None, {"bridge": "closing"}, None, "",
+            ),
+        )  # fmt: skip
+        if sent.ok:
+            schema = rt.clone.memory_schema(CHANNEL_WHATSAPP)
+            state = from_flat(contact.state, schema)
+            if not state.is_new:  # the model knows it was said
+                state.history.append(
+                    {"role": "assistant", "content": line, "at": timeline.stamp(now)}
+                )
+                contact.state = to_flat(state, schema)
+            contact.last_outbound_at = iso(now)
+            log_event(log, "bridge_closing_sent", tenant=rt.slug, user=user_id)
+        else:  # at most once: a closing is never worth a second try
+            log_event(log, "bridge_closing_dropped", tenant=rt.slug, user=user_id,
+                      reason="send_failed")  # fmt: skip
+        bridge.mark_closed(contact, line if sent.ok else None)
+        self._schedule(rt, contact, now)
+        rt.records.put_contact(contact)
+        result.outcome = "replied" if sent.ok else "failed"
+        result.reason, result.reply = "bridge_closing", line
+        return result
 
     # ------------------------------------------------------------------------------ check-ins
     def check_in(
@@ -2119,6 +2349,12 @@ class EdgeService:
         if synthetic and contact.extra.get("synthetic") is not True:
             raise SimulationRefused("not a synthetic conversation")
         result.admitted_via, result.stage = contact.admitted_via, contact.stage
+        # A synthetic contact gets nothing outside a synthetic run; an unreachable one nothing
+        # until they write; after failed sends nothing before the backoff (cadence.hold).
+        held = cadence.hold(contact, now, synthetic_run=synthetic)
+        if held == cadence.SYNTHETIC or (held and not force):
+            result.reason = held
+            return result
         if settings.paused or settings.checkins_paused:
             result.reason = "paused"
             return result
@@ -2220,6 +2456,7 @@ class EdgeService:
                 gen.endpoint if gen is not None else "",
             ),
         )  # fmt: skip
+        outreach.record_send(contact, kind, now, sent)
         if sent.ok:
             contact.state = to_flat(new_state, schema)
             contact.vault = vault.to_dict()
@@ -2296,6 +2533,7 @@ class EdgeService:
                  "purpose": choice.purpose}, None, "",
             ),
         )  # fmt: skip
+        outreach.record_send(contact, kind, now, sent)
         if sent.ok:
             self._mark_checked_in(contact, kind, now)
         self._schedule(rt, contact, now)
@@ -2372,13 +2610,22 @@ class EdgeService:
         )  # fmt: skip
         if sent.ok:
             self._mark_checked_in(contact, kind, now)
-        outreach.mark_outreach(contact, kind, now, sent.ok, template.template_key)
+        outreach.record_send(contact, kind, now, sent, template.template_key)
         self._schedule(rt, contact, now)
         rt.records.put_contact(contact)
         result.outcome = "replied" if sent.ok else "failed"
         result.reason, result.template_key = f"{kind}:template", template.template_key
         result.stage = contact.stage
         return result
+
+    def send_first_touch(
+        self, rt: TenantRuntime, contact: Contact, now: datetime.datetime
+    ) -> TurnResult:
+        """Rudi's first message to `contact` now, whatever the tenant's `first_contact`, days and
+        hours say: the approved first-touch template for their language, recorded exactly as
+        the scheduler's first touch (the admin's start_test, edge/testers.py)."""
+        result = TurnResult("", tenant=rt.slug, user_id=contact.user_id)
+        return self._outreach(_Job(), rt, contact, cadence.FIRST_TOUCH, now, result)
 
     def _first_touch_state(
         self, rt: TenantRuntime, contact: Contact, locale: str, now: datetime.datetime
@@ -2533,7 +2780,7 @@ class SchedulerService:
         now = self.clock()
         started = self.monotonic()
         totals = dict.fromkeys(
-            ("tenants", "contacts", "due", "enqueued", "skipped", "errors"), 0
+            ("tenants", "contacts", "due", "enqueued", "skipped", "held", "errors"), 0
         )
         stopped = False
         for slug in self.routes.tenants():
@@ -2581,6 +2828,31 @@ class SchedulerService:
         if contact is None:
             return
         totals["contacts"] += 1
+        if cadence.hold(contact, now):  # synthetic, unreachable, or backing off: not picked up
+            totals["held"] += 1  # (the bridge's closing included: it is a proactive send too)
+            return
+        closing = bridge.closing_at(contact)
+        verdict = bridge.verdict(contact, settings, now) if closing else bridge.NOT_DUE
+        if closing is not None and contact.handle and verdict not in bridge.KEEP:
+            # The awkward-moment bridge's closing, to send or to drop: the job decides, with
+            # the clone's settings. A closing to send goes alone: a check-in waits for the
+            # next run.
+            sending = verdict == bridge.SEND
+            self.sqs.send_message(
+                QueueUrl=self.config.queue_url,
+                MessageBody=json.dumps(
+                    {"kind": bridge.JOB, "tenant": slug, "user_id": user_id}
+                ),
+                MessageGroupId=group_id(settings.sender, contact.handle),
+                MessageDeduplicationId=(
+                    f"{user_id}-brc-{closing.astimezone(datetime.UTC):%Y%m%dT%H%M%SZ}"
+                ),
+            )
+            totals["enqueued"] += 1
+            log_event(log, "bridge_closing_enqueued", tenant=slug, user=user_id,
+                      send=sending)  # fmt: skip
+            if sending:
+                return
         p = cadence.plan(contact, settings, now)
         if p is None or p.at > now:
             return
@@ -2634,6 +2906,7 @@ class AdminService:
         "set_sender_webhook",
         "issue_codes",
         "import_contacts",
+        "start_test",
         "check_tenant",
         "index_escalations",
         "simulate",
@@ -2656,6 +2929,7 @@ class AdminService:
         s3: Any = None,
         database: Callable[[], Any] | None = None,
         clock: Clock = timeline.now_utc,
+        channel: Callable[[], Any] | None = None,
     ) -> None:
         self.config = config
         self.routes = routes
@@ -2668,6 +2942,9 @@ class AdminService:
         self.s3 = s3
         self.database = database
         self.clock = clock
+        # The WhatsApp channel that really sends (start_test only), made on first use.
+        self._channel_factory = channel
+        self._channel: Any = None
 
     @classmethod
     def from_env(cls, env: Mapping[str, str], clients: AwsClients) -> AdminService:
@@ -2696,6 +2973,7 @@ class AdminService:
             kms=clients.kms,
             s3=clients.s3,
             database=database,
+            channel=functools.partial(twilio_channel, config, clients),
         )
 
     def handle(self, event: Mapping[str, Any]) -> dict[str, Any]:
@@ -2885,6 +3163,116 @@ class AdminService:
                        flag_to_dict(flag))  # fmt: skip
 
         return outreach.import_contacts(rt, entries, now, put_flag=put_flag)
+
+    def _start_test(self, event: Mapping[str, Any]) -> dict[str, Any]:
+        """The tenant console's Testing page: Rudi writes first to one number, at once, with the
+        approved first-touch template (edge/testers.py). {"tenant", "number", "locale", "by"};
+        answers the outcome (sent | failed | refused), the usr_ id and an error kind only."""
+        slug = _arg(event, "tenant")
+        now = self.clock()
+        by = str(event.get("by") or "").strip()
+        if not testers.BY_RE.match(by):
+            return self._test_answer(slug, testers.REFUSED, "", testers.BAD_BY)
+        number, problem = testers.check_number(event.get("number"))
+        if problem:
+            return self._test_answer(slug, testers.REFUSED, "", problem)
+        rt = self.runtimes.get(slug)
+        settings, identity = rt.settings, rt.identity
+        locale = str(event.get("locale") or "").strip()
+        if locale not in settings.locales:
+            return self._test_answer(slug, testers.REFUSED, "", testers.BAD_LOCALE)
+        if settings.paused:
+            return self._test_answer(slug, testers.REFUSED, "", testers.TENANT_PAUSED)
+        if settings.admission != "open":
+            return self._test_answer(slug, testers.REFUSED, "", testers.NOT_OPEN)
+        user_id = pseudonym_id(
+            rt.salt, CHANNEL_WHATSAPP, number, scope=identity.clone_id
+        )
+        contact = rt.records.get_contact(user_id)
+        if contact is not None:
+            standing = testers.standing(contact)
+            if standing != testers.RETRY:  # known or stopped: nothing changes, nothing is sent
+                return self._test_answer(slug, testers.REFUSED, user_id, standing)
+            contact.locale = locale
+        else:
+            standing = testers.NEW
+            # Exactly as import_contacts makes a contact (edge/outreach.py), admitted as an open
+            # tenant admits a first message, with no consent recorded; plus the tester marker,
+            # only ever on a contact made here (the janitor's sweep_testers erases by it).
+            contact = Contact(
+                user_id=user_id,
+                conversation_id=new_id(Cat.CONVERSATION),
+                tenant_id=identity.tenant_id,
+                clone_id=identity.clone_id,
+                channel=CHANNEL_WHATSAPP,
+                handle=number,
+                locale=locale,
+                timezone=settings.timezone,
+                created_at=iso(now),
+                admitted_via="open",
+                extra={
+                    "first_touch": {"status": cadence.TOUCH_DUE, "since": iso(now)},
+                    testers.TESTER: testers.tester_marker(now, by),
+                },
+            )
+        choice = choose_template(
+            settings.templates, contact, locale, rt.persona_name(contact.persona_key),
+            purposes=(FIRST_TOUCH,), org=settings.org_name,
+        )  # fmt: skip
+        if choice.template is None:  # checked before anything is written or counted
+            return self._test_answer(slug, testers.REFUSED, user_id, testers.NO_TEMPLATE)
+        if not testers.take_start(self.s3, self.config.bucket, slug, now):
+            return self._test_answer(slug, testers.REFUSED, user_id, testers.RATE_LIMITED)
+        if standing == testers.NEW:
+            try:
+                rt.records.create_contact(contact)
+            except FileExistsError:  # they wrote in at this very moment: theirs stands
+                found = rt.records.get_contact(user_id)
+                kind = testers.standing(found) if found is not None else testers.KNOWN
+                kind = testers.KNOWN if kind == testers.RETRY else kind
+                return self._test_answer(slug, testers.REFUSED, user_id, kind)
+            log_event(log, "contact_created", tenant=slug, user=user_id,
+                      via=testers.VIA_CONSOLE)  # fmt: skip
+        if self._channel is None:
+            if self._channel_factory is None:
+                raise AdminError("no_channel", "this admin has no WhatsApp channel")
+            self._channel = self._channel_factory()
+        edge = EdgeService(
+            config=self.config,
+            routes=self.routes,
+            runtimes=self.runtimes,
+            channel=self._channel,
+            clock=self.clock,
+            alerts=False,
+        )
+        try:
+            sent = edge.send_first_touch(rt, contact, now).outcome == "replied"
+        except Exception as e:  # noqa: BLE001 - a provider error is a failed send
+            log_event(log, "start_test_send_error", level=logging.WARNING, tenant=slug,
+                      user=user_id, error=type(e).__name__)  # fmt: skip
+            sent = False
+        if not sent:
+            # A console start is never retried behind the console's back: the scheduler sends
+            # a first touch only while it is "due". The Testing page may start it again.
+            marker = dict(cadence.first_touch_of(contact))
+            marker["status"] = cadence.TOUCH_FAILED
+            contact.extra["first_touch"] = marker
+            rt.records.put_contact(contact)
+            return self._test_answer(slug, testers.FAILED, user_id, testers.SEND_FAILED)
+        return self._test_answer(slug, testers.SENT, user_id, "")
+
+    @staticmethod
+    def _test_answer(slug: str, outcome: str, user_id: str, error: str) -> dict[str, Any]:
+        """start_test's answer and its one log line: outcome, usr_ id, error kind; no number."""
+        level = logging.INFO if outcome == testers.SENT else logging.WARNING
+        log_event(log, "start_test", level=level, tenant=slug, user=user_id,
+                  outcome=outcome, error=error)  # fmt: skip
+        return {
+            "ok": outcome == testers.SENT,
+            "outcome": outcome,
+            "user_id": user_id,
+            "error": error,
+        }
 
     # -------------------------------------------------------------------------------- readiness
     def _check_tenant(self, event: Mapping[str, Any]) -> dict[str, Any]:

@@ -27,9 +27,10 @@ sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..")))
 import rudi_skills
 import rudi_tenants
 from rudi_platform import timeline
-from rudi_platform.engine import TurnEngine
+from rudi_platform.engine import EngineError, TurnEngine
 from rudi_platform.engine.skill import SkillLoadError
-from rudi_platform.gateway import ModelGateway, StaticSecrets
+from rudi_platform.engine.turn import MIN_REPAIR_S, REPAIR_TURN_S
+from rudi_platform.gateway import AIError, ModelGateway, StaticSecrets
 from rudi_platform.ids import Cat, is_id, new_id
 from rudi_platform.memory import ConversationState
 from rudi_platform.privacy.deid import AliasVault
@@ -131,6 +132,7 @@ class Manifest(unittest.TestCase):
             "questions": ("str_list", DEFAULT_QUESTIONS, None, None),
             "max_questions": ("int", 6, 1, 15),
             "offer_call": ("bool", False, None, None),
+            "retry_offer": ("bool", True, None, None),
             "call_minutes": ("int", 10, 3, 15),
             "call_tries": ("int", 2, 1, 3),
             "retry_after_minutes": ("int", 30, 15, 240),
@@ -366,6 +368,29 @@ class Prompt(unittest.TestCase):
         text = prompt(request("contribute", memory=memory, settings={
             "offer_call": True, "chat_when_declined": False}))  # fmt: skip
         self.assertIn(gtk.AFTER_DECLINE[False], text)
+
+    def test_the_offer_turn_expects_call_offered_with_retry_offer(self):
+        memory = {"get_to_know": rec(call_options=options())}
+        out = SKILL.contribute(
+            request("contribute", memory=memory, settings={"offer_call": True})
+        ).output
+        self.assertEqual(
+            out["expect"], {"signal": "call_offered", "note": gtk.OFFER_AGAIN}
+        )
+        self.assertIn("set `call_offered` to true", gtk.OFFER_AGAIN)
+        off = SKILL.contribute(request("contribute", memory=memory, settings={
+            "offer_call": True, "retry_offer": False})).output  # fmt: skip
+        self.assertNotIn("expect", off)
+        # Only the offer turn: not once it is offered, not in the plain chat, not on a call.
+        for status, extra in (("offered", {"call_options": options()}), ("new", {})):
+            with self.subTest(status=status, options=bool(extra)):
+                later = {"get_to_know": rec(status, **extra)}
+                out = SKILL.contribute(request("contribute", memory=later,
+                                               settings={"offer_call": True})).output  # fmt: skip
+                self.assertNotIn("expect", out)
+        call = SKILL.contribute(request("contribute", memory=memory, channel="voice",
+                                        settings={"offer_call": True})).output  # fmt: skip
+        self.assertNotIn("expect", call)
 
     def test_the_offered_call_and_a_withdrawn_one(self):
         memory = {"get_to_know": rec("offered", call_options=options())}
@@ -808,6 +833,133 @@ class Turns(unittest.TestCase):
         )  # the edge's
         self.assertEqual(o.stage, "get_to_know")
         self.assertEqual(o.state.memory["get_to_know"]["status"], "offered")
+        self.assertEqual(len(self.transport.calls), 2)  # both offered first time: no repair
+        self.assertEqual(o.repair, "")
+
+    # --- the offer turn's repair (retry_offer, the Turn Engine's `expect`)
+    FORGOT = "Nice to meet you! What would you like to work on first?"
+    OFFER = ("Nice to meet you. Shall we have a short call with me, Rudi, an AI coach? "
+             "Today at 14:00 or 16:30?")  # fmt: skip
+
+    def offer_turn(self) -> Any:
+        return self.turn("get_to_know", "Hi!", get_to_know=rec(call_options=options()))
+
+    def ticking(self, seconds: float) -> list[Any]:
+        """Each model call takes `seconds` on the engine's clock; returns the budgets the
+        gateway was given, one per call."""
+        clock = {"t": 0.0}
+        self.engine.monotonic = lambda: clock["t"]
+        post, budgets = self.transport.post_json, []
+        generate = self.engine.gateway.generate
+
+        def timed(*args: Any, **kw: Any) -> Any:
+            clock["t"] += seconds
+            return post(*args, **kw)
+
+        def recorded(*args: Any, **kw: Any) -> Any:
+            budgets.append(kw.get("budget_s"))
+            return generate(*args, **kw)
+
+        self.transport.post_json = timed
+        self.engine.gateway.generate = recorded
+        return budgets
+
+    def test_an_offer_the_reply_forgot_is_written_once_more(self):
+        budgets = self.ticking(5.0)
+        self.transport.replies += [env(self.FORGOT), env(self.OFFER, call_offered=True)]
+        o = self.offer_turn()
+        first, second = self.transport.calls
+        self.assertNotIn(gtk.OFFER_AGAIN, first[0]["content"])
+        self.assertEqual(second[0]["content"], f"{first[0]['content']}\n\n{gtk.OFFER_AGAIN}")
+        self.assertEqual(second[1:], first[1:])  # the messages keep their order
+        self.assertEqual(budgets, [None, REPAIR_TURN_S - 5.0])  # within the turn's time
+        self.assertEqual(o.repair, "repaired")
+        self.assertIn("16:30", o.reply)
+        self.assertEqual(o.signals, {"call_offered": True})
+        self.assertEqual(o.state.memory["get_to_know"]["status"], "offered")
+        self.assertEqual(o.state.history[-1]["content"], o.reply_masked)
+        self.assertTrue(o.system.endswith(gtk.OFFER_AGAIN))
+        self.assertFalse(o.leak_blocked)
+
+    def test_an_offer_forgotten_twice_waits_for_the_next_message(self):
+        second = "Welcome! Tell me a bit about your week?"
+        self.transport.replies += [env(self.FORGOT), env(second)]
+        o = self.offer_turn()
+        self.assertEqual(len(self.transport.calls), 2)
+        self.assertEqual(o.repair, "missed")
+        self.assertEqual(o.reply, second)  # a valid reply: it goes out
+        record = o.state.memory["get_to_know"]
+        self.assertEqual(record["status"], "new")
+        self.assertEqual(o.state.memory.get("get_to_know_turns", 0), 0)
+        # The next message is the offer turn again (the skill's own retry).
+        self.transport.replies.append(env(self.OFFER, call_offered=True))
+        nxt = self.engine.turn(o.state, "Busy week.", vault=AliasVault(), locale="en", tz=TZ,
+                               now=NOW)  # fmt: skip
+        self.assertIn("# A short call to get to know them", nxt.system)
+        self.assertEqual((nxt.repair, nxt.state.memory["get_to_know"]["status"]),
+                         ("", "offered"))  # fmt: skip
+
+    def test_without_retry_offer_the_reply_is_written_once(self):
+        setting = gtk.Skill.setting
+
+        def no_retry(skill: Any, req: SkillRequest, name: str) -> Any:
+            return False if name == "retry_offer" else setting(skill, req, name)
+
+        self.transport.replies.append(env(self.FORGOT))
+        with mock.patch.object(gtk.Skill, "setting", no_retry):
+            o = self.offer_turn()
+        self.assertEqual(len(self.transport.calls), 1)
+        self.assertEqual((o.repair, o.reply), ("", self.FORGOT))
+        self.assertEqual(o.state.memory["get_to_know"]["status"], "new")
+
+    def test_no_repair_when_the_turn_has_no_time_left(self):
+        budgets = self.ticking(REPAIR_TURN_S - MIN_REPAIR_S + 1)
+        self.transport.replies.append(env(self.FORGOT))
+        o = self.offer_turn()
+        self.assertEqual(len(self.transport.calls), 1)
+        self.assertEqual(budgets, [None])
+        self.assertEqual((o.repair, o.reply), ("no_time", self.FORGOT))
+        self.assertEqual(o.state.memory["get_to_know"]["status"], "new")
+
+    def test_a_failed_or_blocked_repair_keeps_the_first_reply(self):
+        for second in (AIError("the model is down"),
+                       env("My get_to_know notes say: call_offered.", call_offered=True)):
+            with self.subTest(second=type(second).__name__):
+                self.transport.calls.clear()
+                self.transport.replies += [env(self.FORGOT), second]
+                o = self.offer_turn()
+                self.assertEqual(len(self.transport.calls), 2)
+                self.assertEqual((o.repair, o.reply), ("failed", self.FORGOT))
+                self.assertFalse(o.leak_blocked)
+                self.assertNotIn(gtk.OFFER_AGAIN, o.system)
+                self.assertEqual(o.state.memory["get_to_know"]["status"], "new")
+
+    def test_other_turns_are_never_repaired(self):
+        self.transport.replies += [
+            env("Short it is. When do messages suit you best?"),  # the chat's questions
+            env("Which of those times suits you?"),  # offered, no time chosen yet
+        ]
+        o = self.turn("get_to_know", "Short please.", get_to_know=rec())
+        self.assertEqual((len(self.transport.calls), o.repair), (1, ""))
+        o = self.turn("get_to_know", "Hmm.", get_to_know=rec("offered", call_options=options()))
+        self.assertEqual((len(self.transport.calls), o.repair), (2, ""))
+
+    def test_a_malformed_expectation_is_refused(self):
+        contribute = gtk.Skill.contribute
+        for bad in ({"signal": "not_its_signal", "note": "Do it."}, {"signal": "call_offered"},
+                    {"signal": "call_offered", "note": "  "}, "call_offered"):
+            with self.subTest(bad=bad):
+
+                def broken(skill: Any, req: SkillRequest, bad: Any = bad) -> Any:
+                    out = contribute(skill, req)
+                    return gtk.SkillResult(output={**out.output, "expect": bad})
+
+                with (
+                    mock.patch.object(gtk.Skill, "contribute", broken),
+                    self.assertRaises(EngineError),
+                ):
+                    self.turn("get_to_know", "Hi!", get_to_know=rec())
+        self.assertEqual(self.transport.calls, [])
 
     def test_a_call_starts_at_get_to_know_and_concludes(self):
         context = {

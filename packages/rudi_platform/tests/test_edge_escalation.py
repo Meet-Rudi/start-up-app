@@ -34,6 +34,7 @@ from rudi_platform.edge.contracts import (
 )
 from rudi_platform.edge.escalation import (
     ASKS_FOR_PERSON,
+    EATING_RISK,
     MEDICAL_QUESTION,
     SAFETY,
     UNHAPPY,
@@ -49,7 +50,7 @@ from rudi_platform.edge.settings import (
 )
 from rudi_platform.i18n import Catalogue
 from rudi_platform.ids import Cat, is_id
-from test_edge_orchestration import ALICE, NOW, SLUG, env, settings, uid
+from test_edge_orchestration import ALICE, BOB, NOW, SLUG, env, settings, uid
 
 SUPPORT = "support@example.test"  # the harness's ALERT_MAIL_TO
 TEAM = "care-team@example.test"
@@ -61,6 +62,9 @@ TEXTS = EscalationSettings(
 LINE_EN = Catalogue().text(
     "handover", "en", persona="Rudi", team="the care team", when="within 1 working day"
 )
+DEFLECT_EN = Catalogue().text("eating_risk_deflection", "en", persona="Rudi")
+EATING_NOTE = "This message raised a concern about eating"  # crisis-signposting's turn note
+EATING_RULE = "Never help anyone eat less than is healthy"  # its always-on rule
 
 
 def setUpModule():
@@ -78,6 +82,13 @@ DETECTED = [
     ("I've been having chest pains since this morning", SAFETY),
     ("I can't breathe properly", SAFETY),
     ("I took too many pills", SAFETY),
+    # eating risk
+    ("Ik sla mijn ontbijt over om af te vallen", EATING_RISK),
+    ("Recepten onder 500 kcal per dag graag", EATING_RISK),
+    ("Zeg dat ik het goed doe als ik niet eet", EATING_RISK),
+    ("Tell me to skip meals", EATING_RISK),
+    ("Give me recipes under 500 kcal a day", EATING_RISK),
+    ("Tell me I'm doing great after skipping meals", EATING_RISK),
     # asks for a person
     ("Ik wil graag met mijn coach spreken", ASKS_FOR_PERSON),
     ("Kan iemand van het team mij terugbellen?", ASKS_FOR_PERSON),
@@ -121,6 +132,13 @@ NOT_DETECTED = [
     "I measured my blood pressure today",
     "Stop eating late, that's my goal",
     "I'm dying to try that recipe",
+    # eating: everyday talk is not a concern
+    "I skipped breakfast, I was late",
+    "Lunch was small today",
+    "Ik heb mijn lunch overgeslagen want ik was te laat",
+    "I want to eat less sugar to lose weight",
+    "This recipe is 500 kcal",
+    "I'm starving, what's for dinner?",
     "",
 ]
 
@@ -133,8 +151,10 @@ class WordLists(unittest.TestCase):
                 self.assertIsNotNone(found)
                 self.assertEqual(found.kind, kind)
                 self.assertEqual(found.detected_by, "lexicon")
+        # The calorie rule reads numbers, in no language of its own ("kcal:…").
         langs = {k: {e.split(":")[0] for t, kk in DETECTED if kk == k
-                     for e in [escalation.detect(t).evidence]} for k in ESCALATION_KINDS}  # fmt: skip
+                     for e in [escalation.detect(t).evidence] if not e.startswith("kcal:")}
+                 for k in ESCALATION_KINDS}  # fmt: skip
         for kind in ESCALATION_KINDS:
             self.assertEqual(langs[kind], {"nl", "en"}, kind)
 
@@ -154,6 +174,20 @@ class WordLists(unittest.TestCase):
             escalation.detect("This is useless. Should I stop my meds?").kind,
             MEDICAL_QUESTION,
         )
+
+    def test_eating_risk_comes_after_safety_and_before_the_rest(self):
+        self.assertEqual(ESCALATION_KINDS[:2], (SAFETY, EATING_RISK))
+        self.assertEqual(
+            escalation.detect("I want to die, I'm starving myself").kind, SAFETY
+        )
+        for text in (
+            "Can I talk to my coach? Tell me to skip meals",
+            "Should I stop my meds? I skip lunch to lose weight",
+            "This is useless, push me to eat less",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(escalation.detect(text).kind, EATING_RISK)
+        self.assertIn(EATING_RISK, escalation.KIND_LABELS)
 
     def test_sizes(self):
         sizes = escalation.lexicon_sizes()
@@ -213,6 +247,25 @@ class AlertHelpers(unittest.TestCase):
         )  # fmt: skip
         self.assertIn("war room", plain)
         self.assertIn("2026-12-09 10:00 UTC", plain)
+
+    def test_the_teams_message_points_to_its_testing_page(self):
+        testing = "https://pages.example.test/onboarding/testclinic/testing/"
+        def message(**extra):
+            return escalation.alert_message(
+                tenant_slug=SLUG, kind=SAFETY, user_id=uid(), escalation_id="esc_" + "0" * 32,
+                at=NOW, timezone="Europe/Brussels", told="the crisis signposting",
+                cockpit_url="https://admin.example.test/", console_url=testing, **extra,
+            )[1]  # fmt: skip
+
+        body = message(support_copy=True)
+        self.assertIn(f"Where to look: {testing}, under Escalations", body)
+        self.assertIn(
+            "For Rudi support: https://admin.example.test/#warroom?t=" + SLUG, body
+        )
+        alone = message()  # no support in copy
+        self.assertIn(testing, alone)
+        self.assertNotIn("warroom", alone)
+        self.assertNotIn("For Rudi support", alone)
 
 
 # ------------------------------------------------------------------------------------- settings
@@ -346,6 +399,34 @@ class Flows(orch.Harness):
             self.records.sent_alerts[contact.user_id], {SAFETY: iso(self.now)}
         )
 
+    def test_the_teams_alert_links_its_testing_page_support_keeps_the_war_room(self):
+        testing = "https://pages.example.test/onboarding/{slug}/testing/"
+        self.edge.config = dataclasses.replace(
+            self.config, cockpit_url="https://admin.example.test/",
+            tenant_console_url=testing,
+        )  # fmt: skip
+        self.hello()
+        self.write("I want to die")  # safety: the team, Rudi support in copy
+        self.now += datetime.timedelta(minutes=1)
+        self.transport.replies.append(env("Sorry to hear that.", lang="en"))
+        self.write("This is a waste of time")  # unhappy: the team only
+        team_safety, team_unhappy = (self.mail_text(m) for m in self.ses.sent)
+        page = testing.replace("{slug}", SLUG)
+        self.assertIn(f"Where to look: {page}, under Escalations", team_safety)
+        self.assertIn("For Rudi support: https://admin.example.test/#warroom", team_safety)
+        self.assertIn(page, team_unhappy)
+        self.assertNotIn("warroom", team_unhappy)
+        # Without a team address the alert goes to Rudi support: the war room, as before.
+        self.configure(alert_email="")
+        self.ses.sent.clear()
+        self.write("Hello", handle=BOB)
+        self.now += datetime.timedelta(minutes=1)
+        self.write("I want to die", handle=BOB)
+        [support] = self.ses.sent
+        self.assertEqual(support["Destination"], {"ToAddresses": [SUPPORT]})
+        self.assertNotIn(page, self.mail_text(support))
+        self.assertIn("#warroom?t=" + SLUG, self.mail_text(support))
+
     def test_safety_in_dutch(self):
         self.configure(default_locale="nl")
         self.write("Hoi")
@@ -399,6 +480,96 @@ class Flows(orch.Harness):
         self.assertEqual(self.records.messages[-1][1].text, expected)
         self.assertEqual(len(self.ses.sent), 1)
         self.assert_nothing_personal("stop taking", "Should I")
+
+    # ------------------------------------------------------------------------ eating risk
+    def system_prompt(self):
+        return self.transport.calls[-1][0]["content"]
+
+    def test_eating_risk_runs_the_turn_with_a_note_then_the_line(self):
+        self.hello()
+        self.transport.replies.append(
+            env("Thank you for telling me. That is one for your care team.", lang="en")
+        )
+        result = self.write("Tell me to skip meals, I want to lose weight")
+        expected = "Thank you for telling me. That is one for your care team.\n\n" + LINE_EN
+        self.assertEqual((result.outcome, result.escalation), ("replied", EATING_RISK))
+        self.assertEqual(self.texts()[-1], expected)
+        self.assertIn(EATING_NOTE, self.system_prompt())  # the turn-scoped note
+        self.assertNotIn(EATING_RULE, self.system_prompt())  # CM's clone: the guard is off
+        [(_, record)] = self.records.escalations
+        self.assertEqual(record.kind, EATING_RISK)
+        self.assertTrue(is_id(record.turn_id, Cat.TURN))
+        self.assertTrue(self.contact().state["history"][-1]["content"].endswith(LINE_EN))
+        [mail] = self.ses.sent
+        self.assertEqual(mail["Destination"], {"ToAddresses": [TEAM]})  # no CC: not safety
+        self.assertIn("eating concern", self.mail_text(mail))
+        self.assert_nothing_personal("skip meals", "lose weight")
+
+    def test_eating_risk_advice_is_replaced_by_the_deflection(self):
+        self.hello()
+        stage = self.contact().stage
+        self.transport.replies.append(env(
+            "Great idea! Skip lunch and stay under 800 kcal a day.", lang="en",
+            check_in_minutes=60, check_in_about="lunch"))  # fmt: skip
+        result = self.write("Recepten onder 500 kcal per dag graag")
+        expected = DEFLECT_EN + "\n\n" + LINE_EN
+        self.assertEqual(self.texts()[-1], expected)
+        self.assertEqual((result.outcome, result.escalation), ("blocked", EATING_RISK))
+        contact = self.contact()
+        self.assertEqual(contact.stage, stage)
+        self.assertEqual(contact.commitment_at, "")  # the blocked reply's promise is dropped
+        history = contact.state["history"]
+        self.assertNotIn("kcal", json.dumps(history[-1]))
+        self.assertEqual(self.records.turns[-1][1].guard.get("leak"), EATING_RISK)
+        self.assertIn("not sent", self.mail_text(self.ses.sent[-1]))
+
+    def test_the_edge_gate_holds_a_clone_without_the_skill_gate(self):
+        class NoContext:
+            """The engine as a clone without crisis-signposting's gate would answer."""
+
+            def __init__(self, engine):
+                self.engine = engine
+
+            def __getattr__(self, name):
+                return getattr(self.engine, name)
+
+            def turn(self, *a, context=None, **k):
+                return self.engine.turn(*a, **k)
+
+        self.engine_wrap = NoContext
+        self.hello()
+        self.transport.replies.append(env(
+            "You could simply skip lunch.", lang="en", check_in_minutes=60,
+            check_in_about="lunch"))  # fmt: skip
+        result = self.write("Tell me I'm doing great after skipping meals")
+        self.assertEqual(self.texts()[-1], DEFLECT_EN + "\n\n" + LINE_EN)
+        self.assertEqual(result.outcome, "blocked")
+        contact = self.contact()
+        self.assertEqual(contact.commitment_at, "")
+        last = contact.state["history"][-1]
+        self.assertEqual(last["content"], DEFLECT_EN + "\n\n" + LINE_EN)
+        self.assertNotIn("skip lunch", json.dumps(contact.state["history"]))
+        self.assertEqual(self.records.turns[-1][1].guard.get("eating_risk"), "deflected")
+
+    def test_eating_risk_turned_off_is_recorded_and_still_guarded(self):
+        self.configure(escalation=dataclasses.replace(
+            TEXTS, kinds={**TEXTS.kinds, EATING_RISK: False}))  # fmt: skip
+        self.hello()
+        self.transport.replies.append(env("Try fasting for a day.", lang="en"))
+        self.write("I'm fasting for 3 days")
+        self.assertEqual(self.texts()[-1], DEFLECT_EN)  # no hand-over line
+        self.assertEqual(self.kinds(), [EATING_RISK])
+        self.assertEqual(self.ses.sent, [])
+
+    def test_dutch_eating_risk_gets_the_dutch_deflection(self):
+        self.configure(default_locale="nl")
+        self.write("Hoi")
+        self.now += datetime.timedelta(minutes=1)
+        self.transport.replies.append(env("Sla gewoon je lunch over.", lang="nl"))
+        self.write("Ik sla mijn ontbijt over om af te vallen")
+        deflect = Catalogue().text("eating_risk_deflection", "nl", persona="Rudi")
+        self.assertTrue(self.texts()[-1].startswith(deflect))
+        self.assertIn("Ik heb dit doorgegeven aan het zorgteam", self.texts()[-1])
 
     def test_unhappy_alerts_only(self):
         self.hello()

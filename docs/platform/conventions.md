@@ -267,10 +267,16 @@ pattern, behind the `MemoryStore` seam:
   turn reads it and shows the hot summary as it is (no model call); the memory job is its one
   writer, after each chat reply and once after a call. It is derived and rebuildable, not
   mirrored, and erased with the conversation's folder. It carries no names (roles only) and, by
-  default, no medical details. The reply's own history is capped at `window_chars` (default
-  2000). Settings: `window_chars`, `max_facts`, `window`, `categories`, `exclude_medical`,
-  `reflect_channels` (whatsapp, voice), `max_fact_chars`; `timing` is still accepted and has no
-  effect. A clone switches it on by composing the pack. A version 1 record (in the WhatsApp
+  default, no medical details and no money matters (each a prompt rule plus a deterministic
+  English/Dutch backstop that also keeps older facts out of the prompt). A coming situation keeps
+  its first day (`from`) beside its last (`until`), and each turn marks it "not started yet". A
+  full sheet drops the least important first: not-core before core (the model marks core facts),
+  then kinds by `priority`, then the oldest. Asked, the clone says plainly that it keeps a few
+  short notes, tells what it remembers in its own words and takes out what it is asked to forget
+  (section `notes`). The reply's own history is capped at `window_chars` (default 2000).
+  Settings: `window_chars`, `max_facts`, `window`, `categories`, `priority`, `exclude_medical`,
+  `exclude_money`, `reflect_channels` (whatsapp, voice), `max_fact_chars`; `timing` is still
+  accepted and has no effect. A clone switches it on by composing the pack. A version 1 record (in the WhatsApp
   state, no hot summary) is rendered from its facts and moves to memory.json on the first job.
 - **PlanetScale (Vitess, MySQL 8; decision #46)** is the system of record once live, reached
   only through the tenant guard (§8).

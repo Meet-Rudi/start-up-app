@@ -35,8 +35,14 @@ WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 PERSON_FIRST, RUDI_FIRST = "person_first", "rudi_first"
 FIRST_CONTACTS = (PERSON_FIRST, RUDI_FIRST)
 # What an inbound message can escalate to the tenant's team (edge/escalation.py), in the order
-# they are checked: safety before everything.
-ESCALATION_KINDS = ("safety", "asks-for-person", "medical-question", "unhappy")
+# they are checked: safety before everything, then an eating concern (guards/eating_risk.py).
+ESCALATION_KINDS = (
+    "safety",
+    "eating-risk",
+    "asks-for-person",
+    "medical-question",
+    "unhappy",
+)
 # What the edge itself puts in front of the team, beside what a message escalates: a booked
 # get-to-know call that did not reach the person after its tries (edge/get_to_know.py).
 UNREACHED = "unreached"
@@ -45,6 +51,11 @@ ALERT_KINDS = (*ESCALATION_KINDS, UNREACHED)
 # Numbers no person has: simulated conversations only (admin simulate / simulate_call / forget).
 # Never dialled, never alerted on.
 SIMULATED_PREFIXES = ("+1000", "+999")
+# Send errors no retry can fix (SendResult.error; Twilio's codes): an invalid To number (21211),
+# not a mobile number (21614), the person opted out with STOP (21610), not a WhatsApp recipient
+# (63003, 63024). A proactive send failing with one stops proactive sends to that person
+# (edge/outreach.py, the `unreachable` marker) until they write in. The one list of them.
+PERMANENT_SEND_ERRORS = frozenset({"21211", "21614", "21610", "63003", "63024"})
 ESCALATION_DETECTORS = (
     "lexicon",
     "model",
@@ -395,6 +406,11 @@ class SendResult:
     ok: bool
     provider_ref: str = ""
     error: str = ""  # an error kind or Twilio error code, never content
+
+    @property
+    def permanent(self) -> bool:
+        """A failure no retry can fix (PERMANENT_SEND_ERRORS)."""
+        return not self.ok and self.error in PERMANENT_SEND_ERRORS
 
 
 class WhatsAppChannel(Protocol):

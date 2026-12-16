@@ -505,3 +505,47 @@ not document the payload; the log shows what arrives.
 Open: whether ConversationRelay plays the reply's frames after an interrupted phrase (barge-in
 during the phrase) and whether it accepts the empty closing token were not tried on a live call;
 both follow the protocol as documented (`last` ends a talk cycle).
+
+## 12. The awkward-moment bridge on calls
+
+Added 2026-12-15, `edge/voice_service.py`; the lines and settings are the general skill
+`awkward-moment-bridge` (`packages/rudi_skills/awkward_moment_bridge`, its own pack). A clone
+without it calls exactly as before.
+
+1. **The bridge.** On a turn whose escalation kind (the detector: `medical-question`) or the
+   model's signal `refused` is one of the skill's `triggers` (`triggered`), and that does not end
+   the call (no farewell, no engine end, which includes the call-closing skill's time budget; no
+   safety, halt or failed turn), the reply is spoken as usual (late-reply phrase first when the
+   reply is late, sentence frames, the hand-over line after a medical question) and then a
+   `bridge` line from the skill's catalogue (`pick`: none said before on this call) as its own
+   last frame (`last: true`). Never on a crisis: safety never reaches the engine turn, and the
+   skill refuses it as a trigger. The bridge is part of what was said: the end of the model's
+   own copy of the reply, the stored outbound message and the memory job's words. The call's
+   progress keeps `bridge_lines` and `bridge` (`turn`, `at`, `state` "pending", `speech_s`: the
+   reply's and bridge's words at 2.7 a second, at most 20 s). `TurnReport.bridge` has the line;
+   `call_turn` logs `bridge: true`, never the words.
+2. **The silence.** The relay invocation that said the bridge keeps running and watches: first
+   `speech_s` (Rudi is still talking), then the skill's `call_silence_s` (8 s), polling the
+   call's progress every 0.5 s. The person's next prompt (another relay invocation) clears the
+   pending bridge as soon as it is loaded, before its model call; an `interrupt` clears it too
+   (`bridge_answered`, `via`). Either stops the wait at its next look, as does a newer turn or
+   the end of the call. Still silent at the end: the closing is claimed on the progress (state
+   "closing": a prompt arriving at that moment is dropped rather than answered over the
+   goodbye), a `closing_call` line is said (`last: true`), the call hangs up and ends with
+   reason `bridge-silence`; `bridge_closing` is logged (ids and the turn only) and the line is
+   stored as an outbound message. While it waits, the invocation wakes a second relay container
+   (the warmer), since this one is busy when the answer comes. No new IAM or AWS resource.
+3. **The budget.** API Gateway's WebSocket integration gives up after 29 s (and may write an
+   error frame to Twilio's socket), so the whole invocation, model call included, stays inside
+   27 s of the frame's arrival (`RELAY_BUDGET_S`). A wait that would not fit is not begun
+   (`bridge_wait_cut`, with `wait_s` and `left_s`): the call simply goes on, as without the
+   skill, and the person can still answer. The relay Lambda's 30 s timeout is unchanged.
+4. **simulate_call.** A `""` in `texts` is silence after Rudi's last line: after a bridge, the
+   closing at once (kind `closing`, its line in `spoken`, ended, `bridge-silence`; the bench does
+   not wait the seconds out); anywhere else, nothing happens and the next text follows.
+
+Open: a long reply after a medical question (reply, hand-over line and bridge over about 50
+words) leaves too little of the 27 s for the wait and is cut. Starting the wait from
+ConversationRelay's speaker event "agent stopped speaking" (a fresh invocation, its own 27 s)
+would cover it, but those events are only on for test calls and their payload is not documented.
+The 2.7 words a second is an estimate; the live calls' `relay_info` timings can tune it.

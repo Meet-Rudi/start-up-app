@@ -63,7 +63,12 @@ LEFT_OUT = frozenset({"acceptable-use"})  # see the module docstring
 
 # What CM sets differently from the skills' generic defaults (all of it is today's CM text).
 OVERRIDES: dict[str, dict] = {
-    "crisis-signposting": {"helpline_url": "https://findahelpline.com/countries/be"},
+    # The eating-risk guard (rule, turn note, reply gate) is not in CM's live engines: off, so
+    # parity holds. Switching it on is CM clone version 2, with services/whatsapp and call.
+    "crisis-signposting": {
+        "helpline_url": "https://findahelpline.com/countries/be",
+        "eating_risk_guard": False,
+    },
     "learn-about-rudi": {"companion": "health-coaching companion"},
     "goal-setting": {
         "goal_domains": [

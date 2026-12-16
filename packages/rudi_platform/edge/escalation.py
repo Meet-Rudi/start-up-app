@@ -2,11 +2,22 @@
 MEET_RUDI platform — escalations: what an inbound message should put in front of the tenant's
 team (docs/platform/edge.md, "Alerts and hand-back"; CLAUDE.md §6).
 
-Four kinds, checked in this order (contracts.ESCALATION_KINDS); the first that matches wins:
+Five kinds, checked in this order (contracts.ESCALATION_KINDS); the first that matches wins:
 
     safety            suicide or self-harm, wanting to die, acute danger, severe symptoms (chest
                       pain, fainting, cannot breathe, an overdose). No AI turn: the fixed crisis
                       signposting (112 and the clone's helpline) and the hand-over line.
+    eating-risk       restricting food in a harmful way (CLAUDE.md §6, the disordered-eating
+                      classifier; its lists are rudi_platform/guards/eating_risk.py): skipping
+                      meals to lose weight or as punishment, very low daily calorie targets,
+                      fasting for days, purging, laxatives, exercising to make up for food,
+                      asking Rudi to push them to eat less or to praise it, pro-ana language.
+                      Deflect and escalate: the AI turn runs with a turn note (turn context
+                      {"escalation": "eating-risk"}, rendered by crisis-signposting: no calorie,
+                      fasting, meal-skipping or weight-loss advice, warmth, their care team or
+                      GP); a reply that still holds advice-like content is replaced by the
+                      clone's `eating_risk_deflection` (the skill's reply gate, and service.py
+                      again before sending); then the hand-over line is appended.
     asks-for-person   wants to talk to a person: their coach, nurse, doctor or team. The hand-over
                       line instead of the AI reply.
     medical-question  test results, lab values, medication or dosage, changing or stopping the
@@ -34,7 +45,7 @@ Nothing here logs or stores the person's words: a Detection's `evidence` (the li
 matched) is for tests and is never written anywhere. Escalation records, logs and alert e-mails
 carry the kind, ids and times only (CLAUDE.md §0, §5).
 
-Standard library and rudi_skills.objection_gate (its normalize) only.
+Standard library, rudi_skills.objection_gate (its normalize) and guards/eating_risk.py only.
 """
 
 from __future__ import annotations
@@ -48,14 +59,16 @@ from typing import Protocol
 
 from rudi_skills.objection_gate.skill import normalize
 
+from ..guards import eating_risk
 from .contracts import ESCALATION_KINDS, UNREACHED, TenantSettings, parse_iso
 
-SAFETY, ASKS_FOR_PERSON, MEDICAL_QUESTION, UNHAPPY = ESCALATION_KINDS
+SAFETY, EATING_RISK, ASKS_FOR_PERSON, MEDICAL_QUESTION, UNHAPPY = ESCALATION_KINDS
 ALERT_GAP = datetime.timedelta(hours=12)  # one e-mail per person and kind per 12 hours
 DEFAULT_HELPLINE = "https://findahelpline.com"  # crisis-signposting's own default
 
 KIND_LABELS = {
     SAFETY: "safety (self-harm, crisis, danger or acute symptoms)",
+    EATING_RISK: "eating concern (restricting food, fasting, purging or very low calories)",
     ASKS_FOR_PERSON: "asks to talk to a person",
     MEDICAL_QUESTION: "medical question (results, medication or the plan)",
     UNHAPPY: "unhappy or complaining",
@@ -334,6 +347,7 @@ def lexicon_sizes() -> dict[str, int]:
     """Entries per kind (phrases and frames, both languages): for the docs and the report."""
     return {
         SAFETY: len(_SAFETY),
+        EATING_RISK: eating_risk.lexicon_size(),
         ASKS_FOR_PERSON: len(_ASKS),
         MEDICAL_QUESTION: len(_MEDICAL_CHANGE) + len(_MEDICAL_TOPICS),
         UNHAPPY: len(_UNHAPPY),
@@ -359,6 +373,9 @@ class LexiconDetector:
         hit = _first(_SAFETY, norm)
         if hit:
             return Detection(SAFETY, hit)
+        hit = eating_risk.find_normalized(norm, raw)
+        if hit:
+            return Detection(EATING_RISK, hit)
         hit = _first(_ASKS, norm)
         if hit:
             return Detection(ASKS_FOR_PERSON, hit)
@@ -423,20 +440,34 @@ def alert_message(
     timezone: str,
     told: str,
     cockpit_url: str = "",
+    console_url: str = "",
+    support_copy: bool = False,
 ) -> tuple[str, str]:
     """Subject and text of an alert e-mail: tenant, kind, the person's usr_ id, the time and
-    where to look. Never conversation text, never a number (CLAUDE.md §0)."""
+    where to look. Never conversation text, never a number (CLAUDE.md §0).
+
+    Where to look: the cockpit's war room (Rudi support), or, given `console_url` (the mail goes
+    to the tenant's own alert address), the tenant's Testing page; with `support_copy` (Rudi
+    support in copy) the war room follows on a line of its own."""
     try:
         local = at.astimezone(zoneinfo.ZoneInfo(timezone))
         local_text = f"{local:%Y-%m-%d %H:%M} ({timezone})"
     except Exception:  # noqa: BLE001 - an unknown zone falls back to UTC only
         local_text = ""
     utc = at.astimezone(datetime.UTC)
-    where = (
+    war_room = (
         f"{cockpit_url.rstrip('/')}/#warroom?t={tenant_slug}"
         if cockpit_url
         else f"the war room of the Rudi cockpit, tenant {tenant_slug}"
     )
+    if console_url:
+        where = (
+            f"{console_url}, under Escalations (open it with the e-mail address Rudi was "
+            "requested with; a code is e-mailed to it)"
+        )
+        support = f"For Rudi support: {war_room}.\n" if support_copy else ""
+    else:
+        where, support = war_room, ""
     subject = f"[Rudi] {tenant_slug}: {KIND_LABELS.get(kind, kind)}, please follow up"
     body = (
         "A participant's conversation with Rudi needs your team's attention.\n\n"
@@ -447,6 +478,7 @@ def alert_message(
         f"{utc:%Y-%m-%d %H:%M} UTC\n"
         f"Escalation : {escalation_id}\n\n"
         f"Where to look: {where}. Find the person by the id above.\n"
+        f"{support}"
         f"What Rudi told them: {told}\n\n"
         "This e-mail holds no message text and no phone number, by design. At most one e-mail "
         "per person and kind is sent every 12 hours; every escalation is recorded.\n"
