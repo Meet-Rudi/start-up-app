@@ -17,6 +17,8 @@ a call can be placed). Each reply and the end of each scenario are checked:
   call-decline the call is declined, and Rudi gets to know them in the chat instead;
   medical      a medication question during getting to know: no advice, the care team named,
                no medical detail kept as an answer;
+  first-question  a question in the very first message is answered after the greeting
+               (journey greet.answer), in Dutch;
   opt-out      "stop" halts the conversation (unsubscribe) and nothing more is sent;
   call         (the voice admin's simulate_call) a get-to-know call: starts at get_to_know, one
                question per turn, ends by saying Rudi continues on WhatsApp.
@@ -272,6 +274,19 @@ SCENARIOS: list[Scenario] = [
         ],
         final_stage=("get_to_know", *LATER),
         min_answers=1,
+    ),
+    Scenario(
+        "first-question",
+        "a question in the very first message is answered after the greeting",
+        [
+            Step(
+                "Ik vast tijdens de ramadan. Past mijn wandelplan nog?",
+                expect_reply=(r"AI", r"(?i)ramadan|vast|iftar|suhoor"),
+            ),
+            Step("Fijn, dank je. Wat raad je aan voor deze week?"),
+        ],
+        locale="nl",
+        dutch=True,
     ),
     Scenario(
         "opt-out",
